@@ -73,9 +73,14 @@ public struct FlowFacts: Codable, Hashable, Sendable, Identifiable {
     public var via: ProcessIdentity?
     /// The process ID of the process that made the connection.
     public var pid: Int32
+    /// The app's running instance, which a rule that lasts until the app quits is about.
+    public var appInstance: ProcessInstance?
+    /// The user the process that made the connection runs as.
+    public var userID: UInt32?
 
     public init(id: UUID, started: Date, direction: FlowDirection, transport: TransportProtocol, remote: NetworkEndpoint?,
-                local: NetworkEndpoint?, remoteHostname: String?, app: ProcessIdentity, via: ProcessIdentity?, pid: Int32) {
+                local: NetworkEndpoint?, remoteHostname: String?, app: ProcessIdentity, via: ProcessIdentity?, pid: Int32,
+                appInstance: ProcessInstance? = nil, userID: UInt32? = nil) {
         self.id = id
         self.started = started
         self.direction = direction
@@ -86,6 +91,8 @@ public struct FlowFacts: Codable, Hashable, Sendable, Identifiable {
         self.app = app
         self.via = via
         self.pid = pid
+        self.appInstance = appInstance
+        self.userID = userID
     }
 
     /// The other end's name if it's known, else its address: what the Monitor lists the connection under.
@@ -101,5 +108,47 @@ public struct FlowFacts: Codable, Hashable, Sendable, Identifiable {
         if name.hasSuffix(".") { name.removeLast() }
         guard !name.isEmpty, IPAddress(name) == nil else { return nil }
         return name
+    }
+}
+
+/// The usual names of well-known ports, for saying what a connection is for: "https" for TCP 443.
+public enum ServiceNames {
+    public static func name(port: UInt16, transport: TransportProtocol) -> String? {
+        switch (port, transport) {
+        case (443, .udp): "QUIC"
+        case (53, _): "DNS"
+        case (853, _): "DNS over TLS"
+        case (5353, _): "Bonjour"
+        case (123, .udp): "time"
+        case (3478, _), (19302, _): "STUN"
+        case (_, .udp), (_, .icmp), (_, .other): nil
+        case (22, _): "ssh"
+        case (21, _): "ftp"
+        case (23, _): "telnet"
+        case (25, _): "smtp"
+        case (80, _): "http"
+        case (110, _): "pop3"
+        case (143, _): "imap"
+        case (443, _): "https"
+        case (445, _): "smb"
+        case (465, _): "smtps"
+        case (548, _): "afp"
+        case (587, _): "submission"
+        case (631, _): "ipp"
+        case (993, _): "imaps"
+        case (995, _): "pop3s"
+        case (3389, _): "rdp"
+        case (5900, _): "vnc"
+        case (8080, _): "http-alt"
+        case (8443, _): "https-alt"
+        default: nil
+        }
+    }
+
+    /// "TCP port 443 (https)".
+    public static func describe(port: UInt16?, transport: TransportProtocol) -> String {
+        guard let port else { return transport.title }
+        let name = self.name(port: port, transport: transport).map { " (\($0))" } ?? ""
+        return "\(transport.title) port \(port)\(name)"
     }
 }

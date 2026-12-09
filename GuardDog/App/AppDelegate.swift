@@ -3,6 +3,8 @@ import ServiceManagement
 
 final class AppDelegate: NSObject, NSApplicationDelegate {
     private(set) var app: AppModel!
+    /// Where a `guarddog://` link asked to go before the window could open.
+    private var pendingDestination: AppDestination?
 
     func applicationWillFinishLaunching(_ notification: Notification) {
         UserDefaults.standard.register(defaults: ["NSFullScreenMenuItemEverywhere": false])
@@ -39,6 +41,10 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
     /// What opening GuardDog does once the splash screen is gone: its window, and where its network filter stands.
     private func finishOpening() {
         app.showMainWindow()
+        if let destination = pendingDestination {
+            pendingDestination = nil
+            app.show(destination)
+        }
         var reinstall = false
         #if DEBUG
         reinstall = DebugLaunchOptions.reinstallsFilter
@@ -65,6 +71,14 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
         // Not while GuardDog is still opening (or updating as it opens): the window opens once it has.
         guard UpdateController.shared.hasLaunched else { return }
         app.showMainWindow()
+    }
+
+    /// `guarddog://monitor`, `rules`, `review` or `settings`: GuardDog Helper's buttons and alerts open the window there.
+    func application(_ application: NSApplication, open urls: [URL]) {
+        for url in urls where url.scheme?.lowercased() == "guarddog" {
+            guard let destination = AppDestination(rawValue: (url.host() ?? "").lowercased()) else { continue }
+            if UpdateController.shared.hasLaunched { app.show(destination) } else { pendingDestination = destination }
+        }
     }
 
     func applicationShouldHandleReopen(_ sender: NSApplication, hasVisibleWindows flag: Bool) -> Bool {

@@ -6,11 +6,22 @@ import SwiftUI
 enum KeyboardShortcutsSheet {
     static let groups: [(String, [(String, String)])] = [
         ("Monitor", [
-            ("Search apps, hosts and addresses", "⌘F"), ("Open or close an app’s hosts", "→ / ←, or double-click"),
-            ("Copy the chosen host’s or app’s name", "⌘C"),
+            ("Search apps, hosts, addresses and rules", "⌘F"), ("Open or close an app’s hosts", "→ / ←, or double-click"),
+            ("Copy the chosen host’s or app’s name", "⌘C"), ("Allow the chosen app or host", "⌥⌘A"),
+            ("Deny the chosen app or host", "⌥⌘D"), ("Show the rules for the chosen app", "⌘R"),
+        ]),
+        ("Rules", [
+            ("New rule", "⌘N"), ("Edit the chosen rule", "Double-click"), ("Delete the chosen rules", "Delete"),
+        ]),
+        ("Connection Alerts", [
+            ("Allow", "Return"), ("Deny", "Esc or ⌘."), ("Once, until quit, until logout, until restart", "O, Q, L, R"),
+            ("Forever", "1 or F"), ("Any server, the domain, the narrowest choice", "A, N, S"), ("Minimize the alert", "⌘M"),
+        ]),
+        ("Filter", [
+            ("Ask", "⌥⌘1"), ("Allow Silently", "⌥⌘2"), ("Deny Silently", "⌥⌘3"),
         ]),
         ("Windows", [
-            ("Show or hide the sidebar", "⌃⌘S"), ("Show or hide the inspector", "⌃⌘I"), ("The main window", "⌘0"),
+            ("Monitor", "⌘1"), ("Rules", "⌘2"), ("To Review", "⌘3"), ("Show or hide the sidebar", "⌃⌘S"), ("Show or hide the inspector", "⌃⌘I"), ("The main window", "⌘0"),
             ("Full screen", "⌃⌘F"), ("Settings", "⌘,"), ("Keyboard Shortcuts", "⌘/"),
         ]),
     ]
@@ -58,6 +69,6 @@ private struct ShortcutsView: View {
             }
             .padding(12)
         }
-        .frame(width: 480, height: 360)
+        .frame(width: 480, height: 460)
     }
 }

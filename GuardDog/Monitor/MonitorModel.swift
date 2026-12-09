@@ -8,6 +8,39 @@ enum SidebarItem: Hashable {
     case allConnections
     /// One app's (by its key).
     case app(String)
+    /// The rules, or some of them.
+    case rules(RulesScope)
+
+    var isRules: Bool { if case .rules = self { true } else { false } }
+}
+
+/// Which rules the Rules list shows.
+enum RulesScope: String, CaseIterable, Hashable {
+    case all, toReview, temporary
+
+    var title: String {
+        switch self {
+        case .all: "All Rules"
+        case .toReview: "To Review"
+        case .temporary: "Temporary"
+        }
+    }
+
+    var symbol: String {
+        switch self {
+        case .all: "list.bullet.rectangle"
+        case .toReview: "tray.full"
+        case .temporary: "timer"
+        }
+    }
+
+    func includes(_ rule: Rule) -> Bool {
+        switch self {
+        case .all: true
+        case .toReview: rule.needsReview
+        case .temporary: rule.lifetime.isTemporary
+        }
+    }
 }
 
 /// What the connection list has chosen: an app, or one of its hosts.
@@ -39,6 +72,8 @@ final class MonitorModel {
     var order: TrafficOrder = .name { didSet { if order != oldValue { refreshSoon(immediately: true) } } }
     var sidebar: SidebarItem = .allConnections { didSet { if sidebar != oldValue { refreshSoon(immediately: true) } } }
     var selection: MonitorSelection?
+    /// The rules chosen in the Rules list.
+    var ruleSelection: Set<UUID> = []
 
     @ObservationIgnored private var ledger = TrafficLedger()
     @ObservationIgnored private var refreshScheduled = false
@@ -118,4 +153,9 @@ final class MonitorModel {
     }
 
     var connectionCount: Int { ledger.flows.count }
+
+    /// The newest connection behind the selection: what its rules are worked out for.
+    func latestFacts(for selection: MonitorSelection) -> FlowFacts? {
+        flows(for: selection).first?.facts
+    }
 }

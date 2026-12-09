@@ -3,16 +3,18 @@ import GuardDogKit
 import NetworkExtension
 import os
 
-/// The content filter macOS hands every new connection to. For now GuardDog watches: each connection is allowed, and
-/// reported to GuardDog's app with the program that made it and, every few seconds and as it closes, its traffic.
+/// The content filter macOS hands every new connection to. Each is decided by the rules and the mode (`FilterService`,
+/// `FilterCore`): allowed, with its traffic reported every few seconds and as it closes; denied; or held until someone
+/// answers its alert, then resumed.
 ///
 /// macOS calls the filter on one queue at a time, so the work here stays small: the program's identity is cached by
-/// audit token (each process's signature is read once), and everything else is handed to `FilterService`.
+/// audit token (each process's signature is read once), and the rules are filed so a decision takes microseconds.
 final class FilterDataProvider: NEFilterDataProvider {
     private let log = Logger(subsystem: "com.pugglesoft.GuardDog.Filter", category: "Filter")
     private let service = FilterService.shared
 
     override func startFilter(completionHandler: @escaping (Error?) -> Void) {
+        service.provider = self
         // Every connection comes here, whichever way it goes.
         let settings = NEFilterSettings(rules: [], defaultAction: .filterData)
         // macOS calls it once, from its own queue.
@@ -41,16 +43,24 @@ final class FilterDataProvider: NEFilterDataProvider {
         if let remote = ends.remote, IPAddress(remote.address)?.scope == .loopback { return .allow() }
         var processToken: Data?
         if #available(macOS 13.0, *) { processToken = flow.sourceProcessAuditToken }
-        let identities = service.identify(appToken: flow.sourceAppAuditToken, processToken: processToken)
+        let identified = service.identify(appToken: flow.sourceAppAuditToken, processToken: processToken)
         let facts = FlowFacts(id: flow.identifier, started: Date(), direction: FlowAdapter.direction(of: flow),
                               transport: TransportProtocol(socketProtocol: socket.socketProtocol, socketType: socket.socketType),
                               remote: ends.remote, local: ends.local, remoteHostname: FlowAdapter.hostname(of: socket, ends: ends),
-                              app: identities.app, via: identities.via, pid: identities.pid)
-        service.opened(facts)
-        let verdict = NEFilterNewFlowVerdict.allow()
-        verdict.shouldReport = true
-        verdict.statisticsReportFrequency = service.reportRate == .medium ? .medium : .low
-        return verdict
+                              app: identified.app, via: identified.via, pid: identified.pid, appInstance: identified.instance,
+                              userID: identified.userID)
+        switch service.decide(facts, flow: flow) {
+        case .allow:
+            let verdict = NEFilterNewFlowVerdict.allow()
+            verdict.shouldReport = true
+            verdict.statisticsReportFrequency = service.reportRate == .medium ? .medium : .low
+            return verdict
+        case .deny:
+            return .drop()
+        case .pause:
+            // Resumed when someone answers (or macOS gives up on it: a UDP connection after 10 seconds).
+            return .pause()
+        }
     }
 
     override func handle(_ report: NEFilterReport) {

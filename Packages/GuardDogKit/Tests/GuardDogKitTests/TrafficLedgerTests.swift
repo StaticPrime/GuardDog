@@ -10,7 +10,7 @@ struct TrafficLedgerTests {
     func lifecycle() throws {
         var ledger = TrafficLedger()
         let flow = Fixtures.flow(host: "example.com", address: "192.0.2.1", started: t0)
-        ledger.apply(.opened(flow))
+        ledger.apply(.opened(flow, .watching))
         ledger.apply(.traffic(FlowTraffic(id: flow.id, received: 1_000, sent: 100, at: t0 + 1)))
         ledger.apply(.closed(FlowTraffic(id: flow.id, received: 5_000, sent: 300, at: t0 + 2)))
         let live = try #require(ledger.flows[flow.id])
@@ -23,7 +23,7 @@ struct TrafficLedgerTests {
     func lateReports() {
         var ledger = TrafficLedger()
         let flow = Fixtures.flow(host: "example.com", address: "192.0.2.1", started: t0)
-        ledger.apply([.opened(flow), .traffic(FlowTraffic(id: flow.id, received: 9_000, sent: 900, at: t0 + 5)),
+        ledger.apply([.opened(flow, .watching), .traffic(FlowTraffic(id: flow.id, received: 9_000, sent: 900, at: t0 + 5)),
                       .traffic(FlowTraffic(id: flow.id, received: 4_000, sent: 400, at: t0 + 3))])
         #expect(ledger.flows[flow.id]?.received == 9_000)
         #expect(ledger.flows[flow.id]?.lastActivity == t0 + 5)
@@ -45,7 +45,7 @@ struct TrafficLedgerTests {
         let c = Fixtures.flow(host: "example.org", address: "198.51.100.1", started: t0 + 2)
         let d = Fixtures.flow(app: Fixtures.terminal, via: Fixtures.curl, host: nil, address: "203.0.113.9", started: t0 + 3)
         let incoming = Fixtures.flow(app: SampleTraffic.sshd, host: nil, address: "192.168.1.20", port: 50_123, direction: .incoming, started: t0)
-        ledger.apply([a, b, c, d, incoming].map(FilterEvent.opened))
+        ledger.apply([a, b, c, d, incoming].map { FilterEvent.opened($0, .watching) })
         ledger.apply(.traffic(FlowTraffic(id: a.id, received: 100, sent: 10, at: t0 + 4)))
         ledger.apply(.closed(FlowTraffic(id: b.id, received: 50, sent: 5, at: t0 + 5)))
 
@@ -72,8 +72,8 @@ struct TrafficLedgerTests {
     @Test("the same host reached both ways is two rows")
     func directionsApart() {
         var ledger = TrafficLedger()
-        ledger.apply(.opened(Fixtures.flow(host: nil, address: "192.168.1.20")))
-        ledger.apply(.opened(Fixtures.flow(host: nil, address: "192.168.1.20", direction: .incoming)))
+        ledger.apply(.opened(Fixtures.flow(host: nil, address: "192.168.1.20"), .watching))
+        ledger.apply(.opened(Fixtures.flow(host: nil, address: "192.168.1.20", direction: .incoming), .watching))
         #expect(ledger.summaries().first?.hosts.count == 2)
     }
 
@@ -81,7 +81,7 @@ struct TrafficLedgerTests {
     func search() throws {
         var ledger = TrafficLedger()
         ledger.apply([Fixtures.flow(host: "example.com", address: "192.0.2.1"), Fixtures.flow(host: "example.org", address: "192.0.2.2"),
-                      Fixtures.flow(app: Fixtures.terminal, via: Fixtures.curl, host: "example.org", address: "192.0.2.2")].map(FilterEvent.opened))
+                      Fixtures.flow(app: Fixtures.terminal, via: Fixtures.curl, host: "example.org", address: "192.0.2.2")].map { FilterEvent.opened($0, .watching) })
         let bySafari = ledger.summaries(matching: "SAFARI")
         #expect(bySafari.count == 1 && bySafari[0].hosts.count == 2)
         let byHost = ledger.summaries(matching: "example.org")
@@ -97,7 +97,7 @@ struct TrafficLedgerTests {
         var ledger = TrafficLedger()
         let quiet = Fixtures.flow(app: Fixtures.terminal, host: "a.example", address: "192.0.2.1", started: t0 + 50)
         let busy = Fixtures.flow(host: "b.example", address: "192.0.2.2", started: t0)
-        ledger.apply([.opened(quiet), .opened(busy), .traffic(FlowTraffic(id: busy.id, received: 10_000, sent: 0, at: t0 + 10))])
+        ledger.apply([.opened(quiet, .watching), .opened(busy, .watching), .traffic(FlowTraffic(id: busy.id, received: 10_000, sent: 0, at: t0 + 10))])
         #expect(ledger.summaries(order: .name).map(\.identity.displayName) == ["Safari", "Terminal"])
         #expect(ledger.summaries(order: .traffic).first?.identity.displayName == "Safari")
         #expect(ledger.summaries(order: .lastActivity).first?.identity.displayName == "Terminal")
@@ -108,7 +108,7 @@ struct TrafficLedgerTests {
         var ledger = TrafficLedger(keepClosedFor: 60, capacity: 100)
         let old = Fixtures.flow(host: "old.example", address: "192.0.2.1", started: t0)
         let open = Fixtures.flow(host: "open.example", address: "192.0.2.2", started: t0)
-        ledger.apply([.opened(old), .opened(open), .closed(FlowTraffic(id: old.id, received: 1, sent: 1, at: t0 + 1))])
+        ledger.apply([.opened(old, .watching), .opened(open, .watching), .closed(FlowTraffic(id: old.id, received: 1, sent: 1, at: t0 + 1))])
         ledger.prune(now: t0 + 30)
         #expect(ledger.flows.count == 2)
         ledger.prune(now: t0 + 120)
@@ -119,7 +119,7 @@ struct TrafficLedgerTests {
     func capacity() {
         var ledger = TrafficLedger(keepClosedFor: 3_600, capacity: 3)
         let flows = (0..<5).map { Fixtures.flow(host: "h\($0).example", address: "192.0.2.\($0 + 1)", started: t0) }
-        ledger.apply(flows.map(FilterEvent.opened))
+        ledger.apply(flows.map { FilterEvent.opened($0, .watching) })
         for (index, flow) in flows.enumerated().prefix(3) {
             ledger.apply(.closed(FlowTraffic(id: flow.id, received: 0, sent: 0, at: t0 + Double(index))))
         }

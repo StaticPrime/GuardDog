@@ -61,6 +61,9 @@ enum SelfTest {
         checkMenus()
         await checkSetup()
         await checkMonitor(app, controller)
+        await checkRules(app, controller)
+        await checkAlert(app, controller)
+        await checkModes(delegate, app, controller)
         await checkWindows(app, controller)
     }
 
@@ -68,10 +71,11 @@ enum SelfTest {
 
     private static func checkToolbar(_ controller: MainWindowController) {
         let identifiers = controller.window?.toolbar?.items.map(\.itemIdentifier.rawValue) ?? []
-        let expected = [NSToolbarItem.Identifier.toggleSidebar, .sidebarTrackingSeparator, MainWindowController.ToolbarItem.status, .flexibleSpace,
-                        MainWindowController.ToolbarItem.search, .inspectorTrackingSeparator, MainWindowController.ToolbarItem.inspector].map(\.rawValue)
-        check("the toolbar has the sidebar button, the filter's status, search and the inspector button, in that order", identifiers == expected,
-              identifiers.joined(separator: ", "))
+        typealias Item = MainWindowController.ToolbarItem
+        let expected = [NSToolbarItem.Identifier.toggleSidebar, .sidebarTrackingSeparator, Item.status, Item.mode, .flexibleSpace, Item.allow,
+                        Item.deny, Item.newRule, Item.search, .inspectorTrackingSeparator, Item.inspector].map(\.rawValue)
+        check("the toolbar has the sidebar button, the status, the mode, Allow, Deny, New Rule, search and the inspector button, in that order",
+              identifiers == expected, identifiers.joined(separator: ", "))
         let labelled = controller.window?.toolbar?.items.filter { $0.view != nil || $0.action != nil }.allSatisfy { !$0.label.isEmpty } ?? false
         check("every toolbar item has a label", labelled)
         check("the toolbar shows icons with labels", controller.window?.toolbar?.displayMode == .iconAndLabel)
@@ -83,17 +87,28 @@ enum SelfTest {
             return
         }
         let titles = menu.items.compactMap { $0.submenu?.title }
-        check("the menu bar has GuardDog, File, Edit, View, Filter, Window and Help",
-              titles == ["GuardDog", "File", "Edit", "View", "Filter", "Window", "Help"], titles.joined(separator: ", "))
+        check("the menu bar has GuardDog, File, Edit, View, Connection, Filter, Window and Help",
+              titles == ["GuardDog", "File", "Edit", "View", "Connection", "Filter", "Window", "Help"], titles.joined(separator: ", "))
         let keys = MenuBuilder.keyEquivalents(in: menu)
         let repeated = Dictionary(grouping: keys, by: { $0 }).filter { $0.value.count > 1 }.keys.sorted()
         check("no key equivalent is used twice in the menu bar", repeated.isEmpty, repeated.joined(separator: ", "))
         let deleteBound = keys.contains { $0.hasSuffix("-\u{8}") || $0.hasSuffix("-\u{7F}") }
         check("⌘⌫ is never bound", !deleteBound)
+        // ⇧⌘3, ⇧⌘4 and ⇧⌘5 take screenshots.
+        let shift = NSEvent.ModifierFlags([.command, .shift]).rawValue
+        let screenshots = ["3", "4", "5"].map { "\(shift)-\($0)" }
+        check("the screenshot shortcuts are left to macOS", !keys.contains { screenshots.contains($0) })
         // Every command the main window answers is one it has.
         let windowActions = [#selector(MainWindowController.toggleInspector(_:)), #selector(MainWindowController.focusSearch(_:)),
                              #selector(MainWindowController.showKeyboardShortcuts(_:)), #selector(MainWindowController.reinstallFilter(_:)),
-                             #selector(MainWindowController.openExtensionSettings(_:))]
+                             #selector(MainWindowController.openExtensionSettings(_:)), #selector(MainWindowController.newRule(_:)),
+                             #selector(MainWindowController.allowSelection(_:)), #selector(MainWindowController.denySelection(_:)),
+                             #selector(MainWindowController.allowSelectionForAWhile(_:)), #selector(MainWindowController.denySelectionForAWhile(_:)),
+                             #selector(MainWindowController.showRulesForSelection(_:)), #selector(MainWindowController.showMonitor(_:)),
+                             #selector(MainWindowController.showRules(_:)), #selector(MainWindowController.showToReview(_:)),
+                             #selector(MainWindowController.setModeAsk(_:)), #selector(MainWindowController.setModeAllowSilently(_:)),
+                             #selector(MainWindowController.setModeDenySilently(_:)), #selector(MainWindowController.toggleFilter(_:)),
+                             #selector(MainWindowController.filterOffForAWhile(_:))]
         check("the main window answers its menu commands", windowActions.allSatisfy { MainWindowController.instancesRespond(to: $0) })
     }
 
@@ -151,11 +166,12 @@ enum SelfTest {
         let list = controller.content.list
         check("the list shows a row for each app", await waitFor { list.visibleRowCount == monitor.apps.count }, "\(list.visibleRowCount)")
         let sidebarRows = controller.sidebar.outlineView.numberOfRows
-        check("the sidebar lists All Connections and each app, under their headings", sidebarRows == expectedApps + 3, "\(sidebarRows)")
+        check("the sidebar lists All Connections, the three rules lists and each app, under their headings", sidebarRows == expectedApps + 7,
+              "\(sidebarRows)")
 
         let before = (monitor.revision, monitor.totals.received)
         check("traffic keeps arriving", await waitFor(6) { monitor.revision > before.0 && monitor.totals.received > before.1 })
-        check("the subtitle says GuardDog is watching", controller.window?.subtitle.hasPrefix("Watching every connection") == true,
+        check("the subtitle says what GuardDog does with new connections", controller.window?.subtitle.hasPrefix("Asking about new connections") == true,
               controller.window?.subtitle ?? "")
 
         // The sidebar's choice.
@@ -215,6 +231,8 @@ enum SelfTest {
         SettingsWindowController.show(app)
         let settings = NSApp.windows.first { $0.identifier?.rawValue == "GuardDogSettings" }
         check("Settings opens", settings?.isVisible == true)
+        let tabs = (settings?.contentViewController as? NSTabViewController)?.tabViewItems.map(\.label) ?? []
+        check("Settings has General and Alerts", tabs == ["General", "Alerts"], tabs.joined(separator: ", "))
         settings?.close()
 
         controller.showKeyboardShortcuts(nil)

@@ -57,12 +57,6 @@ public enum ReportRate: String, Codable, Sendable {
     case medium
 }
 
-/// What the filter is doing about connections.
-public enum FilterMode: String, Codable, Sendable {
-    /// Every connection is allowed and shown: GuardDog watches, and decides nothing yet.
-    case watching
-}
-
 /// Whether the filter can tell which program made a connection.
 public enum IdentityHealth: Codable, Sendable, Equatable {
     /// No connection has been looked at yet.
@@ -78,23 +72,24 @@ public struct FilterStatus: Codable, Sendable, Equatable {
     public var version: String
     public var build: String
     public var startedAt: Date
-    public var mode: FilterMode
     /// Connections seen since the filter started.
     public var connectionsSeen: Int
     /// Connections open now.
     public var connectionsOpen: Int
+    /// Connections denied since the filter started.
+    public var connectionsDenied: Int
     public var identity: IdentityHealth
     /// Whether the filter runs in a sandbox.
     public var isSandboxed: Bool
 
-    public init(version: String, build: String, startedAt: Date, mode: FilterMode, connectionsSeen: Int, connectionsOpen: Int,
+    public init(version: String, build: String, startedAt: Date, connectionsSeen: Int, connectionsOpen: Int, connectionsDenied: Int = 0,
                 identity: IdentityHealth, isSandboxed: Bool) {
         self.version = version
         self.build = build
         self.startedAt = startedAt
-        self.mode = mode
         self.connectionsSeen = connectionsSeen
         self.connectionsOpen = connectionsOpen
+        self.connectionsDenied = connectionsDenied
         self.identity = identity
         self.isSandboxed = isSandboxed
     }
@@ -121,13 +116,15 @@ public struct FlowTraffic: Codable, Sendable, Equatable {
 public struct FlowRecord: Codable, Sendable, Equatable {
     public var facts: FlowFacts
     public var traffic: FlowTraffic
-    /// When it closed; nil while it's open.
+    /// When it closed; nil while it's open. A denied connection closes as it's denied.
     public var closed: Date?
+    public var verdict: FlowVerdict
 
-    public init(facts: FlowFacts, traffic: FlowTraffic, closed: Date?) {
+    public init(facts: FlowFacts, traffic: FlowTraffic, closed: Date?, verdict: FlowVerdict = .watching) {
         self.facts = facts
         self.traffic = traffic
         self.closed = closed
+        self.verdict = verdict
     }
 }
 
@@ -141,23 +138,45 @@ public enum FilterRequest: Codable, Sendable, Equatable {
     case setReportRate(ReportRate)
     /// Whether to send this client what happens.
     case subscribe(Bool)
+    /// Every rule, with how often each was used.
+    case rules
+    case addRules([Rule])
+    /// Replaces the rules with these identifiers.
+    case updateRules([Rule])
+    case deleteRules([UUID])
+    case settings
+    case setSettings(FilterSettings)
+    /// The connections waiting for an answer.
+    case alerts
+    case answer(AlertAnswer)
 }
 
 /// The filter's answer.
 public enum FilterResponse: Codable, Sendable, Equatable {
     case status(FilterStatus)
     case snapshot([FlowRecord])
+    case rules([Rule])
+    case settings(FilterSettings)
+    case alerts([PendingAlert])
     case ok
     case failure(String)
 }
 
 /// Something that happened, sent to subscribed clients.
 public enum FilterEvent: Codable, Sendable, Equatable {
-    case opened(FlowFacts)
+    /// A connection started, and what the filter did with it.
+    case opened(FlowFacts, FlowVerdict)
+    /// A connection that waited for an answer was decided (or given up on by macOS).
+    case verdict(UUID, FlowVerdict)
     case traffic(FlowTraffic)
     /// The connection closed, with its traffic in the end.
     case closed(FlowTraffic)
     case status(FilterStatus)
+    /// The rules changed: all of them, as they are now.
+    case rules([Rule])
+    case settings(FilterSettings)
+    /// The connections waiting for an answer changed: all of them, as they are now.
+    case alerts([PendingAlert])
 }
 
 /// Turns messages into Data and back: binary property lists, which are compact and quick to read.

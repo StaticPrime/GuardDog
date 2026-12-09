@@ -1,7 +1,8 @@
 import AppKit
+import GuardDogKit
 
-/// Builds the menu bar: GuardDog, File, Edit, View, Filter, Window and Help. Commands travel the responder chain: the
-/// connection list answers Copy, and the main window (`MainWindowController`) the rest.
+/// Builds the menu bar: GuardDog, File, Edit, View, Connection, Filter, Window and Help. Commands travel the responder
+/// chain: the connection list answers Copy, the rules table Delete, and the main window (`MainWindowController`) the rest.
 ///
 /// Every key equivalent is the menu bar's only one: a hidden item still answers its key equivalent, so two items may
 /// never share one.
@@ -22,7 +23,8 @@ enum MenuBuilder {
         appItem.submenu = makeAppMenu()
         main.addItem(appItem)
         let menus: [(String, [NSMenuItem])] = [
-            ("File", fileItems()), ("Edit", editItems()), ("View", viewItems()), ("Filter", filterItems()),
+            ("File", fileItems()), ("Edit", editItems()), ("View", viewItems()), ("Connection", connectionItems()),
+            ("Filter", filterItems()),
         ]
         for (title, items) in menus {
             let item = NSMenuItem(title: title, action: nil, keyEquivalent: "")
@@ -77,7 +79,11 @@ enum MenuBuilder {
     }
 
     private static func fileItems() -> [NSMenuItem] {
-        [item("Close", #selector(NSWindow.performClose(_:)), "w")]
+        [
+            item("New Rule…", #selector(W.newRule(_:)), "n", symbol: "plus"),
+            .separator(),
+            item("Close", #selector(NSWindow.performClose(_:)), "w"),
+        ]
     }
 
     private static func editItems() -> [NSMenuItem] {
@@ -89,6 +95,7 @@ enum MenuBuilder {
             item("Copy", #selector(NSText.copy(_:)), "c"),
             item("Paste", #selector(NSText.paste(_:)), "v"),
             item("Select All", #selector(NSText.selectAll(_:)), "a"),
+            item("Delete", #selector(NSText.delete(_:))),
             .separator(),
             item("Find…", #selector(W.focusSearch(_:)), "f"),
         ]
@@ -96,6 +103,10 @@ enum MenuBuilder {
 
     private static func viewItems() -> [NSMenuItem] {
         [
+            item("Monitor", #selector(W.showMonitor(_:)), "1", symbol: "network"),
+            item("Rules", #selector(W.showRules(_:)), "2", symbol: "list.bullet.rectangle"),
+            item("To Review", #selector(W.showToReview(_:)), "3", symbol: "checkmark.shield"),
+            .separator(),
             item("Show Sidebar", #selector(NSSplitViewController.toggleSidebar(_:)), "s", [.command, .control]),
             item("Show Inspector", #selector(W.toggleInspector(_:)), "i", [.command, .control]),
             .separator(),
@@ -103,11 +114,43 @@ enum MenuBuilder {
         ]
     }
 
-    private static func filterItems() -> [NSMenuItem] {
+    private static func connectionItems() -> [NSMenuItem] {
         [
+            item("Allow", #selector(W.allowSelection(_:)), "a", [.command, .option], symbol: "checkmark.circle"),
+            item("Deny", #selector(W.denySelection(_:)), "d", [.command, .option], symbol: "xmark.circle"),
+            item("Allow for 5 Minutes", #selector(W.allowSelectionForAWhile(_:))),
+            item("Deny for 5 Minutes", #selector(W.denySelectionForAWhile(_:))),
+            .separator(),
+            item("Show Rules", #selector(W.showRulesForSelection(_:)), "r"),
+        ]
+    }
+
+    private static func filterItems() -> [NSMenuItem] {
+        modeItems(keys: true) + [
+            .separator(),
             item("Open Network Extension Settings", #selector(W.openExtensionSettings(_:))),
             item("Reinstall Network Filter…", #selector(W.reinstallFilter(_:))),
         ]
+    }
+
+    /// The modes and the filter switch. The menu bar's copy has the key equivalents; the toolbar's Mode menu doesn't,
+    /// so no key equivalent is used twice.
+    private static func modeItems(keys: Bool) -> [NSMenuItem] {
+        [
+            item(FilterMode.ask.title, #selector(W.setModeAsk(_:)), keys ? "1" : "", [.command, .option]),
+            item(FilterMode.allowSilently.title, #selector(W.setModeAllowSilently(_:)), keys ? "2" : "", [.command, .option]),
+            item(FilterMode.denySilently.title, #selector(W.setModeDenySilently(_:)), keys ? "3" : "", [.command, .option]),
+            .separator(),
+            item("Turn Filter Off", #selector(W.toggleFilter(_:))),
+            item("Turn Filter Off for 5 Minutes", #selector(W.filterOffForAWhile(_:))),
+        ]
+    }
+
+    /// The toolbar's Mode menu.
+    static func modeMenu() -> NSMenu {
+        let menu = NSMenu(title: "Mode")
+        modeItems(keys: false).forEach(menu.addItem)
+        return menu
     }
 
     /// Every key equivalent in a menu and its submenus, with its modifiers: for checking none is used twice.

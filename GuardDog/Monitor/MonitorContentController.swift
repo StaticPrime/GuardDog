@@ -2,16 +2,18 @@ import AppKit
 import GuardDogKit
 import SwiftUI
 
-/// The middle of the window: the update banner, then the connections, or the setup until the network filter runs.
+/// The middle of the window: the update banner, then the connections or the rules, or the setup until the network
+/// filter runs.
 final class MonitorContentController: NSViewController {
     let app: AppModel
     let list: ConnectionListController
     private let stack = NSStackView()
     private var setupHost: NSHostingView<SetupView>?
+    private(set) var rulesHost: NSHostingView<RulesView>?
 
     init(app: AppModel) {
         self.app = app
-        list = ConnectionListController(monitor: app.monitor, settings: app.settings)
+        list = ConnectionListController(monitor: app.monitor, settings: app.settings, state: app.state, actions: app.actions)
         super.init(nibName: nil, bundle: nil)
     }
 
@@ -35,23 +37,36 @@ final class MonitorContentController: NSViewController {
         list.view.setContentHuggingPriority(.defaultLow, for: .vertical)
         view = stack
         showWhatFits()
-        follow(self, read: { _ = $0.app.setup.state.isRunning }, changed: { $0.showWhatFits() })
+        follow(self, read: { controller in
+            _ = controller.app.setup.state.isRunning
+            _ = controller.app.monitor.sidebar.isRules
+        }, changed: { $0.showWhatFits() })
     }
 
-    /// The connections while the filter runs; the setup otherwise.
+    /// The connections or the rules while the filter runs; the setup otherwise.
     private func showWhatFits() {
         let running = app.setup.state.isRunning
-        list.view.isHidden = !running
+        let rules = running && app.monitor.sidebar.isRules
+        list.view.isHidden = !running || rules
         if running {
             setupHost?.removeFromSuperview()
             setupHost = nil
         } else if setupHost == nil {
-            let host = NSHostingView(rootView: SetupView(setup: app.setup))
-            stack.addArrangedSubview(host)
-            host.widthAnchor.constraint(equalTo: stack.widthAnchor).isActive = true
-            host.setContentHuggingPriority(.defaultLow, for: .vertical)
-            setupHost = host
+            setupHost = add(NSHostingView(rootView: SetupView(setup: app.setup)))
         }
+        if rules, rulesHost == nil {
+            rulesHost = add(NSHostingView(rootView: RulesView(app: app)))
+        } else if !rules {
+            rulesHost?.removeFromSuperview()
+            rulesHost = nil
+        }
+    }
+
+    private func add<V: View>(_ host: NSHostingView<V>) -> NSHostingView<V> {
+        stack.addArrangedSubview(host)
+        host.widthAnchor.constraint(equalTo: stack.widthAnchor).isActive = true
+        host.setContentHuggingPriority(.defaultLow, for: .vertical)
+        return host
     }
 }
 
@@ -63,7 +78,7 @@ struct MonitorHeader: View {
     var body: some View {
         VStack(spacing: 0) {
             UpdateBannerView(banner: UpdateController.shared.banner)
-            if setup.state.isRunning {
+            if setup.state.isRunning, !monitor.sidebar.isRules {
                 HStack(spacing: 14) {
                     Text(title)
                         .font(.gd(13, .semibold))
@@ -88,6 +103,7 @@ struct MonitorHeader: View {
         switch monitor.sidebar {
         case .allConnections: monitor.search.isEmpty ? "All Connections" : "Matching “\(monitor.search)”"
         case let .app(id): monitor.app(id)?.identity.displayName ?? "All Connections"
+        case let .rules(scope): scope.title
         }
     }
 }

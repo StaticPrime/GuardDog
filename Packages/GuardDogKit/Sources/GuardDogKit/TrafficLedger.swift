@@ -8,16 +8,43 @@ public struct LiveFlow: Sendable, Equatable, Identifiable {
     public var lastActivity: Date
     /// When it closed; nil while it's open.
     public var closed: Date?
+    public var verdict: FlowVerdict
 
     public var id: UUID { facts.id }
     public var isOpen: Bool { closed == nil }
 
-    public init(facts: FlowFacts, received: UInt64 = 0, sent: UInt64 = 0, lastActivity: Date? = nil, closed: Date? = nil) {
+    public init(facts: FlowFacts, received: UInt64 = 0, sent: UInt64 = 0, lastActivity: Date? = nil, closed: Date? = nil,
+                verdict: FlowVerdict = .watching) {
         self.facts = facts
         self.received = received
         self.sent = sent
         self.lastActivity = lastActivity ?? facts.started
-        self.closed = closed
+        self.verdict = verdict
+        // A denied connection never opens.
+        self.closed = closed ?? (verdict.action == .denied ? facts.started : nil)
+    }
+}
+
+/// How many connections were allowed, denied, and are waiting for an answer; and the rules that decided them.
+public struct VerdictTally: Sendable, Equatable {
+    public var allowed = 0
+    public var denied = 0
+    public var waiting = 0
+    /// The rules that decided the connections, each once.
+    public var ruleIDs: [UUID] = []
+
+    public init() {}
+
+    init(_ flows: [LiveFlow]) {
+        var rules = Set<UUID>()
+        for flow in flows {
+            switch flow.verdict.action {
+            case .allowed: allowed += 1
+            case .denied: denied += 1
+            case .waiting: waiting += 1
+            }
+            if let rule = flow.verdict.ruleID, rules.insert(rule).inserted { ruleIDs.append(rule) }
+        }
     }
 }
 
@@ -34,6 +61,7 @@ public struct HostSummary: Sendable, Equatable, Identifiable {
     public var scope: IPAddress.Scope?
     /// The processes that connected for the app, when any did ("WebKit Networking").
     public var viaNames: [String]
+    public var verdicts: VerdictTally
     public var openConnections: Int
     public var totalConnections: Int
     public var sent: UInt64
@@ -48,6 +76,7 @@ public struct AppSummary: Sendable, Equatable, Identifiable {
     public var id: String
     public var identity: ProcessIdentity
     public var hosts: [HostSummary]
+    public var verdicts: VerdictTally
     public var openConnections: Int
     public var totalConnections: Int
     public var sent: UInt64
@@ -78,7 +107,8 @@ public struct TrafficLedger: Sendable {
     public mutating func load(_ records: [FlowRecord]) {
         for record in records {
             flows[record.facts.id] = LiveFlow(facts: record.facts, received: record.traffic.received, sent: record.traffic.sent,
-                                              lastActivity: max(record.traffic.at, record.facts.started), closed: record.closed)
+                                              lastActivity: max(record.traffic.at, record.facts.started), closed: record.closed,
+                                              verdict: record.verdict)
         }
     }
 
@@ -86,13 +116,18 @@ public struct TrafficLedger: Sendable {
     /// and wasn't in the snapshot) is left out.
     public mutating func apply(_ event: FilterEvent) {
         switch event {
-        case let .opened(facts):
-            if flows[facts.id] == nil { flows[facts.id] = LiveFlow(facts: facts) }
+        case let .opened(facts, verdict):
+            if flows[facts.id] == nil { flows[facts.id] = LiveFlow(facts: facts, verdict: verdict) }
+        case let .verdict(id, verdict):
+            guard var flow = flows[id] else { return }
+            flow.verdict = verdict
+            if verdict.action == .denied, flow.closed == nil { flow.closed = flow.lastActivity }
+            flows[id] = flow
         case let .traffic(traffic):
             update(traffic, closing: false)
         case let .closed(traffic):
             update(traffic, closing: true)
-        case .status:
+        case .status, .rules, .settings, .alerts:
             break
         }
     }
@@ -150,7 +185,7 @@ public struct TrafficLedger: Sendable {
                 if hosts.isEmpty { continue }
             }
             let kept = appMatches ? appFlows : appFlows.filter { flow in hosts.contains { $0.name == flow.facts.remoteName && $0.direction == flow.facts.direction } }
-            apps.append(AppSummary(id: key, identity: identity, hosts: Self.sorted(hosts, order),
+            apps.append(AppSummary(id: key, identity: identity, hosts: Self.sorted(hosts, order), verdicts: VerdictTally(kept),
                                    openConnections: kept.count { $0.isOpen }, totalConnections: kept.count,
                                    sent: kept.reduce(0) { $0 + $1.sent }, received: kept.reduce(0) { $0 + $1.received },
                                    firstSeen: kept.map(\.facts.started).min() ?? .distantPast,
@@ -171,7 +206,7 @@ public struct TrafficLedger: Sendable {
         return HostSummary(id: id, name: first.remoteName, direction: first.direction, addresses: addresses.sorted(),
                            ports: Set(flows.compactMap(\.facts.remote?.port)).sorted(),
                            transports: Set(flows.map(\.facts.transport)).sorted { $0.rawValue < $1.rawValue },
-                           scope: scope, viaNames: Set(flows.compactMap(\.facts.via?.displayName)).sorted(),
+                           scope: scope, viaNames: Set(flows.compactMap(\.facts.via?.displayName)).sorted(), verdicts: VerdictTally(flows),
                            openConnections: flows.count { $0.isOpen }, totalConnections: flows.count,
                            sent: flows.reduce(0) { $0 + $1.sent }, received: flows.reduce(0) { $0 + $1.received },
                            firstSeen: flows.map(\.facts.started).min()!, lastActivity: flows.map(\.lastActivity).max()!)

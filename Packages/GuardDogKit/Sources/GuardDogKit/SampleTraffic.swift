@@ -48,6 +48,29 @@ public struct SampleTraffic: Sendable {
         var lifetime: ClosedRange<Double>
     }
 
+    /// The rules the sample starts with: GuardDog's own, and the kind people make (an app allowed everywhere, one allowed
+    /// to its mail servers, a download tool denied one host, a rule made silently waiting for review, a temporary one).
+    /// The ad-hoc signed sync tool has none, so it's asked about.
+    public static func rules(now: Date) -> [Rule] {
+        let month = now.addingTimeInterval(-30 * 24 * 60 * 60)
+        return FactoryRules.all(teamID: "PNQZ3UU9R9", now: month) + [
+            Rule(id: UUID(uuidString: "5A3B1E00-0001-4000-8000-000000000001")!, process: .program(ProgramMatch(identity: safari)),
+                 action: .allow, origin: .alert, created: month.addingTimeInterval(600), lastUsed: now, useCount: 412),
+            Rule(id: UUID(uuidString: "5A3B1E00-0002-4000-8000-000000000002")!, process: .program(ProgramMatch(identity: mail)),
+                 remote: .domains(["mail.example.net"]), action: .allow, origin: .alert, created: month.addingTimeInterval(900),
+                 lastUsed: now, useCount: 88),
+            Rule(id: UUID(uuidString: "5A3B1E00-0003-4000-8000-000000000003")!,
+                 process: .program(ProgramMatch(identity: terminal, via: curl)), remote: .hosts(["example.com"]), action: .deny,
+                 notes: "Scripts shouldn’t fetch from here.", origin: .user, created: now.addingTimeInterval(-3 * 24 * 60 * 60), useCount: 9),
+            Rule(id: UUID(uuidString: "5A3B1E00-0004-4000-8000-000000000004")!, process: .program(ProgramMatch(identity: puggleDocs)),
+                 remote: .domains(["github.com"]), ports: .single(443), transport: .tcp, action: .allow, needsReview: true,
+                 origin: .silentMode, created: now.addingTimeInterval(-2 * 60 * 60), lastUsed: now, useCount: 3),
+            Rule(id: UUID(uuidString: "5A3B1E00-0005-4000-8000-000000000005")!,
+                 process: .program(ProgramMatch(identity: terminal, via: curl)), remote: .addresses(["203.0.113.0/24"]),
+                 action: .allow, lifetime: .until(now.addingTimeInterval(45 * 60)), origin: .alert, created: now.addingTimeInterval(-15 * 60)),
+        ]
+    }
+
     /// Every app in the sample, once each.
     public static var apps: [ProcessIdentity] {
         var seen = Set<String>()
@@ -134,7 +157,7 @@ public struct SampleTraffic: Sendable {
             let index = Int(random.next(in: 0...UInt64(Self.patterns.count - 1)))
             let flow = open(index, at: now)
             running[flow.record.facts.id] = flow
-            events.append(.opened(flow.record.facts))
+            events.append(.opened(flow.record.facts, .watching))
         }
         return events
     }

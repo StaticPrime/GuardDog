@@ -1,0 +1,257 @@
+import AppKit
+import GuardDogKit
+import SwiftUI
+
+/// The rule editor, as a sheet over the main window: New Rule, or Edit on a rule.
+@MainActor
+enum RuleEditorSheet {
+    /// The sheet on show, for the self-test.
+    private(set) static weak var current: NSWindow?
+
+    static func show(_ draft: RuleDraft, over window: NSWindow?, actions: RuleActions) {
+        let closer = SheetCloser()
+        let host = NSHostingController(rootView: RuleEditorView(draft: draft, closer: closer, actions: actions))
+        host.sizingOptions = .preferredContentSize
+        let sheet = NSWindow(contentViewController: host)
+        sheet.title = draft.isNew ? "New Rule" : "Edit Rule"
+        sheet.styleMask = [.titled, .closable]
+        sheet.identifier = NSUserInterfaceItemIdentifier("GuardDogRuleEditor")
+        closer.window = sheet
+        current = sheet
+        if let window { window.beginSheet(sheet) } else { sheet.center(); sheet.makeKeyAndOrderFront(nil) }
+    }
+}
+
+struct RuleEditorView: View {
+    @Bindable var draft: RuleDraft
+    let closer: SheetCloser
+    let actions: RuleActions
+    @State private var isSaving = false
+    @State private var failure: String?
+
+    var body: some View {
+        VStack(alignment: .leading, spacing: 0) {
+            HStack(alignment: .top, spacing: 10) {
+                ActionCapsule(action: draft.action, needsReview: draft.needsReview)
+                Text(draft.problem == nil ? draft.preview : "This rule isn’t finished.")
+                    .font(.gd(14, .semibold))
+                    .foregroundStyle(Theme.textPrimary)
+                    .fixedSize(horizontal: false, vertical: true)
+                    .textSelection(.enabled)
+            }
+            .padding(16)
+            Divider()
+            form
+            Divider()
+            footer.padding(12)
+        }
+        .frame(width: 560)
+    }
+
+    private var form: some View {
+        Form {
+            Section {
+                Picker("Action", selection: $draft.action) {
+                    ForEach(RuleAction.allCases, id: \.self) { Text($0.title).tag($0) }
+                }
+                .pickerStyle(.segmented)
+                Picker("Process", selection: $draft.process) {
+                    Text("Any process").tag(RuleDraft.ProcessChoice.any)
+                    Text("Any validly signed process").tag(RuleDraft.ProcessChoice.anySigned)
+                    Text("Any macOS process").tag(RuleDraft.ProcessChoice.macOS)
+                    Text("macOS services").tag(RuleDraft.ProcessChoice.macOSServices)
+                    if !draft.programs.isEmpty {
+                        Divider()
+                        ForEach(draft.programs, id: \.key) { program in
+                            Text(program.displayName).tag(RuleDraft.ProcessChoice.program(program.key))
+                        }
+                    }
+                }
+                if draft.program != nil {
+                    Picker("Through", selection: $draft.via) {
+                        Text("Itself, or any process connecting for it").tag(String?.none)
+                        ForEach(draft.viaChoices, id: \.key) { via in
+                            Text(via.displayName).tag(String?.some(via.key))
+                        }
+                    }
+                    Toggle("Check the code signature", isOn: $draft.checksIdentity)
+                    Text(draft.checksIdentity
+                         ? "The rule applies while the app is signed as it is now. If its code changes, GuardDog asks again."
+                         : "The rule applies to whatever program is at the app’s path, however it’s signed.")
+                        .font(.gd(11.5)).foregroundStyle(.secondary)
+                }
+            }
+            Section {
+                Picker("Direction", selection: $draft.direction) {
+                    ForEach(DirectionMatch.allCases, id: \.self) { Text($0.title).tag($0) }
+                }
+                .pickerStyle(.segmented)
+                Picker("Connections", selection: $draft.remoteKind) {
+                    ForEach(RuleDraft.RemoteKind.allCases, id: \.self) { Text($0.title).tag($0) }
+                }
+                if draft.remoteKind.hasEntries {
+                    LabeledContent(draft.remoteKind.title) {
+                        TextField(draft.remoteKind.title, text: $draft.entries, prompt: Text(draft.remoteKind.prompt), axis: .vertical)
+                            .labelsHidden()
+                            .lineLimit(1...4)
+                            .multilineTextAlignment(.trailing)
+                            .font(.code(12))
+                    }
+                    if draft.remoteKind == .domains {
+                        Text(verbatim: "A domain covers every name in it: example.com covers www.example.com too.")
+                            .font(.gd(11.5)).foregroundStyle(.secondary)
+                    }
+                }
+                LabeledContent("Ports") {
+                    TextField("Ports", text: $draft.ports, prompt: Text("Any"))
+                        .labelsHidden()
+                        .multilineTextAlignment(.trailing)
+                        .font(.code(12))
+                }
+                Picker("Protocol", selection: $draft.transport) {
+                    Text("Any").tag(TransportProtocol?.none)
+                    ForEach([TransportProtocol.tcp, .udp, .icmp], id: \.self) { Text($0.title).tag(TransportProtocol?.some($0)) }
+                }
+            }
+            Section {
+                Picker("Priority", selection: $draft.priority) {
+                    Text("Normal").tag(RulePriority.normal)
+                    Text("High").tag(RulePriority.high)
+                    if draft.original?.priority == .override { Text("Override").tag(RulePriority.override) }
+                }
+                .pickerStyle(.segmented)
+                Picker("Lasts", selection: $draft.lifetime) {
+                    Text("Forever").tag(RuleDraft.LifetimeChoice.forever)
+                    if let original = draft.original, original.lifetime.isTemporary {
+                        Text(RuleText.lifetime(original.lifetime)).tag(RuleDraft.LifetimeChoice.unchanged)
+                    }
+                    ForEach([RuleDraft.LifetimeChoice.fiveMinutes, .oneHour, .oneDay], id: \.self) { Text($0.title).tag($0) }
+                }
+                Toggle("Rule is on", isOn: $draft.isEnabled)
+                Toggle("To review", isOn: $draft.needsReview)
+                TextField("Notes", text: $draft.notes, prompt: Text("Why this rule is here"), axis: .vertical)
+                    .lineLimit(2...5)
+            } footer: {
+                Text("A high-priority rule decides before every normal one, however specific. Otherwise the most specific rule decides.")
+                    .font(.gd(11.5)).foregroundStyle(.secondary)
+            }
+        }
+        .formStyle(.grouped)
+        .frame(height: 520)
+    }
+
+    private var footer: some View {
+        HStack {
+            if let message = failure ?? draft.problem {
+                Label(message, systemImage: "exclamationmark.triangle.fill")
+                    .font(.gd(11.5))
+                    .foregroundStyle(failure == nil ? Theme.warning : Theme.danger)
+                    .lineLimit(2)
+            }
+            Spacer()
+            Button("Cancel") { closer.close() }
+                .keyboardShortcut(.cancelAction)
+            Button(draft.isNew ? "Add Rule" : "Save") { save() }
+                .keyboardShortcut(.defaultAction)
+                .disabled(draft.problem != nil || isSaving)
+        }
+    }
+
+    private func save() {
+        isSaving = true
+        failure = nil
+        Task {
+            do {
+                try await actions.save(draft)
+                closer.close()
+            } catch {
+                failure = error.localizedDescription
+            }
+            isSaving = false
+        }
+    }
+}
+
+/// A rule's action in a capsule: Allow in green, Deny in red, Ask in orange; blue while it waits to be reviewed.
+struct ActionCapsule: View {
+    let action: RuleAction
+    var needsReview = false
+
+    var body: some View {
+        Text(action.title)
+            .font(.gd(11, .semibold))
+            .foregroundStyle(color)
+            .padding(.horizontal, 7)
+            .padding(.vertical, 2)
+            .background(Capsule().fill(color.opacity(Theme.badgeTint)))
+            .overlay(alignment: .topTrailing) {
+                if needsReview {
+                    Circle().fill(Theme.shield).frame(width: 7, height: 7).offset(x: 2, y: -2)
+                        .accessibilityLabel("To review")
+                }
+            }
+            .fixedSize()
+            .accessibilityElement(children: .combine)
+    }
+
+    private var color: Color {
+        switch action {
+        case .allow: Theme.allowed
+        case .deny: Theme.denied
+        case .ask: Theme.accentText
+        }
+    }
+}
+
+/// How rules read in lists and cards.
+enum RuleText {
+    static func lifetime(_ lifetime: RuleLifetime, now: Date = Date()) -> String {
+        switch lifetime {
+        case .forever: "Forever"
+        case let .until(date):
+            date <= now ? "Ended" : "Until " + date.formatted(date: Calendar.current.isDate(date, inSameDayAs: now) ? .omitted : .abbreviated, time: .shortened)
+        case .untilQuit: "Until the app quits"
+        case .untilLogout: "Until logout"
+        case .untilRestart: "Until restart"
+        }
+    }
+
+    static func origin(_ origin: RuleOrigin) -> String {
+        switch origin {
+        case .user: "Made in the rules editor"
+        case .alert: "An answer to an alert"
+        case .monitor: "Made in the Monitor"
+        case .silentMode: "Made while GuardDog decided silently"
+        case .fallback: "Made when no one could answer"
+        case .autoAnswer: "Made when an alert went unanswered"
+        case .factory: "Comes with GuardDog"
+        case .identityChange: "Made when the app’s code changed"
+        }
+    }
+
+    /// "example.com · TCP 443", for a list's column.
+    static func connections(_ rule: Rule) -> String {
+        var parts = [rule.remote.title]
+        let port = rule.ports.isAny ? "" : rule.ports.description
+        let proto = rule.transport?.title ?? ""
+        let tail = [proto, port].filter { !$0.isEmpty }.joined(separator: " ")
+        if !tail.isEmpty { parts.append(tail) }
+        return parts.joined(separator: " · ")
+    }
+
+    static func direction(_ direction: DirectionMatch) -> String {
+        switch direction {
+        case .outgoing: "arrow.up.right"
+        case .incoming: "arrow.down.left"
+        case .both: "arrow.up.arrow.down"
+        }
+    }
+
+    static func lastUsed(_ rule: Rule, now: Date = Date()) -> String {
+        guard let used = rule.lastUsed else { return "Never" }
+        if now.timeIntervalSince(used) < 60 { return "Just now" }
+        let formatter = RelativeDateTimeFormatter()
+        formatter.unitsStyle = .short
+        return formatter.localizedString(for: used, relativeTo: now)
+    }
+}

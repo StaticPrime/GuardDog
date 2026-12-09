@@ -3,22 +3,37 @@ import SwiftUI
 
 /// The inspector: what's chosen in the list, card by card. With nothing chosen, a summary of everything.
 struct InspectorView: View {
-    let monitor: MonitorModel
+    let app: AppModel
+    private var monitor: MonitorModel { app.monitor }
 
     var body: some View {
         ScrollView {
             VStack(alignment: .leading, spacing: 12) {
-                switch monitor.selection {
-                case let .app(id)?:
-                    if let app = monitor.app(id) { AppCards(app: app, flows: monitor.flows(for: .app(id))) } else { summary }
-                case let .host(appID, hostID)?:
-                    if let app = monitor.app(appID), let host = monitor.host(app: appID, host: hostID) {
-                        HostCards(app: app, host: host, flows: monitor.flows(for: .host(app: appID, host: hostID)))
-                    } else {
+                if monitor.sidebar.isRules {
+                    RulesInspector(app: app)
+                } else {
+                    switch monitor.selection {
+                    case let .app(id)?:
+                        if let summary = monitor.app(id) {
+                            AppCards(app: summary, flows: monitor.flows(for: .app(id)))
+                            RuleCards(app: app, title: "Rules for this app", rules: app.state.rules(about: summary.identity).map { ($0, false) },
+                                      verdicts: summary.verdicts)
+                        } else {
+                            summary
+                        }
+                    case let .host(appID, hostID)?:
+                        if let summary = monitor.app(appID), let host = monitor.host(app: appID, host: hostID) {
+                            let selection = MonitorSelection.host(app: appID, host: hostID)
+                            HostCards(app: summary, host: host, flows: monitor.flows(for: selection))
+                            let matches = monitor.latestFacts(for: selection).map { app.state.matchingRules($0) } ?? []
+                            RuleCards(app: app, title: "Rules that apply", rules: matches.enumerated().map { ($1.rule, $0 == 0) },
+                                      verdicts: host.verdicts)
+                        } else {
+                            summary
+                        }
+                    case nil:
                         summary
                     }
-                case nil:
-                    summary
                 }
             }
             .padding(12)
@@ -33,6 +48,15 @@ struct InspectorView: View {
             InspectorCard(title: "Everything") {
                 PropertyRow(label: "Apps", value: "\(monitor.allApps.count)")
                 PropertyRow(label: "Connections", value: "\(monitor.connectionCount) (\(monitor.totals.open) open)")
+                if case let .running(status) = app.setup.state, status.connectionsDenied > 0 {
+                    PropertyRow(label: "Denied", value: "\(status.connectionsDenied) since the filter started", tint: Theme.denied)
+                }
+                if !app.state.alerts.isEmpty {
+                    PropertyRow(label: "Waiting", value: "\(app.state.alerts.count) to answer", tint: Theme.accentText)
+                }
+                if app.state.reviewCount > 0 {
+                    PropertyRow(label: "To review", value: app.state.reviewCount == 1 ? "1 rule" : "\(app.state.reviewCount) rules", tint: Theme.toReview)
+                }
                 PropertyRow(label: "Sent", value: ByteText.string(monitor.totals.sent), tint: Theme.textPrimary)
                 PropertyRow(label: "Received", value: ByteText.string(monitor.totals.received))
             }
@@ -162,6 +186,177 @@ private struct IdentityCard: View {
             if let signingID = identity.signingID { PropertyRow(label: "Identifier", value: signingID, monospaced: true) }
             if let bundleID = identity.bundleID, bundleID != identity.signingID { PropertyRow(label: "Bundle ID", value: bundleID, monospaced: true) }
             PropertyRow(label: "Path", value: identity.path.isEmpty ? "Not known" : identity.path, monospaced: true)
+        }
+    }
+}
+
+/// The rules about what's chosen in the Monitor, the one that decides first, each with what can be done to it.
+private struct RuleCards: View {
+    let app: AppModel
+    let title: String
+    /// The rules, each with whether it's the one that decides.
+    let rules: [(Rule, Bool)]
+    let verdicts: VerdictTally
+
+    var body: some View {
+        InspectorCard(title: title) {
+            if verdicts.allowed + verdicts.denied + verdicts.waiting > 0 {
+                HStack(spacing: 12) {
+                    tally(verdicts.allowed, "allowed", Theme.allowed)
+                    tally(verdicts.denied, "denied", Theme.denied)
+                    tally(verdicts.waiting, "waiting", Theme.accentText)
+                }
+            }
+            if rules.isEmpty {
+                Text("No rule covers this yet.").font(.gd(11.5)).foregroundStyle(Theme.textTertiary)
+            }
+            ForEach(rules, id: \.0.id) { rule, decides in
+                RuleLine(app: app, rule: rule, decides: decides)
+            }
+            BarButton(title: "New Rule…", symbol: "plus", help: "A new rule, shaped like what’s chosen (⌘N)") { app.actions.newRule() }
+        }
+    }
+
+    @ViewBuilder private func tally(_ count: Int, _ word: String, _ color: Color) -> some View {
+        if count > 0 {
+            Text("\(count) \(word)").font(.gd(11.5, .medium)).foregroundStyle(color)
+        }
+    }
+}
+
+/// One rule in a card: its action, what it says, and a menu.
+struct RuleLine: View {
+    let app: AppModel
+    let rule: Rule
+    var decides = false
+
+    var body: some View {
+        HStack(alignment: .top, spacing: 8) {
+            ActionCapsule(action: rule.action, needsReview: rule.needsReview)
+            VStack(alignment: .leading, spacing: 2) {
+                Text(rule.sentence).font(.gd(11.5)).foregroundStyle(Theme.textPrimary).fixedSize(horizontal: false, vertical: true)
+                let notes = [decides ? "Decides" : nil, rule.isEnabled ? nil : "Off", rule.lifetime.isTemporary ? RuleText.lifetime(rule.lifetime) : nil,
+                             rule.priority == .normal ? nil : rule.priority.title + " priority"].compactMap { $0 }
+                if !notes.isEmpty {
+                    Text(notes.joined(separator: " · ")).font(.gd(10.5, .medium))
+                        .foregroundStyle(decides ? Theme.accentText : Theme.textSecondary)
+                }
+            }
+            Spacer(minLength: 0)
+            Menu {
+                Button("Edit Rule…") { app.actions.edit(rule) }
+                if rule.needsReview { Button("Approve") { app.actions.approve([rule.id]) } }
+                Button(rule.isEnabled ? "Turn Off" : "Turn On") { app.actions.setEnabled([rule.id], !rule.isEnabled) }
+                Divider()
+                Button("Delete…") { app.actions.delete([rule.id]) }
+            } label: {
+                Image(systemName: "ellipsis.circle")
+            }
+            .menuStyle(.borderlessButton)
+            .menuIndicator(.hidden)
+            .fixedSize()
+            .help("What to do with this rule")
+        }
+        .opacity(rule.isEnabled ? 1 : 0.6)
+        .accessibilityElement(children: .contain)
+    }
+}
+
+/// The inspector beside the rules: the chosen rule in full, a few chosen at once, or a summary.
+private struct RulesInspector: View {
+    let app: AppModel
+
+    var body: some View {
+        let chosen = app.state.rules.filter { app.monitor.ruleSelection.contains($0.id) }
+        if chosen.count == 1, let rule = chosen.first {
+            RuleDetails(app: app, rule: rule)
+        } else if chosen.count > 1 {
+            InspectorCard(title: "\(chosen.count) rules") {
+                ForEach(chosen.prefix(6)) { RuleLine(app: app, rule: $0) }
+                if chosen.count > 6 { Text("and \(chosen.count - 6) more").font(.gd(11.5)).foregroundStyle(Theme.textSecondary) }
+                HStack(spacing: 6) {
+                    if chosen.contains(where: \.needsReview) {
+                        BarButton(title: "Approve", help: "They leave To Review") { app.actions.approve(chosen.map(\.id)) }
+                    }
+                    BarButton(title: chosen.allSatisfy(\.isEnabled) ? "Turn Off" : "Turn On", help: "Turn the rules on or off") {
+                        app.actions.setEnabled(chosen.map(\.id), !chosen.allSatisfy(\.isEnabled))
+                    }
+                    BarButton(title: "Delete…", help: "Delete the rules") { app.actions.delete(chosen.map(\.id)) }
+                }
+            }
+        } else {
+            let rules = app.state.rules
+            InspectorCard(title: "Rules") {
+                PropertyRow(label: "Rules", value: "\(rules.count)")
+                PropertyRow(label: "Allow", value: "\(rules.count { $0.action == .allow })", tint: Theme.allowed)
+                PropertyRow(label: "Deny", value: "\(rules.count { $0.action == .deny })", tint: Theme.denied)
+                PropertyRow(label: "Ask", value: "\(rules.count { $0.action == .ask })")
+                PropertyRow(label: "To review", value: "\(app.state.reviewCount)", tint: Theme.toReview)
+                PropertyRow(label: "Temporary", value: "\(app.state.temporaryCount)")
+                PropertyRow(label: "Off", value: "\(rules.count { !$0.isEnabled })")
+            }
+            InspectorCard(title: "Which rule decides") {
+                Text("The most specific rule that matches a connection decides: a high-priority rule first, then one for an exact host or address, then an address range, then a domain, then any server. Then fewer ports, a named protocol, a named app, and one direction. Deny goes before Allow when all else is equal.")
+                    .font(.gd(11.5)).foregroundStyle(Theme.textSecondary).fixedSize(horizontal: false, vertical: true)
+            }
+        }
+    }
+}
+
+/// One rule in full.
+private struct RuleDetails: View {
+    let app: AppModel
+    let rule: Rule
+
+    var body: some View {
+        HStack(alignment: .top, spacing: 10) {
+            ProcessIcon(match: rule.process, size: 40)
+            VStack(alignment: .leading, spacing: 4) {
+                ActionCapsule(action: rule.action, needsReview: rule.needsReview)
+                Text(rule.sentence).font(.gd(13, .semibold)).foregroundStyle(Theme.textPrimary).fixedSize(horizontal: false, vertical: true)
+                    .textSelection(.enabled)
+            }
+        }
+        .padding(.horizontal, 4)
+        HStack(spacing: 6) {
+            BarButton(title: "Edit…", symbol: "pencil", help: "Edit the rule", isProminent: true) { app.actions.edit(rule) }
+            if rule.needsReview {
+                BarButton(title: "Approve", symbol: "checkmark", help: "It leaves To Review") { app.actions.approve([rule.id]) }
+            }
+            BarButton(title: rule.isEnabled ? "Turn Off" : "Turn On", help: "Turn the rule on or off") { app.actions.setEnabled([rule.id], !rule.isEnabled) }
+            BarButton(title: "Delete…", help: "Delete the rule") { app.actions.delete([rule.id]) }
+        }
+        .padding(.horizontal, 4)
+        InspectorCard(title: "Rule") {
+            PropertyRow(label: "Process", value: rule.process.title)
+            if let program = rule.process.program {
+                PropertyRow(label: "Path", value: program.identity.path, monospaced: true)
+                PropertyRow(label: "Signed by", value: program.identity.signer.title)
+                PropertyRow(label: "Signature", value: program.checksIdentity ? "Checked" : "Not checked", tint: program.checksIdentity ? Theme.textPrimary : Theme.warning)
+            }
+            PropertyRow(label: "Direction", value: rule.direction.title)
+            PropertyRow(label: rule.remote.entries.count > 1 ? "Servers" : "Server",
+                        value: rule.remote.entries.isEmpty ? rule.remote.title : rule.remote.entries.joined(separator: "\n"),
+                        monospaced: !rule.remote.entries.isEmpty)
+            PropertyRow(label: "Ports", value: rule.ports.description, monospaced: !rule.ports.isAny)
+            PropertyRow(label: "Protocol", value: rule.transport?.title ?? "Any")
+            PropertyRow(label: "Priority", value: rule.priority.title)
+            PropertyRow(label: "Lasts", value: RuleText.lifetime(rule.lifetime))
+            PropertyRow(label: "State", value: rule.isEnabled ? (rule.needsReview ? "On, to review" : "On") : "Off")
+        }
+        InspectorCard(title: "History") {
+            PropertyRow(label: "Origin", value: RuleText.origin(rule.origin))
+            PropertyRow(label: "Made", value: rule.created.formatted(date: .abbreviated, time: .shortened))
+            if rule.modified > rule.created.addingTimeInterval(1) {
+                PropertyRow(label: "Changed", value: rule.modified.formatted(date: .abbreviated, time: .shortened))
+            }
+            PropertyRow(label: "Last used", value: rule.lastUsed?.formatted(date: .abbreviated, time: .shortened) ?? "Never")
+            PropertyRow(label: "Uses", value: "\(rule.useCount)")
+        }
+        if !rule.notes.isEmpty {
+            InspectorCard(title: "Notes") {
+                Text(rule.notes).font(.gd(11.5)).foregroundStyle(Theme.textPrimary).textSelection(.enabled).fixedSize(horizontal: false, vertical: true)
+            }
         }
     }
 }

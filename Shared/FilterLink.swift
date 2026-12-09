@@ -158,21 +158,38 @@ nonisolated private final class EventReceiver: NSObject, FilterClientXPC, @unche
 }
 
 /// The sample traffic in place of the filter: for the self-tests, screenshots and trying GuardDog without installing
-/// its filter (`-GDSampleData YES`). A batch arrives every second, as the filter would send one.
+/// its filter (`-GDSampleData YES`). A batch arrives every second, as the filter would send one, and the sample's
+/// connections are decided as the filter would decide them (`FilterCore`), with the sample's rules: the alerts are
+/// shown by whoever `presenter` names.
 @MainActor
 final class SampleFilterLink: FilterLink {
     var onEvents: (([FilterEvent]) -> Void)?
     var onLost: ((String) -> Void)?
 
+    let core: FilterCore
+    /// Who shows the alerts: the app, as when GuardDog Helper isn't running; nil for no one (the fallback decides).
+    var presenter: ClientRole?
     private var sample = SampleTraffic()
     private var records: [FlowRecord] = []
+    /// Connections held or denied: their traffic isn't passed on (a held connection carries none; a denied one never
+    /// opened).
+    private var stopped: Set<UUID> = []
     private var timer: Timer?
     private let startedAt = Date()
     private var seen = 0
+    private var denied = 0
+    private var flushScheduled = false
+
+    init(mode: FilterMode = .ask, presenter: ClientRole? = .app, hasChosenMode: Bool = true) {
+        self.presenter = presenter
+        let user = getuid()
+        core = FilterCore(rules: SampleTraffic.rules(now: Date()), settings: FilterSettings(mode: mode, hasChosenMode: hasChosenMode),
+                          environment: FixedEnvironment(bootSession: "sample", sessions: [user: LoginSession(userID: user, sessionID: "sample")]))
+    }
 
     func connect(role: ClientRole) async throws -> FilterStatus {
-        records = sample.start(now: Date())
-        seen = records.count
+        records = sample.start(now: Date()).map(decide)
+        _ = core.drain()
         let timer = Timer(timeInterval: 1, repeats: true) { [weak self] _ in
             MainActor.assumeIsolated { self?.tick() }
         }
@@ -181,23 +198,103 @@ final class SampleFilterLink: FilterLink {
         return status
     }
 
+    /// A connection the sample made, decided.
+    private func decide(_ record: FlowRecord) -> FlowRecord {
+        var record = record
+        seen += 1
+        switch core.decide(record.facts, presenter: presenter) {
+        case let .allow(verdict):
+            record.verdict = verdict
+        case let .deny(verdict):
+            record.verdict = verdict
+            record.closed = record.facts.started
+            record.traffic = FlowTraffic(id: record.facts.id, received: 0, sent: 0, at: record.facts.started)
+            stopped.insert(record.facts.id)
+            denied += 1
+        case .pause:
+            record.verdict = .waiting
+            record.closed = nil
+            record.traffic = FlowTraffic(id: record.facts.id, received: 0, sent: 0, at: record.facts.started)
+            stopped.insert(record.facts.id)
+        }
+        return record
+    }
+
     private var status: FilterStatus {
-        FilterStatus(version: "1.0.0", build: "1", startedAt: startedAt, mode: .watching, connectionsSeen: seen, connectionsOpen: 0,
+        FilterStatus(version: "1.0.0", build: "1", startedAt: startedAt, connectionsSeen: seen, connectionsOpen: 0, connectionsDenied: denied,
                      identity: .working, isSandboxed: true)
     }
 
     private func tick() {
-        let events = sample.tick(now: Date())
-        seen += events.count { if case .opened = $0 { true } else { false } }
+        var events: [FilterEvent] = []
+        for event in sample.tick(now: Date()) {
+            switch event {
+            case let .opened(facts, _):
+                let record = decide(FlowRecord(facts: facts, traffic: FlowTraffic(id: facts.id, received: 0, sent: 0, at: facts.started), closed: nil))
+                events.append(.opened(facts, record.verdict))
+            case let .traffic(traffic), let .closed(traffic):
+                if !stopped.contains(traffic.id) { events.append(event) }
+            default:
+                events.append(event)
+            }
+        }
+        core.tick()
+        events += drained()
         onEvents?(events)
     }
 
-    func send(_ request: FilterRequest) async throws -> FilterResponse {
-        switch request {
-        case .status: .status(status)
-        case .snapshot: .snapshot(records)
-        case .setReportRate, .subscribe: .ok
+    /// What the decisions did since the last time: held connections decided, and the rules, settings and alerts.
+    private func drained() -> [FilterEvent] {
+        let (coreEvents, resolutions) = core.drain()
+        var events: [FilterEvent] = []
+        for resolution in resolutions {
+            if resolution.verdict.action == .allowed { stopped.remove(resolution.flowID) } else { denied += 1 }
+            events.append(.verdict(resolution.flowID, resolution.verdict))
         }
+        return events + coreEvents
+    }
+
+    /// A change was made: what it did is sent at once, not with the next batch.
+    private func flushSoon() {
+        guard !flushScheduled else { return }
+        flushScheduled = true
+        DispatchQueue.main.async { [weak self] in
+            MainActor.assumeIsolated {
+                guard let self else { return }
+                self.flushScheduled = false
+                let events = self.drained()
+                if !events.isEmpty { self.onEvents?(events) }
+            }
+        }
+    }
+
+    func send(_ request: FilterRequest) async throws -> FilterResponse {
+        defer { flushSoon() }
+        do {
+            switch request {
+            case .status: return .status(status)
+            case .snapshot: return .snapshot(records)
+            case .setReportRate, .subscribe: return .ok
+            case .rules: return .rules(core.currentRules)
+            case .settings: return .settings(core.currentSettings)
+            case .alerts: return .alerts(core.currentAlerts)
+            case let .addRules(rules): try core.addRules(rules)
+            case let .updateRules(rules): try core.updateRules(rules)
+            case let .deleteRules(ids): core.deleteRules(ids)
+            case let .setSettings(settings): core.setSettings(settings)
+            case let .answer(answer): try core.answer(answer, userID: getuid())
+            }
+            return .ok
+        } catch {
+            return .failure(error.localizedDescription)
+        }
+    }
+
+    /// Who shows the alerts changed (the helper started, say).
+    func setPresenter(_ presenter: ClientRole?) {
+        self.presenter = presenter
+        core.reroute { _ in presenter }
+        flushSoon()
     }
 
     func disconnect() {

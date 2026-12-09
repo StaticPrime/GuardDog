@@ -1,10 +1,11 @@
 import AppKit
 import GuardDogKit
 
-/// The sidebar: MONITOR (All Connections) and APPS (each app that has connected, with how many connections it has open).
-/// Choosing an app shows only its connections.
+/// The sidebar: MONITOR (All Connections), RULES (All Rules, To Review, Temporary) and APPS (each app that has
+/// connected, with how many connections it has open). Choosing an app shows only its connections.
 final class SidebarController: NSViewController, NSOutlineViewDataSource, NSOutlineViewDelegate {
     let monitor: MonitorModel
+    let state: FilterState
     let outlineView = NSOutlineView()
 
     /// A row of the sidebar. Rows are kept and reused by key, so the sidebar keeps what's chosen as it reloads.
@@ -12,6 +13,7 @@ final class SidebarController: NSViewController, NSOutlineViewDataSource, NSOutl
         enum Kind: Equatable {
             case group(String)
             case allConnections
+            case rules(RulesScope)
             case app(String)
         }
 
@@ -23,16 +25,22 @@ final class SidebarController: NSViewController, NSOutlineViewDataSource, NSOutl
     }
 
     private let monitorGroup = Node(.group("Monitor"))
+    private let rulesGroup = Node(.group("Rules"))
     private let appsGroup = Node(.group("Apps"))
     private let allConnections = Node(.allConnections)
+    private let ruleNodes = RulesScope.allCases.map { Node(.rules($0)) }
     private var appNodes: [String: Node] = [:]
     private var isReloading = false
 
-    init(monitor: MonitorModel) {
+    init(monitor: MonitorModel, state: FilterState) {
         self.monitor = monitor
+        self.state = state
         super.init(nibName: nil, bundle: nil)
         monitorGroup.children = [allConnections]
+        rulesGroup.children = ruleNodes
     }
+
+    private var groups: [Node] { [monitorGroup, rulesGroup, appsGroup] }
 
     required init?(coder: NSCoder) { fatalError("init(coder:) is not supported") }
 
@@ -55,7 +63,11 @@ final class SidebarController: NSViewController, NSOutlineViewDataSource, NSOutl
         reload()
         outlineView.expandItem(nil, expandChildren: true)
         select(monitor.sidebar)
-        follow(self, read: { _ = $0.monitor.revision }, changed: { $0.reload() })
+        follow(self, read: { controller in
+            _ = controller.monitor.revision
+            _ = controller.monitor.sidebar
+            _ = controller.state.rules
+        }, changed: { $0.reload() })
     }
 
     /// The apps again, keeping what's chosen.
@@ -70,8 +82,7 @@ final class SidebarController: NSViewController, NSOutlineViewDataSource, NSOutl
         appNodes = appNodes.filter { alive.contains($0.key) }
         isReloading = true
         outlineView.reloadData()
-        outlineView.expandItem(monitorGroup)
-        outlineView.expandItem(appsGroup)
+        for group in groups { outlineView.expandItem(group) }
         select(monitor.sidebar)
         isReloading = false
     }
@@ -79,6 +90,7 @@ final class SidebarController: NSViewController, NSOutlineViewDataSource, NSOutl
     private func select(_ item: SidebarItem) {
         let node: Node? = switch item {
         case .allConnections: allConnections
+        case let .rules(scope): ruleNodes.first { $0.kind == .rules(scope) }
         case let .app(id): appNodes[id]
         }
         guard let node else {
@@ -93,12 +105,12 @@ final class SidebarController: NSViewController, NSOutlineViewDataSource, NSOutl
     // MARK: Data source
 
     func outlineView(_ outlineView: NSOutlineView, numberOfChildrenOfItem item: Any?) -> Int {
-        guard let node = item as? Node else { return 2 }
+        guard let node = item as? Node else { return groups.count }
         return node.children.count
     }
 
     func outlineView(_ outlineView: NSOutlineView, child index: Int, ofItem item: Any?) -> Any {
-        guard let node = item as? Node else { return index == 0 ? monitorGroup : appsGroup }
+        guard let node = item as? Node else { return groups[index] }
         return node.children[index]
     }
 
@@ -128,6 +140,16 @@ final class SidebarController: NSViewController, NSOutlineViewDataSource, NSOutl
             let cell = sidebarCell(outlineView)
             cell.configure(title: "All Connections", image: NSImage(systemSymbolName: "network", accessibilityDescription: nil),
                            badge: monitor.totals.open, symbol: true)
+            return cell
+        case let .rules(scope):
+            let cell = sidebarCell(outlineView)
+            let count = switch scope {
+            case .all: state.rules.count
+            case .toReview: state.reviewCount
+            case .temporary: state.temporaryCount
+            }
+            cell.configure(title: scope.title, image: NSImage(systemSymbolName: scope.symbol, accessibilityDescription: nil), badge: count,
+                           symbol: true, badgeColor: scope == .toReview && count > 0 ? Theme.shieldTextNS : nil)
             return cell
         case .app:
             let cell = sidebarCell(outlineView)
@@ -162,6 +184,7 @@ final class SidebarController: NSViewController, NSOutlineViewDataSource, NSOutl
         guard !isReloading, let node = outlineView.item(atRow: outlineView.selectedRow) as? Node else { return }
         switch node.kind {
         case .allConnections: monitor.sidebar = .allConnections
+        case let .rules(scope): monitor.sidebar = .rules(scope)
         case let .app(id): monitor.sidebar = .app(id)
         case .group: break
         }
@@ -205,11 +228,12 @@ final class SidebarCell: NSTableCellView {
 
     required init?(coder: NSCoder) { fatalError("init(coder:) is not supported") }
 
-    func configure(title text: String, image: NSImage?, badge count: Int, symbol: Bool) {
+    func configure(title text: String, image: NSImage?, badge count: Int, symbol: Bool, badgeColor: NSColor? = nil) {
         title.stringValue = text
         icon.image = image
         icon.contentTintColor = symbol ? Theme.accentNS : nil
         badge.stringValue = count > 0 ? "\(count)" : ""
-        setAccessibilityLabel(count > 0 ? "\(text), \(count) open" : text)
+        badge.textColor = badgeColor ?? .secondaryLabelColor
+        setAccessibilityLabel(count > 0 ? "\(text), \(count)" : text)
     }
 }

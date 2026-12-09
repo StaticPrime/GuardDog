@@ -5,7 +5,7 @@ import Testing
 
 /// What the filter and its clients send each other comes out as it went in.
 struct XPCCodecTests {
-    static let status = FilterStatus(version: "1.0.0", build: "3", startedAt: Date(timeIntervalSince1970: 1_700_000_000), mode: .watching,
+    static let status = FilterStatus(version: "1.0.0", build: "3", startedAt: Date(timeIntervalSince1970: 1_700_000_000),
                                      connectionsSeen: 12, connectionsOpen: 3, identity: .failing("no access"), isSandboxed: true)
 
     @Test("requests, answers and events round-trip")
@@ -20,7 +20,7 @@ struct XPCCodecTests {
         for response in responses {
             #expect(try XPCCodec.decode(FilterResponse.self, from: XPCCodec.encode(response)) == response)
         }
-        let events: [FilterEvent] = [.opened(flow), .traffic(traffic), .closed(traffic), .status(Self.status)]
+        let events: [FilterEvent] = [.opened(flow, .watching), .traffic(traffic), .closed(traffic), .status(Self.status)]
         #expect(try XPCCodec.decode([FilterEvent].self, from: XPCCodec.encode(events)) == events)
         let hello = ClientHello(role: .app, version: "1.0.0 (3)", userID: 501)
         #expect(try XPCCodec.decode(ClientHello.self, from: XPCCodec.encode(hello)) == hello)

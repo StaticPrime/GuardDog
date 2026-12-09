@@ -7,6 +7,8 @@ import GuardDogKit
 final class ConnectionListController: NSViewController, NSOutlineViewDataSource, NSOutlineViewDelegate, NSMenuItemValidation {
     let monitor: MonitorModel
     let settings: AppSettings
+    let state: FilterState
+    let actions: RuleActions
     let outlineView = NSOutlineView()
 
     /// A row: an app, or one of its hosts. Rows are kept by key and reused, so the list keeps what's open and chosen as
@@ -21,11 +23,12 @@ final class ConnectionListController: NSViewController, NSOutlineViewDataSource,
     }
 
     enum Column: String, CaseIterable {
-        case name, connections, sent, received, last
+        case name, rule, connections, sent, received, last
 
         var title: String {
             switch self {
             case .name: "App or Host"
+            case .rule: "Rule"
             case .connections: "Connections"
             case .sent: "Sent"
             case .received: "Received"
@@ -35,7 +38,7 @@ final class ConnectionListController: NSViewController, NSOutlineViewDataSource,
 
         var order: TrafficOrder {
             switch self {
-            case .name: .name
+            case .name, .rule: .name
             case .connections: .connections
             case .sent, .received: .traffic
             case .last: .lastActivity
@@ -54,9 +57,11 @@ final class ConnectionListController: NSViewController, NSOutlineViewDataSource,
         return formatter
     }()
 
-    init(monitor: MonitorModel, settings: AppSettings) {
+    init(monitor: MonitorModel, settings: AppSettings, state: FilterState, actions: RuleActions) {
         self.monitor = monitor
         self.settings = settings
+        self.state = state
+        self.actions = actions
         super.init(nibName: nil, bundle: nil)
     }
 
@@ -66,8 +71,14 @@ final class ConnectionListController: NSViewController, NSOutlineViewDataSource,
         for column in Column.allCases {
             let tableColumn = NSTableColumn(identifier: NSUserInterfaceItemIdentifier(column.rawValue))
             tableColumn.title = column.title
-            tableColumn.sortDescriptorPrototype = NSSortDescriptor(key: column.rawValue, ascending: column == .name)
+            if column != .rule { tableColumn.sortDescriptorPrototype = NSSortDescriptor(key: column.rawValue, ascending: column == .name) }
             switch column {
+            case .rule:
+                tableColumn.width = 40
+                tableColumn.minWidth = 40
+                tableColumn.maxWidth = 48
+                tableColumn.resizingMask = []
+                tableColumn.headerToolTip = "What the rules did: allowed, denied, to review, or waiting for an answer"
             // The name takes what the others leave: they fit beside it in the narrowest window.
             case .name:
                 tableColumn.width = 200
@@ -86,7 +97,7 @@ final class ConnectionListController: NSViewController, NSOutlineViewDataSource,
                 tableColumn.minWidth = 80
                 tableColumn.resizingMask = .userResizingMask
             }
-            if column != .name { tableColumn.headerCell.alignment = .right }
+            if column != .name { tableColumn.headerCell.alignment = column == .rule ? .center : .right }
             outlineView.addTableColumn(tableColumn)
         }
         outlineView.outlineTableColumn = outlineView.tableColumns[0]
@@ -115,7 +126,10 @@ final class ConnectionListController: NSViewController, NSOutlineViewDataSource,
         scroll.autohidesScrollers = true
         view = scroll
         reload()
-        follow(self, read: { _ = $0.monitor.revision }, changed: { $0.reload() })
+        follow(self, read: { controller in
+            _ = controller.monitor.revision
+            _ = controller.state.rules
+        }, changed: { $0.reload() })
     }
 
     // MARK: Reloading
@@ -219,6 +233,14 @@ final class ConnectionListController: NSViewController, NSOutlineViewDataSource,
             }
             return cell
         }
+        if column == .rule {
+            let cell = outlineView.makeView(withIdentifier: RuleStateCell.identifier, owner: self) as? RuleStateCell ?? RuleStateCell()
+            cell.configure(ruleState(row)) { [weak self, weak row] button in
+                guard let self, let row else { return }
+                showRuleMenu(for: row, from: button)
+            }
+            return cell
+        }
         let cell = outlineView.makeView(withIdentifier: ValueCell.identifier, owner: self) as? ValueCell ?? ValueCell()
         let open = row.host?.openConnections ?? row.app?.openConnections ?? 0
         let total = row.host?.totalConnections ?? row.app?.totalConnections ?? 0
@@ -232,10 +254,72 @@ final class ConnectionListController: NSViewController, NSOutlineViewDataSource,
         case .last:
             let last = row.host?.lastActivity ?? row.app?.lastActivity ?? .distantPast
             cell.configure(open > 0 ? "Now" : relative.localizedString(for: last, relativeTo: Date()), color: open > 0 ? Theme.successNS : .secondaryLabelColor)
-        case .name:
+        case .name, .rule:
             break
         }
         return cell
+    }
+
+    // MARK: Rules
+
+    /// What the rules did with a row's connections.
+    private func ruleState(_ row: Row) -> RuleState {
+        guard let tally = row.host?.verdicts ?? row.app?.verdicts else { return .none }
+        if tally.waiting > 0 { return .waiting }
+        if tally.allowed == 0, tally.denied == 0 { return .none }
+        if tally.allowed > 0, tally.denied > 0 { return .partial }
+        let review = tally.ruleIDs.contains { state.rule($0)?.needsReview == true }
+        if review { return .toReview(allowed: tally.allowed > 0) }
+        return tally.denied > 0 ? .denied : .allowed
+    }
+
+    /// The rule button's menu: allow or deny what the row shows, forever or for a while.
+    private func showRuleMenu(for row: Row, from view: NSView) {
+        guard let selection = selection(of: row) else { return }
+        let index = outlineView.row(forItem: row)
+        if index >= 0 { outlineView.selectRowIndexes(IndexSet(integer: index), byExtendingSelection: false) }
+        let menu = NSMenu()
+        let choices: [(String, RuleAction, TimeInterval?)] = [("Allow", .allow, nil), ("Deny", .deny, nil),
+                                                              ("Allow for 5 Minutes", .allow, 300), ("Deny for 5 Minutes", .deny, 300)]
+        for (title, action, duration) in choices {
+            let item = NSMenuItem(title: title, action: #selector(ruleMenuChosen(_:)), keyEquivalent: "")
+            item.target = self
+            item.representedObject = RuleMenuChoice(selection: selection, action: action, duration: duration)
+            menu.addItem(item)
+            if duration == nil, action == .deny { menu.addItem(.separator()) }
+        }
+        menu.addItem(.separator())
+        let newRule = NSMenuItem(title: "New Rule…", action: #selector(newRuleFromMenu(_:)), keyEquivalent: "")
+        newRule.target = self
+        menu.addItem(newRule)
+        menu.popUp(positioning: nil, at: NSPoint(x: 0, y: view.bounds.height + 4), in: view)
+    }
+
+    private final class RuleMenuChoice: NSObject {
+        let selection: MonitorSelection
+        let action: RuleAction
+        let duration: TimeInterval?
+
+        init(selection: MonitorSelection, action: RuleAction, duration: TimeInterval?) {
+            self.selection = selection
+            self.action = action
+            self.duration = duration
+        }
+    }
+
+    @objc private func ruleMenuChosen(_ sender: NSMenuItem) {
+        guard let choice = sender.representedObject as? RuleMenuChoice else { return }
+        actions.decide(choice.selection, choice.action, duration: choice.duration)
+    }
+
+    @objc private func newRuleFromMenu(_ sender: Any?) {
+        actions.newRule()
+    }
+
+    private func selection(of row: Row) -> MonitorSelection? {
+        if let host = row.host, let app = row.app { return .host(app: app.id, host: host.id) }
+        if let app = row.app { return .app(app.id) }
+        return nil
     }
 
     private func appDetail(_ app: AppSummary) -> String {
@@ -283,6 +367,12 @@ final class ConnectionListController: NSViewController, NSOutlineViewDataSource,
 
     private func makeContextMenu() -> NSMenu {
         let menu = NSMenu()
+        menu.addItem(withTitle: "Allow", action: #selector(allowRow(_:)), keyEquivalent: "")
+        menu.addItem(withTitle: "Deny", action: #selector(denyRow(_:)), keyEquivalent: "")
+        menu.addItem(withTitle: "Allow for 5 Minutes", action: #selector(allowRowForAWhile(_:)), keyEquivalent: "")
+        menu.addItem(withTitle: "Deny for 5 Minutes", action: #selector(denyRowForAWhile(_:)), keyEquivalent: "")
+        menu.addItem(withTitle: "New Rule…", action: #selector(newRuleFromMenu(_:)), keyEquivalent: "")
+        menu.addItem(.separator())
         menu.addItem(withTitle: "Copy Name", action: #selector(copy(_:)), keyEquivalent: "")
         menu.addItem(withTitle: "Copy Address", action: #selector(copyAddress(_:)), keyEquivalent: "")
         menu.addItem(withTitle: "Copy Path", action: #selector(copyPath(_:)), keyEquivalent: "")
@@ -295,6 +385,16 @@ final class ConnectionListController: NSViewController, NSOutlineViewDataSource,
     private var targetRow: Row? {
         let index = outlineView.clickedRow >= 0 ? outlineView.clickedRow : outlineView.selectedRow
         return outlineView.item(atRow: index) as? Row
+    }
+
+    @objc func allowRow(_ sender: Any?) { decideTarget(.allow, nil) }
+    @objc func denyRow(_ sender: Any?) { decideTarget(.deny, nil) }
+    @objc func allowRowForAWhile(_ sender: Any?) { decideTarget(.allow, 300) }
+    @objc func denyRowForAWhile(_ sender: Any?) { decideTarget(.deny, 300) }
+
+    private func decideTarget(_ action: RuleAction, _ duration: TimeInterval?) {
+        guard let row = targetRow, let selection = selection(of: row) else { return }
+        actions.decide(selection, action, duration: duration)
     }
 
     /// Edit ▸ Copy (⌘C): the host's name, or the app's.
@@ -328,6 +428,8 @@ final class ConnectionListController: NSViewController, NSOutlineViewDataSource,
         switch menuItem.action {
         case #selector(copyAddress(_:)): return row.host?.addresses.isEmpty == false
         case #selector(copyPath(_:)), #selector(showInFinder(_:)): return row.app?.identity.path.isEmpty == false
+        case #selector(allowRow(_:)), #selector(denyRow(_:)), #selector(allowRowForAWhile(_:)), #selector(denyRowForAWhile(_:)):
+            return row.app?.identity.isUnknown == false
         default: return true
         }
     }
@@ -406,5 +508,94 @@ final class ValueCell: NSTableCellView {
     func configure(_ text: String, color: NSColor) {
         field.stringValue = text
         field.textColor = color
+    }
+}
+
+/// What the rules did with a row's connections, as its rule button shows it.
+enum RuleState: Equatable {
+    /// Nothing decided them yet (the filter was off, or they're macOS's own lookups).
+    case none
+    case allowed
+    case denied
+    /// Decided by a rule made without asking, waiting to be reviewed.
+    case toReview(allowed: Bool)
+    /// Some allowed, some denied.
+    case partial
+    /// Waiting for an answer.
+    case waiting
+
+    var symbol: String {
+        switch self {
+        case .none: "circle"
+        case .allowed: "checkmark.circle.fill"
+        case .denied: "xmark.circle.fill"
+        case .toReview: "questionmark.circle.fill"
+        case .partial: "circle.lefthalf.filled"
+        case .waiting: "ellipsis.circle.fill"
+        }
+    }
+
+    var color: NSColor {
+        switch self {
+        case .none: .tertiaryLabelColor
+        case .allowed: Theme.allowedNS
+        case .denied: Theme.deniedNS
+        case .toReview: Theme.shieldNS
+        case .partial: .secondaryLabelColor
+        case .waiting: Theme.accentNS
+        }
+    }
+
+    var title: String {
+        switch self {
+        case .none: "No rule yet"
+        case .allowed: "Allowed"
+        case .denied: "Denied"
+        case let .toReview(allowed): allowed ? "Allowed, to review" : "Denied, to review"
+        case .partial: "Some allowed, some denied"
+        case .waiting: "Waiting for an answer"
+        }
+    }
+}
+
+/// The rule button: what the rules did, and a menu to allow or deny.
+final class RuleStateCell: NSTableCellView {
+    static let identifier = NSUserInterfaceItemIdentifier("RuleStateCell")
+    private let button = NSButton()
+    private var onClick: ((NSView) -> Void)?
+    private(set) var ruleState: RuleState = .none
+
+    init() {
+        super.init(frame: .zero)
+        identifier = Self.identifier
+        button.isBordered = false
+        button.imagePosition = .imageOnly
+        button.target = self
+        button.action = #selector(clicked(_:))
+        button.translatesAutoresizingMaskIntoConstraints = false
+        addSubview(button)
+        NSLayoutConstraint.activate([
+            button.centerXAnchor.constraint(equalTo: centerXAnchor),
+            button.centerYAnchor.constraint(equalTo: centerYAnchor),
+            button.widthAnchor.constraint(equalToConstant: 22),
+            button.heightAnchor.constraint(equalToConstant: 20),
+        ])
+    }
+
+    required init?(coder: NSCoder) { fatalError("init(coder:) is not supported") }
+
+    func configure(_ state: RuleState, onClick: @escaping (NSView) -> Void) {
+        ruleState = state
+        self.onClick = onClick
+        let configuration = NSImage.SymbolConfiguration(pointSize: 14, weight: .regular)
+        button.image = NSImage(systemSymbolName: state.symbol, accessibilityDescription: state.title)?.withSymbolConfiguration(configuration)
+        button.contentTintColor = state.color
+        button.toolTip = state.title + ". Click to allow or deny."
+        button.setAccessibilityLabel(state.title)
+        button.setAccessibilityHelp("Allow or deny these connections")
+    }
+
+    @objc private func clicked(_ sender: NSButton) {
+        onClick?(sender)
     }
 }

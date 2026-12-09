@@ -54,7 +54,7 @@ final class FilterClientSession: NSObject, FilterServiceXPC, @unchecked Sendable
     private let log = Logger(subsystem: "com.pugglesoft.GuardDog.Filter", category: "XPC")
     private weak var connection: NSXPCConnection?
     private let lock = NSLock()
-    private var hello: ClientHello?
+    private var storedGreeting: ClientHello?
     private var subscribed = false
     private var liveTraffic = false
 
@@ -63,6 +63,8 @@ final class FilterClientSession: NSObject, FilterServiceXPC, @unchecked Sendable
     }
 
     var isSubscribed: Bool { lock.withLock { subscribed } }
+    /// Who the client said it is, once it has.
+    var greeting: ClientHello? { lock.withLock { storedGreeting } }
     var wantsLiveTraffic: Bool { lock.withLock { subscribed && liveTraffic } }
 
     func hello(_ request: Data, reply: @escaping @Sendable (Data) -> Void) {
@@ -70,14 +72,14 @@ final class FilterClientSession: NSObject, FilterServiceXPC, @unchecked Sendable
             reply(XPCCodec.encode(FilterResponse.failure("The filter didn’t understand the hello.")))
             return
         }
-        lock.withLock { self.hello = hello }
+        lock.withLock { storedGreeting = hello }
         FilterService.shared.add(self)
         log.info("Hello from the \(hello.role.rawValue, privacy: .public), version \(hello.version, privacy: .public)")
         reply(XPCCodec.encode(FilterResponse.status(FilterService.shared.status())))
     }
 
     func call(_ request: Data, reply: @escaping @Sendable (Data) -> Void) {
-        guard lock.withLock({ hello != nil }) else {
+        guard let hello = greeting else {
             reply(XPCCodec.encode(FilterResponse.failure("Say hello first.")))
             return
         }
@@ -98,7 +100,39 @@ final class FilterClientSession: NSObject, FilterServiceXPC, @unchecked Sendable
             lock.withLock { subscribed = on }
             FilterService.shared.clientChangedRate()
             reply(XPCCodec.encode(FilterResponse.ok))
+        case .rules:
+            reply(XPCCodec.encode(FilterResponse.rules(core.currentRules)))
+        case .settings:
+            reply(XPCCodec.encode(FilterResponse.settings(core.currentSettings)))
+        case .alerts:
+            reply(XPCCodec.encode(FilterResponse.alerts(core.currentAlerts)))
+        case let .addRules(rules):
+            change(reply, "Added \(rules.count) rules") { try core.addRules(rules) }
+        case let .updateRules(rules):
+            change(reply, "Changed \(rules.count) rules") { try core.updateRules(rules) }
+        case let .deleteRules(ids):
+            change(reply, "Deleted \(ids.count) rules") { core.deleteRules(ids) }
+        case let .setSettings(settings):
+            change(reply, "Settings changed: mode \(settings.mode.rawValue)") { core.setSettings(settings) }
+        case let .answer(answer):
+            change(reply, "An alert was answered: \(answer.action.rawValue), \(answer.lifetime.rawValue)") {
+                try core.answer(answer, userID: hello.userID)
+            }
         }
+    }
+
+    private var core: FilterCore { FilterService.shared.core }
+
+    /// Makes a change the client asked for, says how it went, and acts on it at once.
+    private func change(_ reply: @escaping @Sendable (Data) -> Void, _ summary: String, _ body: () throws -> Void) {
+        do {
+            try body()
+            log.info("\(summary, privacy: .public) (by the \(self.greeting?.role.rawValue ?? "client", privacy: .public))")
+            reply(XPCCodec.encode(FilterResponse.ok))
+        } catch {
+            reply(XPCCodec.encode(FilterResponse.failure(error.localizedDescription)))
+        }
+        FilterService.shared.decisionsChanged()
     }
 
     /// Sends a batch of events; a client that has gone just misses it.

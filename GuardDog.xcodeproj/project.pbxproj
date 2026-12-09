@@ -12,10 +12,10 @@
 		474400000000000000000093 /* GuardDogKit in Frameworks */ = {isa = PBXBuildFile; productRef = 474400000000000000000083 /* GuardDogKit */; };
 		474400000000000000000094 /* GuardDogKit in Frameworks */ = {isa = PBXBuildFile; productRef = 474400000000000000000084 /* GuardDogKit */; };
 		474400000000000000000095 /* PuggleUpdate in Frameworks */ = {isa = PBXBuildFile; productRef = 474400000000000000000085 /* PuggleUpdate */; };
-		474400000000000000000096 /* com.pugglesoft.GuardDog.Filter.systemextension in Embed System Extensions */ = {isa = PBXBuildFile; fileRef = 474400000000000000000011; settings = {ATTRIBUTES = (RemoveHeadersOnCopy, ); }; };
-		474400000000000000000097 /* GuardDog Helper.app in Embed Login Items */ = {isa = PBXBuildFile; fileRef = 474400000000000000000012; settings = {ATTRIBUTES = (RemoveHeadersOnCopy, ); }; };
-		474400000000000000000098 /* com.pugglesoft.GuardDog.Helper.plist in Copy Launch Agents */ = {isa = PBXBuildFile; fileRef = 474400000000000000000016; };
-		474400000000000000000099 /* UpdateInstaller.xpc in Embed XPC Services */ = {isa = PBXBuildFile; fileRef = 474400000000000000000013; settings = {ATTRIBUTES = (RemoveHeadersOnCopy, ); }; };
+		474400000000000000000096 /* com.pugglesoft.GuardDog.Filter.systemextension in Embed System Extensions */ = {isa = PBXBuildFile; fileRef = 474400000000000000000011 /* com.pugglesoft.GuardDog.Filter.systemextension */; settings = {ATTRIBUTES = (RemoveHeadersOnCopy, ); }; };
+		474400000000000000000097 /* GuardDog Helper.app in Embed Login Items */ = {isa = PBXBuildFile; fileRef = 474400000000000000000012 /* GuardDog Helper.app */; settings = {ATTRIBUTES = (RemoveHeadersOnCopy, ); }; };
+		474400000000000000000098 /* com.pugglesoft.GuardDog.Helper.plist in Copy Launch Agents */ = {isa = PBXBuildFile; fileRef = 474400000000000000000016 /* com.pugglesoft.GuardDog.Helper.plist */; };
+		474400000000000000000099 /* UpdateInstaller.xpc in Embed XPC Services */ = {isa = PBXBuildFile; fileRef = 474400000000000000000013 /* UpdateInstaller.xpc */; settings = {ATTRIBUTES = (RemoveHeadersOnCopy, ); }; };
 /* End PBXBuildFile section */
 
 /* Begin PBXContainerItemProxy section */
@@ -49,7 +49,7 @@
 			dstPath = "$(SYSTEM_EXTENSIONS_FOLDER_PATH)";
 			dstSubfolderSpec = 16;
 			files = (
-				474400000000000000000096,
+				474400000000000000000096 /* com.pugglesoft.GuardDog.Filter.systemextension in Embed System Extensions */,
 			);
 			name = "Embed System Extensions";
 			runOnlyForDeploymentPostprocessing = 0;
@@ -60,7 +60,7 @@
 			dstPath = "$(CONTENTS_FOLDER_PATH)/Library/LoginItems";
 			dstSubfolderSpec = 16;
 			files = (
-				474400000000000000000097,
+				474400000000000000000097 /* GuardDog Helper.app in Embed Login Items */,
 			);
 			name = "Embed Login Items";
 			runOnlyForDeploymentPostprocessing = 0;
@@ -71,7 +71,7 @@
 			dstPath = "$(CONTENTS_FOLDER_PATH)/Library/LaunchAgents";
 			dstSubfolderSpec = 16;
 			files = (
-				474400000000000000000098,
+				474400000000000000000098 /* com.pugglesoft.GuardDog.Helper.plist in Copy Launch Agents */,
 			);
 			name = "Copy Launch Agents";
 			runOnlyForDeploymentPostprocessing = 0;
@@ -82,7 +82,7 @@
 			dstPath = "$(CONTENTS_FOLDER_PATH)/XPCServices";
 			dstSubfolderSpec = 16;
 			files = (
-				474400000000000000000099,
+				474400000000000000000099 /* UpdateInstaller.xpc in Embed XPC Services */,
 			);
 			name = "Embed XPC Services";
 			runOnlyForDeploymentPostprocessing = 0;
@@ -100,33 +100,33 @@
 /* End PBXFileReference section */
 
 /* Begin PBXFileSystemSynchronizedBuildFileExceptionSet section */
-		474400000000000000000021 = {
+		474400000000000000000021 /* Exceptions for "GuardDog" folder in "GuardDog" target */ = {
 			isa = PBXFileSystemSynchronizedBuildFileExceptionSet;
 			membershipExceptions = (
 				Info.plist,
 			);
-			target = 474400000000000000000030;
+			target = 474400000000000000000030 /* GuardDog */;
 		};
-		474400000000000000000024 = {
+		474400000000000000000024 /* Exceptions for "Filter" folder in "GuardDogFilter" target */ = {
 			isa = PBXFileSystemSynchronizedBuildFileExceptionSet;
 			membershipExceptions = (
 				Info.plist,
 			);
-			target = 474400000000000000000040;
+			target = 474400000000000000000040 /* GuardDogFilter */;
 		};
-		474400000000000000000026 = {
+		474400000000000000000026 /* Exceptions for "Helper" folder in "GuardDogHelper" target */ = {
 			isa = PBXFileSystemSynchronizedBuildFileExceptionSet;
 			membershipExceptions = (
 				Info.plist,
 			);
-			target = 474400000000000000000050;
+			target = 474400000000000000000050 /* GuardDogHelper */;
 		};
-		474400000000000000000028 = {
+		474400000000000000000028 /* Exceptions for "UpdateInstaller" folder in "UpdateInstaller" target */ = {
 			isa = PBXFileSystemSynchronizedBuildFileExceptionSet;
 			membershipExceptions = (
 				Info.plist,
 			);
-			target = 474400000000000000000060;
+			target = 474400000000000000000060 /* UpdateInstaller */;
 		};
 /* End PBXFileSystemSynchronizedBuildFileExceptionSet section */
 
@@ -134,7 +134,7 @@
 		474400000000000000000020 /* GuardDog */ = {
 			isa = PBXFileSystemSynchronizedRootGroup;
 			exceptions = (
-				474400000000000000000021,
+				474400000000000000000021 /* Exceptions for "GuardDog" folder in "GuardDog" target */,
 			);
 			path = GuardDog;
 			sourceTree = "<group>";
@@ -147,7 +147,7 @@
 		474400000000000000000023 /* Filter */ = {
 			isa = PBXFileSystemSynchronizedRootGroup;
 			exceptions = (
-				474400000000000000000024,
+				474400000000000000000024 /* Exceptions for "Filter" folder in "GuardDogFilter" target */,
 			);
 			path = Filter;
 			sourceTree = "<group>";
@@ -155,7 +155,7 @@
 		474400000000000000000025 /* Helper */ = {
 			isa = PBXFileSystemSynchronizedRootGroup;
 			exceptions = (
-				474400000000000000000026,
+				474400000000000000000026 /* Exceptions for "Helper" folder in "GuardDogHelper" target */,
 			);
 			path = Helper;
 			sourceTree = "<group>";
@@ -163,7 +163,7 @@
 		474400000000000000000027 /* UpdateInstaller */ = {
 			isa = PBXFileSystemSynchronizedRootGroup;
 			exceptions = (
-				474400000000000000000028,
+				474400000000000000000028 /* Exceptions for "UpdateInstaller" folder in "UpdateInstaller" target */,
 			);
 			path = UpdateInstaller;
 			sourceTree = "<group>";
@@ -175,8 +175,8 @@
 			isa = PBXFrameworksBuildPhase;
 			buildActionMask = 2147483647;
 			files = (
-				474400000000000000000091,
-				474400000000000000000092,
+				474400000000000000000091 /* GuardDogKit in Frameworks */,
+				474400000000000000000092 /* PuggleUpdate in Frameworks */,
 			);
 			runOnlyForDeploymentPostprocessing = 0;
 		};
@@ -184,7 +184,7 @@
 			isa = PBXFrameworksBuildPhase;
 			buildActionMask = 2147483647;
 			files = (
-				474400000000000000000093,
+				474400000000000000000093 /* GuardDogKit in Frameworks */,
 			);
 			runOnlyForDeploymentPostprocessing = 0;
 		};
@@ -192,7 +192,7 @@
 			isa = PBXFrameworksBuildPhase;
 			buildActionMask = 2147483647;
 			files = (
-				474400000000000000000094,
+				474400000000000000000094 /* GuardDogKit in Frameworks */,
 			);
 			runOnlyForDeploymentPostprocessing = 0;
 		};
@@ -200,7 +200,7 @@
 			isa = PBXFrameworksBuildPhase;
 			buildActionMask = 2147483647;
 			files = (
-				474400000000000000000095,
+				474400000000000000000095 /* PuggleUpdate in Frameworks */,
 			);
 			runOnlyForDeploymentPostprocessing = 0;
 		};
@@ -254,105 +254,105 @@
 /* Begin PBXNativeTarget section */
 		474400000000000000000030 /* GuardDog */ = {
 			isa = PBXNativeTarget;
-			buildConfigurationList = 474400000000000000000038;
+			buildConfigurationList = 474400000000000000000038 /* Build configuration list for PBXNativeTarget "GuardDog" */;
 			buildPhases = (
-				474400000000000000000031,
-				474400000000000000000032,
-				474400000000000000000033,
-				474400000000000000000034,
-				474400000000000000000035,
-				474400000000000000000036,
-				474400000000000000000037,
+				474400000000000000000031 /* Sources */,
+				474400000000000000000032 /* Frameworks */,
+				474400000000000000000033 /* Resources */,
+				474400000000000000000034 /* Embed System Extensions */,
+				474400000000000000000035 /* Embed Login Items */,
+				474400000000000000000036 /* Copy Launch Agents */,
+				474400000000000000000037 /* Embed XPC Services */,
 			);
 			buildRules = (
 			);
 			dependencies = (
-				4744000000000000000000A1,
-				4744000000000000000000A3,
-				4744000000000000000000A5,
+				4744000000000000000000A1 /* PBXTargetDependency */,
+				4744000000000000000000A3 /* PBXTargetDependency */,
+				4744000000000000000000A5 /* PBXTargetDependency */,
 			);
 			fileSystemSynchronizedGroups = (
-				474400000000000000000020,
-				474400000000000000000022,
+				474400000000000000000020 /* GuardDog */,
+				474400000000000000000022 /* Shared */,
 			);
-			name = "GuardDog";
+			name = GuardDog;
 			packageProductDependencies = (
-				474400000000000000000081,
-				474400000000000000000082,
+				474400000000000000000081 /* GuardDogKit */,
+				474400000000000000000082 /* PuggleUpdate */,
 			);
-			productName = "GuardDog";
-			productReference = 474400000000000000000010;
+			productName = GuardDog;
+			productReference = 474400000000000000000010 /* GuardDog.app */;
 			productType = "com.apple.product-type.application";
 		};
 		474400000000000000000040 /* GuardDogFilter */ = {
 			isa = PBXNativeTarget;
-			buildConfigurationList = 474400000000000000000048;
+			buildConfigurationList = 474400000000000000000048 /* Build configuration list for PBXNativeTarget "GuardDogFilter" */;
 			buildPhases = (
-				474400000000000000000041,
-				474400000000000000000042,
-				474400000000000000000043,
-				474400000000000000000044,
+				474400000000000000000041 /* Sources */,
+				474400000000000000000042 /* Frameworks */,
+				474400000000000000000043 /* Resources */,
+				474400000000000000000044 /* Stamp a Debug Build */,
 			);
 			buildRules = (
 			);
 			dependencies = (
 			);
 			fileSystemSynchronizedGroups = (
-				474400000000000000000023,
+				474400000000000000000023 /* Filter */,
 			);
-			name = "GuardDogFilter";
+			name = GuardDogFilter;
 			packageProductDependencies = (
-				474400000000000000000083,
+				474400000000000000000083 /* GuardDogKit */,
 			);
-			productName = "GuardDogFilter";
-			productReference = 474400000000000000000011;
+			productName = GuardDogFilter;
+			productReference = 474400000000000000000011 /* com.pugglesoft.GuardDog.Filter.systemextension */;
 			productType = "com.apple.product-type.system-extension";
 		};
 		474400000000000000000050 /* GuardDogHelper */ = {
 			isa = PBXNativeTarget;
-			buildConfigurationList = 474400000000000000000058;
+			buildConfigurationList = 474400000000000000000058 /* Build configuration list for PBXNativeTarget "GuardDogHelper" */;
 			buildPhases = (
-				474400000000000000000051,
-				474400000000000000000052,
-				474400000000000000000053,
+				474400000000000000000051 /* Sources */,
+				474400000000000000000052 /* Frameworks */,
+				474400000000000000000053 /* Resources */,
 			);
 			buildRules = (
 			);
 			dependencies = (
 			);
 			fileSystemSynchronizedGroups = (
-				474400000000000000000025,
-				474400000000000000000022,
+				474400000000000000000022 /* Shared */,
+				474400000000000000000025 /* Helper */,
 			);
-			name = "GuardDogHelper";
+			name = GuardDogHelper;
 			packageProductDependencies = (
-				474400000000000000000084,
+				474400000000000000000084 /* GuardDogKit */,
 			);
-			productName = "GuardDogHelper";
-			productReference = 474400000000000000000012;
+			productName = GuardDogHelper;
+			productReference = 474400000000000000000012 /* GuardDog Helper.app */;
 			productType = "com.apple.product-type.application";
 		};
 		474400000000000000000060 /* UpdateInstaller */ = {
 			isa = PBXNativeTarget;
-			buildConfigurationList = 474400000000000000000068;
+			buildConfigurationList = 474400000000000000000068 /* Build configuration list for PBXNativeTarget "UpdateInstaller" */;
 			buildPhases = (
-				474400000000000000000061,
-				474400000000000000000062,
-				474400000000000000000063,
+				474400000000000000000061 /* Sources */,
+				474400000000000000000062 /* Frameworks */,
+				474400000000000000000063 /* Resources */,
 			);
 			buildRules = (
 			);
 			dependencies = (
 			);
 			fileSystemSynchronizedGroups = (
-				474400000000000000000027,
+				474400000000000000000027 /* UpdateInstaller */,
 			);
-			name = "UpdateInstaller";
+			name = UpdateInstaller;
 			packageProductDependencies = (
-				474400000000000000000085,
+				474400000000000000000085 /* PuggleUpdate */,
 			);
-			productName = "UpdateInstaller";
-			productReference = 474400000000000000000013;
+			productName = UpdateInstaller;
+			productReference = 474400000000000000000013 /* UpdateInstaller.xpc */;
 			productType = "com.apple.product-type.xpc-service";
 		};
 /* End PBXNativeTarget section */
@@ -379,7 +379,7 @@
 					};
 				};
 			};
-			buildConfigurationList = 474400000000000000000070;
+			buildConfigurationList = 474400000000000000000070 /* Build configuration list for PBXProject "GuardDog" */;
 			developmentRegion = en;
 			hasScannedForEncodings = 0;
 			knownRegions = (
@@ -491,72 +491,22 @@
 /* Begin PBXTargetDependency section */
 		4744000000000000000000A1 /* PBXTargetDependency */ = {
 			isa = PBXTargetDependency;
-			target = 474400000000000000000040;
+			target = 474400000000000000000040 /* GuardDogFilter */;
 			targetProxy = 4744000000000000000000A0 /* PBXContainerItemProxy */;
 		};
 		4744000000000000000000A3 /* PBXTargetDependency */ = {
 			isa = PBXTargetDependency;
-			target = 474400000000000000000050;
+			target = 474400000000000000000050 /* GuardDogHelper */;
 			targetProxy = 4744000000000000000000A2 /* PBXContainerItemProxy */;
 		};
 		4744000000000000000000A5 /* PBXTargetDependency */ = {
 			isa = PBXTargetDependency;
-			target = 474400000000000000000060;
+			target = 474400000000000000000060 /* UpdateInstaller */;
 			targetProxy = 4744000000000000000000A4 /* PBXContainerItemProxy */;
 		};
 /* End PBXTargetDependency section */
 
 /* Begin XCBuildConfiguration section */
-		474400000000000000000071 /* Debug */ = {
-			isa = XCBuildConfiguration;
-			baseConfigurationReference = 474400000000000000000014;
-			buildSettings = {
-				ALWAYS_SEARCH_USER_PATHS = NO;
-				ARCHS = arm64;
-				ASSETCATALOG_COMPILER_GENERATE_SWIFT_ASSET_SYMBOL_EXTENSIONS = YES;
-				CLANG_ANALYZER_NONNULL = YES;
-				CLANG_ENABLE_MODULES = YES;
-				CLANG_ENABLE_OBJC_ARC = YES;
-				COPY_PHASE_STRIP = NO;
-				ENABLE_STRICT_OBJC_MSGSEND = YES;
-				ENABLE_USER_SCRIPT_SANDBOXING = YES;
-				MACOSX_DEPLOYMENT_TARGET = 14.0;
-				SDKROOT = macosx;
-				DEBUG_INFORMATION_FORMAT = dwarf;
-				ENABLE_TESTABILITY = YES;
-				GCC_DYNAMIC_NO_PIC = NO;
-				GCC_OPTIMIZATION_LEVEL = 0;
-				GCC_PREPROCESSOR_DEFINITIONS = (
-					"DEBUG=1",
-					"$(inherited)",
-				);
-				ONLY_ACTIVE_ARCH = YES;
-				SWIFT_ACTIVE_COMPILATION_CONDITIONS = "DEBUG $(inherited)";
-				SWIFT_OPTIMIZATION_LEVEL = "-Onone";
-			};
-			name = Debug;
-		};
-		474400000000000000000072 /* Release */ = {
-			isa = XCBuildConfiguration;
-			baseConfigurationReference = 474400000000000000000015;
-			buildSettings = {
-				ALWAYS_SEARCH_USER_PATHS = NO;
-				ARCHS = arm64;
-				ASSETCATALOG_COMPILER_GENERATE_SWIFT_ASSET_SYMBOL_EXTENSIONS = YES;
-				CLANG_ANALYZER_NONNULL = YES;
-				CLANG_ENABLE_MODULES = YES;
-				CLANG_ENABLE_OBJC_ARC = YES;
-				COPY_PHASE_STRIP = NO;
-				ENABLE_STRICT_OBJC_MSGSEND = YES;
-				ENABLE_USER_SCRIPT_SANDBOXING = YES;
-				MACOSX_DEPLOYMENT_TARGET = 14.0;
-				SDKROOT = macosx;
-				DEBUG_INFORMATION_FORMAT = "dwarf-with-dsym";
-				ENABLE_NS_ASSERTIONS = NO;
-				SWIFT_COMPILATION_MODE = wholemodule;
-			};
-			name = Release;
-		};
 		474400000000000000000039 /* Debug */ = {
 			isa = XCBuildConfiguration;
 			buildSettings = {
@@ -751,18 +701,59 @@
 			};
 			name = Release;
 		};
+		474400000000000000000071 /* Debug */ = {
+			isa = XCBuildConfiguration;
+			baseConfigurationReference = 474400000000000000000014 /* Debug.xcconfig */;
+			buildSettings = {
+				ALWAYS_SEARCH_USER_PATHS = NO;
+				ARCHS = arm64;
+				ASSETCATALOG_COMPILER_GENERATE_SWIFT_ASSET_SYMBOL_EXTENSIONS = YES;
+				CLANG_ANALYZER_NONNULL = YES;
+				CLANG_ENABLE_MODULES = YES;
+				CLANG_ENABLE_OBJC_ARC = YES;
+				COPY_PHASE_STRIP = NO;
+				DEBUG_INFORMATION_FORMAT = dwarf;
+				ENABLE_STRICT_OBJC_MSGSEND = YES;
+				ENABLE_TESTABILITY = YES;
+				ENABLE_USER_SCRIPT_SANDBOXING = YES;
+				GCC_DYNAMIC_NO_PIC = NO;
+				GCC_OPTIMIZATION_LEVEL = 0;
+				GCC_PREPROCESSOR_DEFINITIONS = (
+					"DEBUG=1",
+					"$(inherited)",
+				);
+				MACOSX_DEPLOYMENT_TARGET = 14.0;
+				ONLY_ACTIVE_ARCH = YES;
+				SDKROOT = macosx;
+				SWIFT_ACTIVE_COMPILATION_CONDITIONS = "DEBUG $(inherited)";
+				SWIFT_OPTIMIZATION_LEVEL = "-Onone";
+			};
+			name = Debug;
+		};
+		474400000000000000000072 /* Release */ = {
+			isa = XCBuildConfiguration;
+			baseConfigurationReference = 474400000000000000000015 /* Release.xcconfig */;
+			buildSettings = {
+				ALWAYS_SEARCH_USER_PATHS = NO;
+				ARCHS = arm64;
+				ASSETCATALOG_COMPILER_GENERATE_SWIFT_ASSET_SYMBOL_EXTENSIONS = YES;
+				CLANG_ANALYZER_NONNULL = YES;
+				CLANG_ENABLE_MODULES = YES;
+				CLANG_ENABLE_OBJC_ARC = YES;
+				COPY_PHASE_STRIP = NO;
+				DEBUG_INFORMATION_FORMAT = "dwarf-with-dsym";
+				ENABLE_NS_ASSERTIONS = NO;
+				ENABLE_STRICT_OBJC_MSGSEND = YES;
+				ENABLE_USER_SCRIPT_SANDBOXING = YES;
+				MACOSX_DEPLOYMENT_TARGET = 14.0;
+				SDKROOT = macosx;
+				SWIFT_COMPILATION_MODE = wholemodule;
+			};
+			name = Release;
+		};
 /* End XCBuildConfiguration section */
 
 /* Begin XCConfigurationList section */
-		474400000000000000000070 /* Build configuration list for PBXProject "GuardDog" */ = {
-			isa = XCConfigurationList;
-			buildConfigurations = (
-				474400000000000000000071 /* Debug */,
-				474400000000000000000072 /* Release */,
-			);
-			defaultConfigurationIsVisible = 0;
-			defaultConfigurationName = Release;
-		};
 		474400000000000000000038 /* Build configuration list for PBXNativeTarget "GuardDog" */ = {
 			isa = XCConfigurationList;
 			buildConfigurations = (
@@ -795,6 +786,15 @@
 			buildConfigurations = (
 				474400000000000000000069 /* Debug */,
 				47440000000000000000006A /* Release */,
+			);
+			defaultConfigurationIsVisible = 0;
+			defaultConfigurationName = Release;
+		};
+		474400000000000000000070 /* Build configuration list for PBXProject "GuardDog" */ = {
+			isa = XCConfigurationList;
+			buildConfigurations = (
+				474400000000000000000071 /* Debug */,
+				474400000000000000000072 /* Release */,
 			);
 			defaultConfigurationIsVisible = 0;
 			defaultConfigurationName = Release;

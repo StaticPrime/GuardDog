@@ -46,10 +46,24 @@ enum DebugLaunchOptions {
         default: break
         }
         let failing = defaults.string(forKey: "GDSetup") == "failed"
+        let modeChoice = defaults.bool(forKey: "GDModeChoice")
         let setup = FilterSetup(installer: installer, requiresApplicationsFolder: false, bundledBuild: "1") {
-            failing ? FailingFilterLink() as any FilterLink : SampleFilterLink()
+            failing ? FailingFilterLink() as any FilterLink : SampleFilterLink(hasChosenMode: !modeChoice)
         }
-        return AppModel(settings: AppSettings(defaults: sampleDefaults), setup: setup)
+        let app = AppModel(settings: AppSettings(defaults: sampleDefaults), setup: setup, isSample: true)
+        // The sample's alert shows in every sample run, except snapshots that are about something else.
+        if defaults.object(forKey: "GDAlerts") != nil, !defaults.bool(forKey: "GDAlerts") { app.alerts.isEnabled = false }
+        return app
+    }
+
+    /// `-GDSidebar rules|review|temporary` chooses a rules list.
+    private static func rulesScope(_ name: String) -> RulesScope? {
+        switch name.lowercased() {
+        case "rules": .all
+        case "review": .toReview
+        case "temporary": .temporary
+        default: nil
+        }
     }
 
     /// Sets up what a sample run or a snapshot shows.
@@ -63,14 +77,20 @@ enum DebugLaunchOptions {
         RunLoop.main.add(timer, forMode: .common)
     }
 
-    /// `-GDSidebar <app name>` chooses an app in the sidebar; `-GDSelect <app name>[/<host>]` chooses a row (opening its
-    /// app); `-GDSearch <text>` searches; `-GDInspector NO` hides the inspector; `-GDShowAbout YES`, `-GDSettings
-    /// general` and `-GDShortcuts YES` open those windows.
+    /// `-GDSidebar <app name>|rules|review|temporary` chooses an app or a rules list in the sidebar; `-GDSelect <app
+    /// name>[/<host>]` chooses a row (opening its app); `-GDSearch <text>` searches; `-GDInspector NO` hides the inspector;
+    /// `-GDShowAbout YES`, `-GDSettings general|alerts` and `-GDShortcuts YES` open those windows; `-GDNewRule YES` and
+    /// `-GDEditRule <words>` open the rule editor; `-GDModeChoice YES` asks how to start; `-GDAlerts NO` keeps the
+    /// sample's alert from showing.
     private static func setUp(_ delegate: AppDelegate) {
         guard let app = delegate.app, let window = app.mainWindow else { return }
         let monitor = app.monitor
-        if let name = defaults.string(forKey: "GDSidebar"), let summary = monitor.allApps.first(where: { $0.identity.displayName == name }) {
-            monitor.sidebar = .app(summary.id)
+        if let name = defaults.string(forKey: "GDSidebar") {
+            if let scope = rulesScope(name) {
+                monitor.sidebar = .rules(scope)
+            } else if let summary = monitor.allApps.first(where: { $0.identity.displayName == name }) {
+                monitor.sidebar = .app(summary.id)
+            }
         }
         if let text = defaults.string(forKey: "GDSearch") { monitor.search = text }
         if let target = defaults.string(forKey: "GDSelect") {
@@ -91,6 +111,10 @@ enum DebugLaunchOptions {
             SettingsWindowController.show(app, pane: SettingsWindowController.Pane.allCases.first { $0.title.lowercased() == pane.lowercased() })
         }
         if defaults.bool(forKey: "GDShortcuts") { KeyboardShortcutsSheet.show(over: window.window) }
+        if defaults.bool(forKey: "GDNewRule") { app.actions.newRule() }
+        if let text = defaults.string(forKey: "GDEditRule"), let rule = app.state.rules.first(where: { $0.sentence.localizedCaseInsensitiveContains(text) }) {
+            app.actions.edit(rule)
+        }
     }
 
     private static func snapshot(_ name: String, delegate: AppDelegate) {
@@ -98,12 +122,15 @@ enum DebugLaunchOptions {
         let main = delegate.app?.mainWindow?.window
         let about = windows.first { $0.windowController is AboutWindowController }
         let settings = windows.first { $0.identifier?.rawValue == "GuardDogSettings" }
-        guard let base = about ?? settings ?? main else {
+        // `-GDSnapshotAlert YES`: the connection alert by itself.
+        let alert = defaults.bool(forKey: "GDSnapshotAlert") ? windows.first { $0.identifier?.rawValue == "GuardDogAlert" } : nil
+        guard let base = alert ?? about ?? settings ?? main else {
             print("GDSnapshot: no window")
             exit(1)
         }
         // The window, then every window of GuardDog's over it (sheets, popovers, menus), each drawn where it is.
-        let others = base === main ? windows.filter { $0 !== base && $0.frame.intersects(base.frame) && $0 !== about && $0 !== settings } : []
+        let others = base === main ? windows.filter { $0 !== base && $0.frame.intersects(base.frame) && $0 !== about && $0 !== settings
+            && $0.identifier?.rawValue != "GuardDogAlert" } : []
         let scale = base.backingScaleFactor
         let size = NSSize(width: base.frame.width * scale, height: base.frame.height * scale)
         guard let rep = NSBitmapImageRep(bitmapDataPlanes: nil, pixelsWide: Int(size.width), pixelsHigh: Int(size.height), bitsPerSample: 8,
