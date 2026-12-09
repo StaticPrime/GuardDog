@@ -8,11 +8,15 @@ import Foundation
 public enum RuleFileError: Error, LocalizedError, Equatable {
     case notJSON
     case noRules
+    /// The file is another firewall's backup of everything it has, which is imported as a whole (`Migration`).
+    case otherFirewallBackup
 
     public var errorDescription: String? {
         switch self {
         case .notJSON: "The file isn’t a rule file: it isn’t JSON with rules in it."
         case .noRules: "The file has no rules GuardDog can read."
+        case .otherFirewallBackup:
+            "The file is another firewall’s backup of everything it has, not a rule file: import it as a backup from another firewall instead."
         }
     }
 }
@@ -54,6 +58,8 @@ public struct RuleFile: Sendable, Equatable {
         var file: RuleFile
         if top["format"] as? String == formatName {
             file = try readOwn(data, now: now)
+        } else if Migration.isBackup(top) {
+            throw RuleFileError.otherFirewallBackup
         } else {
             file = readShared(top, now: now)
         }
@@ -131,13 +137,10 @@ public struct RuleFile: Sendable, Equatable {
 
     private static func sharedRules(_ entry: [String: Any], now: Date) -> Result<[Rule], Skip> {
         guard let processText = entry["process"] as? String, !processText.isEmpty else { return .failure(Skip("it names no process.")) }
-        let via = (entry["via"] as? String).flatMap { $0.isEmpty ? nil : pathIdentity($0) }
         let process: ProcessMatch
-        if processText.lowercased() == "any" {
-            guard via == nil else { return .failure(Skip("“any process via” a process isn’t a rule GuardDog has.")) }
-            process = .any
-        } else {
-            process = .program(ProgramMatch(identity: pathIdentity(processText), via: via, checksIdentity: false))
+        switch sharedProcess(processText, via: entry["via"] as? String, home: SharedProcessName.home(of: getuid())) {
+        case let .success(match): process = match
+        case let .failure(reason): return .failure(reason)
         }
         let action: RuleAction
         switch (entry["action"] as? String ?? "").lowercased() {
@@ -146,7 +149,11 @@ public struct RuleFile: Sendable, Equatable {
         case "ask": action = .ask
         default: return .failure(Skip("its action isn’t allow, deny or ask."))
         }
-        let direction: DirectionMatch = (entry["direction"] as? String)?.lowercased() == "incoming" ? .incoming : .outgoing
+        let direction: DirectionMatch = switch (entry["direction"] as? String)?.lowercased() {
+        case "incoming": .incoming
+        case "both": .both
+        default: .outgoing
+        }
         let priority: RulePriority = (entry["priority"] as? String)?.lowercased() == "high" ? .high : .normal
         var ports = PortSet.any
         if let value = entry["ports"] {
@@ -192,6 +199,24 @@ public struct RuleFile: Sendable, Equatable {
             Rule(process: process, direction: direction, remote: remote, ports: ports, transport: transport, action: action, priority: priority,
                  isEnabled: enabled, notes: notes, origin: .imported, created: now)
         })
+    }
+
+    /// The programs a rule file's "process" and "via" name, as a rule matches them: a program named by its signature
+    /// ("identifier.TEAMID/com.example.app") is checked by it, one named by its path is matched by where it is.
+    private static func sharedProcess(_ processText: String, via viaText: String?, home: String?) -> Result<ProcessMatch, Skip> {
+        let process: SharedProcessName
+        switch SharedProcessName.parse(processText, home: home) {
+        case let .success(name): process = name
+        case let .failure(error): return .failure(Skip(error.message + "."))
+        }
+        var via: SharedProcessName?
+        if let viaText, !viaText.trimmingCharacters(in: .whitespaces).isEmpty {
+            switch SharedProcessName.parse(viaText, home: home) {
+            case let .success(name): via = name
+            case let .failure(error): return .failure(Skip("the process it connects through: " + error.message + "."))
+            }
+        }
+        return SharedProcessName.match(process: process, via: via).mapError { Skip($0.message + ".") }
     }
 
     /// A program known only by its path, as a rule file names it: rules for it match by path.
@@ -366,7 +391,7 @@ public enum RuleMerge {
         case .simulator: "simulator"
         case let .program(program):
             (program.checksIdentity ? program.identity.key : "path:" + program.identity.location)
-                + "|" + (program.via.map { program.checksIdentity ? $0.key : "path:" + $0.location } ?? "")
+                + "|" + (program.via.map { program.checksViaIdentity ? $0.key : "path:" + $0.location } ?? "")
         }
         let remote: String = switch rule.remote {
         case .any: "any"

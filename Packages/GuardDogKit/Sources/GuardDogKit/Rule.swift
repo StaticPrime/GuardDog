@@ -183,12 +183,20 @@ public struct ProgramMatch: Codable, Hashable, Sendable {
     /// Whether the program must still be signed as it was (by its key, `ProcessIdentity.key`). Off, the rule matches any
     /// program at the same path, whatever its signature.
     public var checksIdentity: Bool
+    /// Whether the process it connects through must still be signed as it was; nil: as `checksIdentity` says. A rule
+    /// read from another firewall's file can know the app by its signature and the process by its path, or the other
+    /// way round.
+    public var viaChecksIdentity: Bool?
 
-    public init(identity: ProcessIdentity, via: ProcessIdentity? = nil, checksIdentity: Bool = true) {
+    public init(identity: ProcessIdentity, via: ProcessIdentity? = nil, checksIdentity: Bool = true, viaChecksIdentity: Bool? = nil) {
         self.identity = identity
         self.via = via
         self.checksIdentity = checksIdentity
+        self.viaChecksIdentity = viaChecksIdentity
     }
+
+    /// Whether the process it connects through is known by its signature, rather than by where it is.
+    public var checksViaIdentity: Bool { viaChecksIdentity ?? checksIdentity }
 }
 
 /// Which programs a rule is about.

@@ -452,14 +452,16 @@ extension ToolCommands {
                 changed = items.compactMap { item in
                     guard case let .program(program) = item.rule.process, let current = item.current else { return nil }
                     var rule = item.rule
-                    rule.process = .program(ProgramMatch(identity: current, via: program.via, checksIdentity: true))
+                    rule.process = .program(ProgramMatch(identity: current, via: program.via, checksIdentity: true,
+                                                          viaChecksIdentity: program.viaChecksIdentity))
                     return rule
                 }
             case .checkSignatures:
                 changed = items.compactMap { item in
                     guard case let .program(program) = item.rule.process else { return nil }
                     var rule = item.rule
-                    rule.process = .program(ProgramMatch(identity: program.identity, via: program.via, checksIdentity: true))
+                    rule.process = .program(ProgramMatch(identity: program.identity, via: program.via, checksIdentity: true,
+                                                          viaChecksIdentity: program.viaChecksIdentity))
                     return rule
                 }
             }

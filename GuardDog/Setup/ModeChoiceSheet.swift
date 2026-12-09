@@ -25,11 +25,18 @@ enum ModeChoiceSheet {
 
     static func show(over window: NSWindow, state: FilterState, actions: RuleActions, isSample: Bool = false) {
         let closer = SheetCloser()
-        let host = NSHostingController(rootView: ModeChoiceView(closer: closer) { choices in
+        let host = NSHostingController(rootView: ModeChoiceView(closer: closer, start: { choices in
             actions.run("GuardDog couldn’t be set up.") {
                 try await apply(choices, state: state, actions: actions, apps: isSample ? sampleApps : nil)
             }
-        })
+        }, importInstead: { [weak window] in
+            // Another firewall's backup brings its mode and groups. Not imported, how GuardDog should start is still
+            // to be chosen.
+            actions.importFromAnotherFirewall { imported in
+                guard !imported, let window, !state.settings.hasChosenMode else { return }
+                show(over: window, state: state, actions: actions, isSample: isSample)
+            }
+        }))
         host.sizingOptions = .preferredContentSize
         let sheet = NSWindow(contentViewController: host)
         sheet.title = "How should GuardDog start?"
@@ -69,6 +76,7 @@ enum ModeChoiceSheet {
 private struct ModeChoiceView: View {
     let closer: SheetCloser
     let start: (SetupChoices) -> Void
+    let importInstead: () -> Void
     @State private var choices = SetupChoices()
 
     var body: some View {
@@ -105,6 +113,11 @@ private struct ModeChoiceView: View {
                 .font(.gd(11.5))
                 .foregroundStyle(Theme.textSecondary)
             HStack {
+                Button("Import from Another Firewall…") {
+                    closer.close()
+                    importInstead()
+                }
+                .help("Bring in the rules, blocklists and settings of a backup another firewall made, in place of these choices.")
                 Spacer()
                 Button("Start") {
                     start(choices)

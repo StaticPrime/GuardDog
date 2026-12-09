@@ -194,7 +194,7 @@ extension ProcessMatch {
             guard program.checksIdentity ? program.identity.key == app.key : program.identity.location == app.location else { return false }
             guard let wanted = program.via else { return true }
             guard let via else { return false }
-            return program.checksIdentity ? wanted.key == via.key : wanted.location == via.location
+            return program.checksViaIdentity ? wanted.key == via.key : wanted.location == via.location
         }
     }
 

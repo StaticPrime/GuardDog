@@ -6,7 +6,7 @@ import Foundation
 
 extension ToolCatalog {
     static var systemCommands: [any ToolCommand.Type] {
-        [ToolCommands.SystemBackup.self, ToolCommands.SystemBackups.self, ToolCommands.SystemRestore.self,
+        [ToolCommands.SystemBackup.self, ToolCommands.SystemBackups.self, ToolCommands.SystemRestore.self, ToolCommands.SystemMigrate.self,
          ToolCommands.SystemCapture.self, ToolCommands.SystemLog.self,
          ToolCommands.SystemLockStatus.self, ToolCommands.SystemAbout.self]
     }

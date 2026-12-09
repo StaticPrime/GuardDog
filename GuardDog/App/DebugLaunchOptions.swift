@@ -181,7 +181,7 @@ enum DebugLaunchOptions {
         if let text = defaults.string(forKey: "GDSelectRule"), let rule = app.state.rules.first(where: { $0.sentence.localizedCaseInsensitiveContains(text) }) {
             app.monitor.ruleSelection = [rule.id]
         }
-        // `-GDOpen catalog|subscribe|newGroup|newProfile|restore|import|multiEdit` opens that sheet.
+        // `-GDOpen catalog|subscribe|newGroup|newProfile|restore|import|migrate|multiEdit` opens that sheet.
         switch defaults.string(forKey: "GDOpen") {
         case "catalog": app.actions.addBlocklists()
         case "subscribe": app.actions.subscribeToGroup()
@@ -189,6 +189,10 @@ enum DebugLaunchOptions {
         case "newProfile": app.actions.newProfile()
         case "restore": app.actions.restore()
         case "multiEdit": app.actions.editSeveral(app.state.rules.filter { $0.origin != .factory }.prefix(3).map(\.id))
+        case "migrate":
+            let file = FileManager.default.temporaryDirectory.appendingPathComponent("Backup.\(Migration.fileExtension)")
+            try? SampleTraffic.otherFirewallBackup.write(to: file)
+            app.actions.importFromAnotherFirewall(file)
         case "import":
             if let url = URL(string: "https://rules.example.com/team.lsrules"), let data = SampleTraffic.download(url) {
                 let file = FileManager.default.temporaryDirectory.appendingPathComponent("Team Rules.lsrules")

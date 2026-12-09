@@ -15,6 +15,49 @@ extension SampleTraffic {
     public static let adListURL = URL(string: "https://lists.example.net/ad-servers.txt")!
     public static let threatListURL = URL(string: "https://lists.example.net/threats.netset")!
     public static let teamRulesURL = URL(string: "https://rules.example.com/team.lsrules")!
+    public static let trackerListURL = URL(string: "https://lists.example.net/trackers.txt")!
+
+    /// A backup another firewall made, for trying out importing one: made up, with a rule for each kind of thing that
+    /// comes over and a few that don't.
+    public static let otherFirewallBackup = Data("""
+    {
+      "bundleVersion": 7000,
+      "factoryRuleSetVersion": 100,
+      "globalDefaults": { "activeSilentMode": 1, "networkFilterEnabled": 1 },
+      "groups": {
+        "aaaaac": { "type": "builtinMacOSServices", "isActive": true },
+        "aaaaad": { "type": "builtinICloudServices", "isActive": true },
+        "blk001": { "type": "loadedFromURL", "factoryName": "Example Ad Servers", "isActive": true,
+                    "loadFromURL": "https://lists.example.net/ad-servers.txt", "updateInterval": 86400, "wasBlocklistOnLastUpdate": true },
+        "blk002": { "type": "loadedFromURL", "factoryName": "Example Trackers", "isActive": true,
+                    "loadFromURL": "https://lists.example.net/trackers.txt", "updateInterval": 86400, "wasBlocklistOnLastUpdate": true },
+        "loc001": { "type": "local", "name": "Studio Apps", "isActive": true }
+      },
+      "profiles": { "prf001": { "name": "Travel" } },
+      "disabledHostNamesInLists": [ "beacon.example.net" ],
+      "users": [
+        { "uid": 501, "shortName": "sample",
+          "defaults": { "markNewRulesAsUnapproved": 1, "allowRuleAndProfileEditing": 1, "allowGlobalEditing": 1, "allowProfileSwitching": 1,
+                        "allowSettingsEditing": 1, "allowGUIScripting": 0, "confirmAutomatically": 0, "menuBarExtraIsShown": 1,
+                        "monitorAndAgentShowLocalnetTraffic": 1 } }
+      ],
+      "rules": [
+        { "action": "allow", "origin": "factory", "owner": "system", "process": "identifier.APPLE/com.apple.configd", "remote": "any" },
+        { "action": "suggestion", "origin": "expiredTemporary", "uid": 501, "process": "identifier.APPLE/com.apple.Safari",
+          "remote-domains": "cdn.example.net" },
+        { "action": "deny", "origin": "ruleImport", "group": "blk001", "remote-list": { "domainNames": [ "ads.example.net" ] } },
+        { "action": "allow", "origin": "alert", "uid": 501, "approved": false, "process": "identifier.APPLE/com.apple.Safari",
+          "remote-domains": "news.example.com" },
+        { "action": "deny", "origin": "frontend", "uid": 501, "process": "/usr/bin/curl", "remote-hosts": "telemetry.example.org",
+          "notes": "Nothing about how it’s used." },
+        { "action": "allow", "origin": "frontend", "uid": 501, "group": "loc001",
+          "process": "/Applications/Example Editor.app/Contents/MacOS/Example Editor", "remote-domains": "assets.example.com",
+          "ports": "443", "protocol": "tcp" },
+        { "action": "deny", "origin": "frontend", "uid": 501, "profile": "Travel", "process": "identifier.APPLE/com.apple.Music", "remote": "any" },
+        { "action": "allow", "origin": "frontend", "uid": 501, "process": "/usr/sbin/tcpdump", "remote": "bpf" }
+      ]
+    }
+    """.utf8)
 
     /// Rules filed in the sample's profile and group, beside `rules(now:)`.
     public static func organizedRules(now: Date) -> [Rule] {
@@ -108,6 +151,12 @@ extension SampleTraffic {
             203.0.113.200/29
             10.0.0.0/8 ; a private network: left out
             2001:db8:bad::/48
+            """.utf8)
+        case trackerListURL:
+            Data("""
+            # Example Trackers: made-up names for trying GuardDog out.
+            beacon.example.net
+            collect.example.org
             """.utf8)
         case teamRulesURL:
             Data("""

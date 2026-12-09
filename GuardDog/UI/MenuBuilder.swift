@@ -86,6 +86,7 @@ enum MenuBuilder {
             item("New Rule…", #selector(W.newRule(_:)), "n", symbol: "plus"),
             .separator(),
             item("Import Rules…", #selector(W.importRules(_:)), "i", [.command, .shift], symbol: "square.and.arrow.down"),
+            item("Import from Another Firewall…", #selector(W.importFromAnotherFirewall(_:)), symbol: "square.and.arrow.down.on.square"),
             item("Export Rules…", #selector(W.exportRules(_:)), "e", [.command, .shift], symbol: "square.and.arrow.up"),
             .separator(),
             item("Back Up…", #selector(W.backUp(_:)), symbol: "externaldrive"),

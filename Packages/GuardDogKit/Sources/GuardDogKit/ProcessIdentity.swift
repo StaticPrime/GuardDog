@@ -159,15 +159,23 @@ public struct ProcessIdentity: Codable, Hashable, Sendable {
         return Self.readableName(executableName)
     }
 
-    /// "com.apple.WebKit.Networking" → "WebKit Networking"; any other name stays as it is.
+    /// "com.apple.WebKit.Networking" → "WebKit Networking"; a last word that only names the platform is left off, and
+    /// with nothing else left, the company's name says more ("com.example.macos" → "Example", not "macos", which would
+    /// read as macOS). Any other name stays as it is.
     static func readableName(_ name: String) -> String {
         let parts = name.split(separator: ".", omittingEmptySubsequences: false)
         guard parts.count >= 3, let domain = parts.first, (2...4).contains(domain.count),
               domain.allSatisfy({ $0.isASCII && $0.isLowercase }),
               parts.allSatisfy({ !$0.isEmpty && $0.allSatisfy { $0.isASCII && ($0.isLetter || $0.isNumber || $0 == "-" || $0 == "_") } })
         else { return name }
-        return parts.dropFirst(2).joined(separator: " ")
+        var rest = Array(parts.dropFirst(2))
+        if let last = rest.last, platformWords.contains(last.lowercased()) { rest.removeLast() }
+        guard !rest.isEmpty else { return parts[1].prefix(1).uppercased() + parts[1].dropFirst() }
+        return rest.joined(separator: " ")
     }
+
+    /// Last words of a bundle identifier that name only the platform or the kind of program.
+    private static let platformWords: Set<String> = ["mac", "macos", "macosx", "osx", "xos", "desktop", "app", "client"]
 
     /// The executable's own name, as it is on disk ("com.apple.WebKit.Networking").
     public var executableName: String {

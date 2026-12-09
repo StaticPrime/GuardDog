@@ -21,6 +21,7 @@ extension SelfTest {
         await checkFiling(app, controller)
         await checkRuleFiles(app, controller)
         await checkBackups(app, controller)
+        await checkMigration(app, controller)
         app.monitor.sidebar = .allConnections
     }
 
@@ -405,6 +406,80 @@ extension SelfTest {
             controller.window?.attachedSheet?.identifier?.rawValue == "GuardDogRestore"
         })
         if let sheet = controller.window?.attachedSheet { controller.window?.endSheet(sheet) }
+    }
+
+    // MARK: Another firewall's backup
+
+    private static func checkMigration(_ app: AppModel, _ controller: MainWindowController) async {
+        let state = app.state
+        check("File ▸ Import from Another Firewall is offered", controller.canPerform(#selector(MainWindowController.importFromAnotherFirewall(_:))))
+        let url = FileManager.default.temporaryDirectory.appendingPathComponent("Self-Test.\(Migration.fileExtension)")
+        try? SampleTraffic.otherFirewallBackup.write(to: url)
+        defer { try? FileManager.default.removeItem(at: url) }
+        app.actions.importFromAnotherFirewall(url)
+        check("importing another firewall's backup shows what it would change", await waitFor {
+            controller.window?.attachedSheet?.identifier?.rawValue == "GuardDogMigration"
+        })
+        if let sheet = controller.window?.attachedSheet { controller.window?.endSheet(sheet) }
+
+        let wrong = FileManager.default.temporaryDirectory.appendingPathComponent("Self-Test Rules.\(Migration.fileExtension)")
+        try? (SampleTraffic.download(SampleTraffic.teamRulesURL) ?? Data()).write(to: wrong)
+        defer { try? FileManager.default.removeItem(at: wrong) }
+        var told: Bool?
+        app.actions.importFromAnotherFirewall(wrong) { told = $0 }
+        check("a rule file chosen in its place is turned down", await waitFor { controller.window?.attachedSheet is NSPanel })
+        if let sheet = controller.window?.attachedSheet { controller.window?.endSheet(sheet) }
+        check("…and setup is told nothing was imported", await waitFor { told == false })
+
+        guard case let .backup(before)? = try? await state.ask(.backup) else {
+            check("a backup is made before importing", false)
+            return
+        }
+        let helper = app.settings.helper
+        let preferences = app.settings.preferences
+        let migration: Migration
+        do {
+            migration = try Migration.read(SampleTraffic.otherFirewallBackup,
+                                           context: .person(getuid(), apps: ModeChoiceSheet.sampleApps, catalog: RuleActions.catalog))
+        } catch {
+            check("another firewall's backup is read", false, error.localizedDescription)
+            return
+        }
+        let everything = Set(Migration.Part.allCases)
+        do {
+            let plan = try await app.actions.importMigration(migration, parts: everything, policy: .preferExisting)
+            check("its rules, profile, group, new blocklist and settings come in, and the list GuardDog has stays",
+                  plan.rulesAdded == 4 && plan.rulesToReview == 1 && plan.profilesAdded == ["Travel"] && plan.groupsAdded == ["Studio Apps"]
+                    && plan.blocklistsAdded == ["Example Trackers"] && plan.listsAlreadyThere == ["Example Ad Servers"]
+                    && plan.disabledEntriesAdded == 1,
+                  plan.lines.joined(separator: "; "))
+            check("what it can't take is said, with why", migration.leftOut.count == 3, migration.leftOut.map(\.sentence).joined(separator: "; "))
+        } catch {
+            check("another firewall's backup is imported", false, error.localizedDescription)
+            return
+        }
+        check("…and GuardDog has them", await waitFor(8) {
+            state.library.profiles.contains { $0.name == "Travel" } && state.library.groups.contains { $0.name == "Studio Apps" }
+                && state.library.blocklists.contains { $0.name == "Example Trackers" } && state.settings.mode == .allowSilently
+                && state.rules.contains { $0.remote == .hosts(["telemetry.example.org"]) && $0.action == .deny }
+        })
+        check("…with the person's own settings", app.settings.showsLocalNetwork && app.settings.helper.showsIcon)
+        if case let .backup(after)? = try? await state.ask(.backup) {
+            let again = migration.plan(into: after, parts: everything, policy: .preferExisting)
+            check("importing the same backup again changes nothing", again.changesNothing, again.lines.joined(separator: "; "))
+        }
+
+        // As it was, for the checks that follow.
+        do {
+            try await app.actions.restore(.file(before, name: "Self-Test"))
+        } catch {
+            check("what was there before the import is restored", false, error.localizedDescription)
+        }
+        app.settings.helper = helper
+        app.settings.preferences = preferences
+        check("restoring what was there undoes the import", await waitFor(8) {
+            !state.library.profiles.contains { $0.name == "Travel" } && state.settings.mode == before.settings.mode
+        })
     }
 }
 #endif

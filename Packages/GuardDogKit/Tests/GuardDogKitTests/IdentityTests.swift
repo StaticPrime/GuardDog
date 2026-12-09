@@ -24,6 +24,10 @@ struct ProcessIdentityTests {
         #expect(ProcessIdentity.readableName("sshd-session") == "sshd-session")
         #expect(ProcessIdentity.readableName("python3.12") == "python3.12")
         #expect(ProcessIdentity.readableName("libexec.so.1") == "libexec.so.1")
+        // A last word naming only the platform: the company's name says more ("macos" would read as macOS).
+        #expect(ProcessIdentity.readableName("com.example.macos") == "Example")
+        #expect(ProcessIdentity.readableName("us.example.xos") == "Example")
+        #expect(ProcessIdentity.readableName("com.example.notes.macos") == "notes")
         #expect(ProcessIdentity.readableName("com..x") == "com..x")
         #expect(SampleTraffic.webKitNetworking.executableName == "com.apple.WebKit.Networking")
         #expect(ProcessIdentity.unknown.isUnknown)

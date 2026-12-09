@@ -9,6 +9,8 @@ struct SheetFooter: View {
     let saveTitle: String
     var isBusy = false
     let closer: SheetCloser
+    /// Told when Cancel closes the sheet.
+    var canceled: (() -> Void)?
     let save: () -> Void
 
     var body: some View {
@@ -20,7 +22,10 @@ struct SheetFooter: View {
                     .lineLimit(2)
             }
             Spacer()
-            Button("Cancel") { closer.close() }
+            Button("Cancel") {
+                closer.close()
+                canceled?()
+            }
                 .keyboardShortcut(.cancelAction)
             Button(saveTitle, action: save)
                 .keyboardShortcut(.defaultAction)

@@ -80,6 +80,11 @@ final class RuleDraft {
     /// The process connecting for the program, by its key; nil for any.
     var via: String?
     var checksIdentity: Bool
+    /// How the rule knew the process it connects through, kept while that process stays the same: a rule read from
+    /// another firewall's file can know it by its path while the app is known by its signature.
+    let viaChecksIdentity: Bool?
+    /// The process the rule connected through as it was, by its key.
+    private let originalVia: String?
     var direction: DirectionMatch
     var remoteKind: RemoteKind
     var entries: String
@@ -136,6 +141,8 @@ final class RuleDraft {
         }
         via = base.process.program?.via?.key
         checksIdentity = base.process.program?.checksIdentity ?? true
+        viaChecksIdentity = base.process.program?.viaChecksIdentity
+        originalVia = base.process.program?.via?.key
         direction = base.direction
         switch base.remote {
         case .any: remoteKind = .any
@@ -202,7 +209,9 @@ final class RuleDraft {
         case .program:
             guard let program else { throw FilterCoreError.invalidRule("Choose the app the rule is about.") }
             let throughProcess = via.flatMap { key in viaChoices.first { $0.key == key } }
-            processMatch = .program(ProgramMatch(identity: program, via: throughProcess, checksIdentity: checksIdentity))
+            let keepsVia = throughProcess != nil && throughProcess?.key == originalVia
+            processMatch = .program(ProgramMatch(identity: program, via: throughProcess, checksIdentity: checksIdentity,
+                                                 viaChecksIdentity: keepsVia ? viaChecksIdentity : nil))
         }
         let list = entryList
         let remote: RemoteMatch

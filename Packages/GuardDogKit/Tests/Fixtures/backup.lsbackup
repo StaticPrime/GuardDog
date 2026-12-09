@@ -1,0 +1,95 @@
+{
+  "bundleVersion": 7000,
+  "factoryRuleSetVersion": 100,
+  "globalDefaults": {
+    "activeSilentMode": 2,
+    "networkFilterEnabled": 0,
+    "markNewBlocklistEntriesAsUnapproved": 1,
+    "monitorMaxConnectionsInModel": 50000,
+    "rawDNSEncryptionConfigurations": [
+      { "factoryConfigurationUUID": "00000000-0000-4000-8000-000000000001", "isEnabled": 1 }
+    ]
+  },
+  "groups": {
+    "aaaaac": { "type": "builtinMacOSServices", "isActive": false, "updateInterval": 86400 },
+    "aaaaad": { "type": "builtinICloudServices", "isActive": true, "updateInterval": 86400 },
+    "blk001": {
+      "type": "loadedFromURL", "factoryName": "Example Ads", "isActive": true, "disableNewAllowRules": true,
+      "loadFromURL": "https://lists.example.com/ads.txt", "updateInterval": 86400, "wasBlocklistOnLastUpdate": true
+    },
+    "blk002": {
+      "type": "loadedFromURL", "factoryName": "Light Mirror", "isActive": false, "disableNewAllowRules": true,
+      "loadFromURL": "https://cdn.jsdelivr.net/gh/example-lists/dns-lists@latest/wildcard/light-onlydomains.txt",
+      "updateInterval": 604800
+    },
+    "blk003": {
+      "type": "loadedFromURL", "factoryName": "Moved List", "isActive": true,
+      "loadFromURL": "https://lists.example.com/old.txt", "redirectedToURL": "https://lists.example.org/new.txt",
+      "updateInterval": 3600
+    },
+    "rgr001": {
+      "type": "loadedFromURL", "factoryName": "Team Rules", "isActive": true, "disableNewAllowRules": true,
+      "loadFromURL": "https://rules.example.com/team.lsrules", "updateInterval": 3600
+    },
+    "insec1": { "type": "loadedFromURL", "factoryName": "Plain Text List", "isActive": true, "loadFromURL": "http://lists.example.com/plain.txt" },
+    "loc001": { "type": "local", "name": "Work Tools", "isActive": true }
+  },
+  "profiles": {
+    "prf001": { "name": "Travel" }
+  },
+  "networkTriggers": [ { "profile": "prf001" } ],
+  "knownNEs": [ "ABCDE12345/com.example.vpn.tunnel" ],
+  "disabledDomainsInLists": [ "Ads.Example.com" ],
+  "disabledHostNamesInLists": [ "tracker.example.net", "not a name" ],
+  "disabledIPAddressRangesInLists": [ "203.0.113.0-203.0.113.255", "10.1.*.*", "1.2.3" ],
+  "users": [
+    {
+      "uid": 501, "shortName": "jappleseed", "fullName": "Jane Appleseed",
+      "defaults": {
+        "markNewRulesAsUnapproved": 1, "allowRuleAndProfileEditing": 1, "allowGlobalEditing": 0, "allowProfileSwitching": 1,
+        "allowSettingsEditing": 0, "allowGUIScripting": 1, "confirmAutomatically": 0, "autoConfirmationAction": 1,
+        "autoConfirmationDelay": 45, "useActiveProfileWhenCreatingRulesInAlert": 0, "confirmWithReturnKey": 0,
+        "menuBarExtraIsShown": 1, "monitorAndAgentShowLocalnetTraffic": 1, "enabledUserNotificationTypes": 18446744073709551615
+      }
+    }
+  ],
+  "rules": [
+    { "action": "allow", "origin": "factory", "owner": "system", "process": "identifier.APPLE/com.apple.configd", "remote": "any",
+      "protected": true, "creationDate": "2024-01-01T00:00:00Z", "modificationDate": "2024-01-01T00:00:00Z" },
+    { "action": "suggestion", "origin": "expiredTemporary", "uid": 501, "process": "/Applications/Example.app/Contents/MacOS/Example",
+      "remote-domains": "example.org", "approved": false, "creationDate": "2025-01-01T00:00:00Z", "modificationDate": "2025-01-01T00:00:00Z" },
+    { "action": "deny", "origin": "ruleImport", "group": "blk001", "protected": true,
+      "remote-list": { "domainNames": [ "ads.example.com" ], "hostNames": [], "ipAddressRanges": [], "unapprovedDomainNames": [],
+                       "unapprovedHostNames": [], "unapprovedIPAddressRanges": [] },
+      "creationDate": "2025-01-01T00:00:00Z", "modificationDate": "2025-01-01T00:00:00Z" },
+    { "action": "allow", "origin": "alert", "uid": 501, "approved": false, "process": "identifier.ABCDE12345/com.example.Editor",
+      "remote-domains": "example.com", "creationDate": "2025-02-01T10:00:00Z", "modificationDate": "2025-02-02T10:00:00Z" },
+    { "action": "allow", "origin": "alert", "uid": 501, "process": "identifier.ABCDE12345/com.example.Editor",
+      "via": "path.opt/homebrew/Cellar/python@3.13/*/bin/python3.13", "remote": "any",
+      "creationDate": "2025-02-01T10:00:00Z", "modificationDate": "2025-02-01T10:00:00Z" },
+    { "action": "deny", "origin": "monitor", "uid": 501, "process": "/Applications/Example.app/Contents/MacOS/Example", "direction": "both",
+      "remote-hosts": [ "API.example.net" ], "ports": "443", "protocol": "tcp", "priority": "high", "notes": "No phoning home.",
+      "creationDate": "2025-03-01T00:00:00Z", "modificationDate": "2025-03-01T00:00:00Z" },
+    { "action": "allow", "origin": "frontend", "owner": "system", "requiresTrustedSignatureForAnyProcess": true, "remote": "local-net",
+      "creationDate": "2025-03-01T00:00:00Z", "modificationDate": "2025-03-01T00:00:00Z" },
+    { "action": "deny", "origin": "frontend", "remote-addresses": "192.0.2.*, 198.51.100.0-198.51.100.255, 203.0.113.5",
+      "creationDate": "2025-03-01T00:00:00Z", "modificationDate": "2025-03-01T00:00:00Z" },
+    { "action": "allow", "origin": "frontend", "uid": 501, "process": "/usr/sbin/tcpdump", "remote": "bpf",
+      "creationDate": "2025-03-01T00:00:00Z", "modificationDate": "2025-03-01T00:00:00Z" },
+    { "action": "deny", "origin": "frontend", "uid": 501, "process": "/usr/bin/nc", "protocol": "254",
+      "creationDate": "2025-03-01T00:00:00Z", "modificationDate": "2025-03-01T00:00:00Z" },
+    { "action": "allow", "origin": "frontend", "uid": 501, "group": "loc001", "process": "/usr/bin/curl", "remote-hosts": "downloads.example.org",
+      "creationDate": "2025-03-01T00:00:00Z", "modificationDate": "2025-03-01T00:00:00Z" },
+    { "action": "deny", "origin": "frontend", "uid": 501, "profile": "Travel", "process": "/Applications/Example.app/Contents/MacOS/Example",
+      "remote": "any", "creationDate": "2025-03-01T00:00:00Z", "modificationDate": "2025-03-01T00:00:00Z" },
+    { "action": "deny", "origin": "frontend", "uid": 501, "profile": "Office", "process": "/Applications/Example.app/Contents/MacOS/Example",
+      "remote": "any", "creationDate": "2025-03-01T00:00:00Z", "modificationDate": "2025-03-01T00:00:00Z" },
+    { "action": "allow", "origin": "alert", "uid": 501, "process": "iOSSimulator.Example.app/Example", "remote": "local-net",
+      "creationDate": "2025-03-01T00:00:00Z", "modificationDate": "2025-03-01T00:00:00Z" },
+    { "action": "allow", "origin": "alert", "uid": 501, "process": "/Users/jappleseed/Applications/Tool.app/Contents/MacOS/Tool",
+      "remote-domains": [ "tool.example.com" ], "disabled": true,
+      "creationDate": "2025-03-01T00:00:00Z", "modificationDate": "2025-03-01T00:00:00Z" },
+    { "action": "deny", "origin": "ruleImport", "process": "any", "remote-list": { "domainNames": [ "local.example.net" ] },
+      "creationDate": "2025-03-01T00:00:00Z", "modificationDate": "2025-03-01T00:00:00Z" }
+  ]
+}

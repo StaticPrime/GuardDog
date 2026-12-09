@@ -87,7 +87,7 @@ public enum RuleMaintenance {
             guard samePrograms(wide.identity, small.identity, checks: wide.checksIdentity, small.checksIdentity) else { return false }
             guard let via = wide.via else { return true }
             guard let smallVia = small.via else { return false }
-            return samePrograms(via, smallVia, checks: wide.checksIdentity, small.checksIdentity)
+            return samePrograms(via, smallVia, checks: wide.checksViaIdentity, small.checksViaIdentity)
         default: return broad == narrow
         }
     }
