@@ -109,7 +109,8 @@ final class HelperDelegate: NSObject, NSApplicationDelegate {
         link.onLost = { [weak self] reason in self?.lost(reason) }
         Task {
             do {
-                _ = try await link.connect(role: .helper)
+                let status = try await link.connect(role: .helper)
+                model.dnsState = status.dns
                 _ = try await link.send(.subscribe(true))
                 if case let .snapshot(records) = try await link.send(.snapshot) { model.load(records) }
                 await state.attach(link)
@@ -308,6 +309,8 @@ final class HelperModel {
 
     var connection: Connection = .connecting
     private(set) var blocked: [Blocked] = []
+    /// How GuardDog's DNS proxy is doing, as the filter last said.
+    var dnsState: DNSState?
     /// Connections held for an answer, until they're decided.
     @ObservationIgnored private(set) var waiting: [UUID: FlowFacts] = [:]
     static let window: TimeInterval = 5 * 60
@@ -333,6 +336,8 @@ final class HelperModel {
                 } else if verdict.action == .waiting {
                     waiting[facts.id] = facts
                 }
+            case let .status(status):
+                if status.dns != dnsState { dnsState = status.dns }
             case let .verdict(id, verdict):
                 guard let facts = waiting.removeValue(forKey: id) else { continue }
                 if verdict.action == .denied { blocked.append(Blocked(id: id, facts: facts, at: now)) }

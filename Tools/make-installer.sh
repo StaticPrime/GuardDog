@@ -101,8 +101,8 @@ VERSION=$(info CFBundleShortVersionString)
 MIN_OS=$(info LSMinimumSystemVersion)
 HOST_ARCHS=$(lipo -archs "$APP/Contents/MacOS/GuardDog" | tr ' ' ',')
 
-# Reads a provisioning profile, checks that it's for `bundle` and allows filtering network content as a system
-# extension (and, with `install`, installing one), and embeds it in the bundle. Sets PROFILE_TEAM.
+# Reads a provisioning profile, checks that it's for `bundle` and allows filtering network content and answering DNS
+# lookups as a system extension (and, with `install`, installing one), and embeds it in the bundle. Sets PROFILE_TEAM.
 embed_profile() {
     local file=$1 bundle=$2 identifier=$3 install=${4:-}
     local plist="$WORK/$identifier.profile.plist"
@@ -114,6 +114,8 @@ embed_profile() {
         || fail "the provisioning profile $file is for $(profile Entitlements:com.apple.application-identifier || echo "no app"), not $PROFILE_TEAM.$identifier"
     profile Entitlements:com.apple.developer.networking.networkextension | grep -q "content-filter-provider-systemextension" \
         || fail "the provisioning profile for $identifier doesn't allow a content filter (Network Extensions)"
+    profile Entitlements:com.apple.developer.networking.networkextension | grep -q "dns-proxy-systemextension" \
+        || fail "the provisioning profile for $identifier doesn't allow a DNS proxy (Network Extensions)"
     if [ -n "$install" ]; then
         [ "$(profile Entitlements:com.apple.developer.system-extension.install)" = "true" ] \
             || fail "the provisioning profile for $identifier doesn't allow installing system extensions"
@@ -123,8 +125,8 @@ embed_profile() {
 
 # A bundle's entitlements as the build gave them, for distribution: without the one that lets a debugger attach, and,
 # for a part with a provisioning profile, with its identifier and team and what the profile grants it (the build is
-# signed to run on this Mac only, which can't carry those): filtering network content as a system extension, and for
-# the app, installing one.
+# signed to run on this Mac only, which can't carry those): filtering network content and answering DNS lookups as a
+# system extension, and for the app, installing one.
 entitlements_for() {
     local bundle=$1 out=$2 identifier=${3:-} part=${4:-}
     codesign -d --entitlements - --xml "$bundle" > "$out" 2>/dev/null || true
@@ -144,6 +146,7 @@ entitlements_for() {
     entitle "Add :com.apple.developer.team-identifier string $PROFILE_TEAM"
     entitle "Add :com.apple.developer.networking.networkextension array"
     entitle "Add :com.apple.developer.networking.networkextension:0 string content-filter-provider-systemextension"
+    entitle "Add :com.apple.developer.networking.networkextension:1 string dns-proxy-systemextension"
     if [ "$part" = app ]; then entitle "Add :com.apple.developer.system-extension.install bool true"; fi
 }
 

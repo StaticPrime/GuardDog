@@ -11,6 +11,9 @@ final class AppModel {
     let monitor: MonitorModel
     let state = FilterState()
     let helper: HelperRegistration
+    /// GuardDog's DNS proxy, as macOS has it set.
+    let dnsProxy: DNSProxySetup
+    private(set) lazy var dns = DNSModel(state: state)
     /// Whether GuardDog runs with sample data (no filter installed): nothing asks for an administrator then.
     let isSample: Bool
     private(set) lazy var alerts = AlertPresenter(state: state, role: .app) { [weak self] destination in self?.show(destination) }
@@ -25,6 +28,7 @@ final class AppModel {
         self.setup = setup
         self.isSample = isSample
         helper = HelperRegistration(isSample: isSample)
+        dnsProxy = isSample ? DNSProxySetup(configuration: SampleDNSProxy()) : DNSProxySetup.live()
         // Domains are worked out with the Public Suffix List shipped inside GuardDog (example.co.uk, not co.uk).
         _ = PublicSuffixList.load(from: .main)
         monitor = MonitorModel(geo: GeoLookup.bundled(sample: isSample))
@@ -92,6 +96,9 @@ final class AppModel {
         case .networks:
             showMainWindow()
             monitor.sidebar = .networks
+        case .dns:
+            showMainWindow()
+            monitor.sidebar = .dns
         }
     }
 
@@ -117,6 +124,7 @@ final class AppModel {
                 log.error("Starting the Monitor failed: \(error.localizedDescription, privacy: .public)")
             }
             await state.attach(link)
+            if state.isLoaded { await followDNSSetting() }
             if settings.helperAtLogin { helper.register() }
             if state.isLoaded, !state.settings.hasChosenMode { mainWindow?.chooseStartingMode() }
         }
@@ -127,6 +135,45 @@ final class AppModel {
         monitorVisible = visible
         guard let link = setup.link, setup.state.isRunning else { return }
         Task { _ = try? await link.send(.setReportRate(visible ? .medium : .low)) }
+    }
+
+    // MARK: DNS
+
+    /// macOS's DNS proxy setting follows GuardDog's: now, and whenever the setting changes (a backup restored, say).
+    private func followDNSSetting() async {
+        await dnsProxy.check(wanted: state.settings.dns.isOn)
+        follow(self, read: { app in _ = app.state.settings.dns.isOn }, changed: { app in
+            Task { await app.dnsProxy.check(wanted: app.state.settings.dns.isOn) }
+        })
+    }
+
+    /// Settings ▸ DNS ▸ the switch: macOS's setting first (it asks the first time), then GuardDog's.
+    func setDNS(_ on: Bool) {
+        let failure = on ? "GuardDog’s DNS proxy couldn’t be turned on." : "GuardDog’s DNS proxy couldn’t be turned off."
+        actions.run(failure) { [self] in
+            if on {
+                try await dnsProxy.setEnabled(true)
+                try await state.change { $0.dns.isOn = true }
+            } else {
+                try await state.change { $0.dns.isOn = false }
+                try await dnsProxy.setEnabled(false)
+            }
+        }
+    }
+
+    /// Changes the DNS settings: `edit` is applied to them as they are now.
+    func changeDNS(_ edit: @escaping (inout DNSSettings) -> Void) {
+        actions.run("The DNS setting couldn’t be changed.") { [self] in
+            try await state.change { edit(&$0.dns) }
+        }
+    }
+
+    /// Sends a domain's lookups to the network's own servers.
+    func addDNSException(_ domain: String) {
+        changeDNS { dns in
+            guard !dns.exceptions.contains(domain) else { return }
+            dns.exceptions.append(domain)
+        }
     }
 
     /// Settings ▸ General ▸ GuardDog Helper.

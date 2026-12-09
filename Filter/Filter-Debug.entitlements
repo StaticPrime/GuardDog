@@ -5,14 +5,15 @@
 	<key>com.apple.developer.networking.networkextension</key>
 	<array>
 		<string>content-filter-provider</string>
+		<string>dns-proxy</string>
 	</array>
 	<key>com.apple.security.app-sandbox</key>
-	<true/>
-	<key>com.apple.security.network.client</key>
 	<true/>
 	<key>com.apple.security.application-groups</key>
 	<array>
 		<string>$(GUARDDOG_TEAM_ID).com.pugglesoft.GuardDog</string>
 	</array>
+	<key>com.apple.security.network.client</key>
+	<true/>
 </dict>
 </plist>

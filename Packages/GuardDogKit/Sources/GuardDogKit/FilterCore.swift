@@ -102,6 +102,7 @@ public final class FilterCore: @unchecked Sendable {
     var library: RuleLibrary
     /// The entries of the blocklists (and remote groups) that are on, filed for lookups.
     var blocklist = BlocklistIndex()
+    var ownProcessID: Int32?
     /// What each blocklist and remote group lists, by its identifier.
     var listContents: [UUID: BlocklistContent] = [:]
     /// Changes when what the blocklists list does, so the index is filed again (`rebuildBlocklistIndex`).
@@ -267,6 +268,9 @@ public final class FilterCore: @unchecked Sendable {
         lock.withLock {
             let now = clock()
             if Self.isResolverLookup(facts) { return .allow(.exempt) }
+            // The filter's own connections, to the DNS servers and lists chosen in Settings: never held (a held lookup
+            // would hold every app's), never denied.
+            if let own = ownProcessID, facts.pid == own { return .allow(.exempt) }
             if !settings.filterSwitch.isOn(at: now) { return .allow(.filterOff) }
             var askRule: UUID?
             let match = compiled.decide(facts, isActive: { self.lasts($0, for: facts, at: now) })
@@ -297,6 +301,33 @@ public final class FilterCore: @unchecked Sendable {
                 return silently(facts, action: settings.fallback.action, reason: .fallback, at: now)
             }
             return hold(facts, presenter: presenter, askRule: askRule, changed: changed, at: now)
+        }
+    }
+
+    /// The filter's own process, whose connections are always allowed.
+    public var exemptProcessID: Int32? {
+        get { lock.withLock { ownProcessID } }
+        set { lock.withLock { ownProcessID = newValue } }
+    }
+
+    /// Whether a lookup should be answered "no such name" because a blocklist has the name: when Settings' DNS says so,
+    /// the filter is on, and no rule that would decide a connection to the name before the list (the app's own exception,
+    /// a high-priority rule) covers it, on the usual port for the web. Gives the entry, which counts it.
+    public func dnsBlock(_ name: String, app: ProcessIdentity?) -> String? {
+        lock.withLock {
+            let now = clock()
+            guard settings.dns.blocksListedNames, settings.filterSwitch.isOn(at: now), !blocklist.isEmpty else { return nil }
+            // A connection to the name as the web makes them: TCP to port 443 (the address isn't known yet).
+            let facts = FlowFacts(id: UUID(), started: now, direction: .outgoing, transport: .tcp,
+                                  remote: NetworkEndpoint(address: "", port: 443), local: nil,
+                                  remoteHostname: HostName.normalized(name), app: app ?? .unknown, via: nil, pid: 0)
+            guard let listed = blocklist.match(facts, disabled: library.disabledEntries) else { return nil }
+            // As when deciding a connection: the list decides only over a rule that ranks below its entry.
+            if app != nil, let match = compiled.decide(facts, isActive: { self.lasts($0, for: facts, at: now) }), !(match.rank < listed.rank) {
+                return nil
+            }
+            noteEntryUse(listed.entry, at: now)
+            return listed.entry
         }
     }
 

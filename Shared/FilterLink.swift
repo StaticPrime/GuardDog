@@ -187,20 +187,24 @@ final class SampleFilterLink: FilterLink {
 
     /// The sample's own backups, as the filter would keep them.
     private var sampleBackups: [BackupInfo: FilterBackup] = [:]
+    /// What the DNS proxy did, made up.
+    private var dns: DNSActivity
 
     init(mode: FilterMode = .ask, presenter: ClientRole? = .app, hasChosenMode: Bool = true, rules: [Rule]? = nil) {
         self.presenter = presenter
         let user = getuid()
         let now = Date()
         core = FilterCore(rules: rules ?? SampleTraffic.rules(now: now) + SampleTraffic.organizedRules(now: now),
-                          settings: FilterSettings(mode: mode, hasChosenMode: hasChosenMode, unknownNetwork: .ask),
+                          settings: FilterSettings(mode: mode, hasChosenMode: hasChosenMode, unknownNetwork: .ask, dns: SampleTraffic.dnsSettings),
                           library: SampleTraffic.library(now: now), ended: SampleTraffic.endedRules(now: now),
                           environment: FixedEnvironment(bootSession: "sample", sessions: [user: LoginSession(userID: user, sessionID: "sample")]))
+        dns = DNSActivity()
         let store = try? HistoryStore(file: nil)
         if let store { try? SampleTraffic.seedHistory(store, now: now, days: 8) }
         history = store
         // The subscriptions, downloaded an hour ago.
         downloadDue(at: now.addingTimeInterval(-3_600))
+        dns = SampleTraffic.dnsActivity(settings: core.currentSettings.dns, now: now) { [core] name, app in core.dnsBlock(name, app: app) }
         let backup = core.backup(appVersion: "1.0.0 (1)")
         for day in 1...3 {
             let date = now.addingTimeInterval(-Double(day) * 86_400)
@@ -272,7 +276,7 @@ final class SampleFilterLink: FilterLink {
 
     private var status: FilterStatus {
         FilterStatus(version: "1.0.0", build: "1", startedAt: startedAt, connectionsSeen: seen, connectionsOpen: 0, connectionsDenied: denied,
-                     identity: .working, isSandboxed: true)
+                     identity: .working, isSandboxed: true, dns: dns.report().state)
     }
 
     private func tick() {
@@ -345,7 +349,16 @@ final class SampleFilterLink: FilterLink {
             case let .addRules(rules): try core.addRules(rules)
             case let .updateRules(rules): try core.updateRules(rules)
             case let .deleteRules(ids): try core.deleteRules(ids)
-            case let .setSettings(settings): core.setSettings(settings)
+            case let .setSettings(settings):
+                let dnsBefore = core.currentSettings.dns
+                core.setSettings(settings)
+                if settings.dns.isOn != dnsBefore.isOn { dns.setRunning(settings.dns.isOn) }
+                dns.setServers(settings.dns.servers)
+            case .dnsStatus: return .dnsStatus(dns.report())
+            case let .dnsLog(query): return .dnsLog(dns.entries(query))
+            case let .testDNS(server):
+                try await Task.sleep(for: .milliseconds(150))
+                return .dnsTest(SampleTraffic.dnsTest(server))
             case let .answer(answer): try core.answer(answer, userID: getuid())
             case let .history(query): return .history(try store().hosts(query))
             case let .chart(query):

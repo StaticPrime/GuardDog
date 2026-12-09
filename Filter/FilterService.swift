@@ -104,6 +104,7 @@ final class FilterService: @unchecked Sendable {
         core = FilterCore(rules: contents.rules, settings: contents.settings, library: contents.library, ended: contents.ended,
                           entryUse: contents.entryUse, environment: environment)
         backups = BackupStore(directory: store.backupsDirectory)
+        core.exemptProcessID = ProcessInfo.processInfo.processIdentifier
         consoleUser = environment.consoleUser()
         rulesLog.info("\(contents.rules.count) rules, mode \(contents.settings.mode.rawValue, privacy: .public), kept in \(self.store.directory.path, privacy: .public)")
         if !PublicSuffixList.load(from: .main) { rulesLog.info("No Public Suffix List: domains come from the built-in list") }
@@ -539,7 +540,8 @@ final class FilterService: @unchecked Sendable {
         return FilterStatus(version: info["CFBundleShortVersionString"] as? String ?? "", build: info["CFBundleVersion"] as? String ?? "",
                             startedAt: startedAt, connectionsSeen: connectionsSeen, connectionsOpen: open.count,
                             connectionsDenied: connectionsDenied, identity: identityHealth,
-                            isSandboxed: ProcessInfo.processInfo.environment["APP_SANDBOX_CONTAINER_ID"] != nil)
+                            isSandboxed: ProcessInfo.processInfo.environment["APP_SANDBOX_CONTAINER_ID"] != nil,
+                            dns: DNSProxy.shared.activity.report().state)
     }
 
     /// The connections open now and those closed lately, newest last.

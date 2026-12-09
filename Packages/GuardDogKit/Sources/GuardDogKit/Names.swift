@@ -240,11 +240,15 @@ public enum FirstBytes {
 
 /// The names DNS answers gave for addresses, so a connection to an address can be named by the name that led to it.
 /// Names are kept a while after their answer says to stop using them (apps hold on to addresses longer than they're
-/// told), the latest first. Safe to use from any thread.
+/// told), the latest first. When GuardDog's DNS proxy answered the lookup, the app it was for is kept too, so a
+/// connection is named by its own app's lookup before another's (two apps can reach the same address under different
+/// names). Safe to use from any thread.
 public final class NameCache: @unchecked Sendable {
     private struct Entry {
         var name: String
         var until: Date
+        /// The apps (by identity key) whose lookups gave it.
+        var apps: Set<String> = []
     }
 
     private let lock = NSLock()
@@ -259,19 +263,21 @@ public final class NameCache: @unchecked Sendable {
     }
 
     /// Takes in a DNS response's answers.
-    public func learn(_ message: DNSMessage, at date: Date = Date()) {
+    public func learn(_ message: DNSMessage, app: String? = nil, at date: Date = Date()) {
         guard message.isResponse else { return }
-        for answer in message.answers { learn(name: answer.name, address: answer.address, ttl: TimeInterval(answer.ttl), at: date) }
+        for answer in message.answers { learn(name: answer.name, address: answer.address, ttl: TimeInterval(answer.ttl), app: app, at: date) }
     }
 
-    public func learn(name: String, address: String, ttl: TimeInterval, at date: Date = Date()) {
+    public func learn(name: String, address: String, ttl: TimeInterval, app: String? = nil, at date: Date = Date()) {
         guard let name = FlowFacts.cleanHostname(name), let address = IPAddress(address)?.description else { return }
         let until = date.addingTimeInterval(max(ttl, Self.minimumKeep))
         lock.withLock {
             var entries = names[address] ?? []
             if entries.isEmpty { order.append(address) }
+            var apps = entries.first { $0.name == name }?.apps ?? []
+            if let app { apps.insert(app) }
             entries.removeAll { $0.name == name }
-            entries.insert(Entry(name: name, until: until), at: 0)
+            entries.insert(Entry(name: name, until: until, apps: apps), at: 0)
             names[address] = Array(entries.prefix(4))
             if order.count > capacity {
                 for old in order.prefix(order.count - capacity) { names.removeValue(forKey: old) }
@@ -280,10 +286,14 @@ public final class NameCache: @unchecked Sendable {
         }
     }
 
-    /// The latest name for an address that's still kept.
-    public func name(for address: String, at date: Date = Date()) -> String? {
+    /// The latest name for an address that's still kept: the latest the app looked up, if it did.
+    public func name(for address: String, app: String? = nil, at date: Date = Date()) -> String? {
         let address = IPAddress(address)?.description ?? address
-        return lock.withLock { names[address]?.first { $0.until > date }?.name }
+        return lock.withLock {
+            let kept = names[address]?.filter { $0.until > date } ?? []
+            if let app, let own = kept.first(where: { $0.apps.contains(app) }) { return own.name }
+            return kept.first?.name
+        }
     }
 
     /// Every name kept for an address, the latest first.

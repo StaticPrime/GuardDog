@@ -287,6 +287,7 @@ final class MainWindowController: NSWindowController, NSWindowDelegate, NSToolba
     @objc func showBlocklists(_ sender: Any?) { app.monitor.sidebar = .blocklists }
     @objc func showNetworks(_ sender: Any?) { app.monitor.sidebar = .networks }
     @objc func showCleanUp(_ sender: Any?) { app.monitor.sidebar = .cleanUp }
+    @objc func showDNS(_ sender: Any?) { app.monitor.sidebar = .dns }
 
     /// Connection ▸ Show Rules (⌘R): the rules, narrowed to the chosen app's.
     @objc func showRulesForSelection(_ sender: Any?) {
@@ -468,6 +469,7 @@ final class MainWindowController: NSWindowController, NSWindowDelegate, NSToolba
             menuItem.title = chosen > 1 ? "Export \(chosen) Rules…" : (chosen == 1 ? "Export Rule…" : "Export Rules…")
         case #selector(showBlocklists(_:)): menuItem.state = app.monitor.sidebar == .blocklists ? .on : .off
         case #selector(showNetworks(_:)): menuItem.state = app.monitor.sidebar == .networks ? .on : .off
+        case #selector(showDNS(_:)): menuItem.state = app.monitor.sidebar == .dns ? .on : .off
         case #selector(showCleanUp(_:)): menuItem.state = app.monitor.sidebar == .cleanUp ? .on : .off
         case #selector(toggleFilter(_:)): menuItem.title = settings.filterSwitch.isOn(at: Date()) ? "Turn Filter Off" : "Turn Filter On"
         case #selector(showMonitor(_:)): menuItem.state = app.monitor.sidebar.isRules ? .off : .on

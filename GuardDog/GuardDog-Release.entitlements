@@ -2,8 +2,9 @@
 <!DOCTYPE plist PUBLIC "-//Apple//DTD PLIST 1.0//EN" "http://www.apple.com/DTDs/PropertyList-1.0.dtd">
 <!-- A release build is signed to run on this Mac only, which can't carry the entitlements a provisioning profile grants.
      Tools/make-installer.sh adds them as it signs with the Developer ID, from the app's profile: filtering network
-     content as a system extension (com.apple.developer.networking.networkextension, content-filter-provider-systemextension)
-     and installing one (com.apple.developer.system-extension.install). -->
+     content and answering DNS lookups as a system extension (com.apple.developer.networking.networkextension,
+     content-filter-provider-systemextension and dns-proxy-systemextension) and installing one
+     (com.apple.developer.system-extension.install). -->
 <plist version="1.0">
 <dict>
 	<key>com.apple.security.app-sandbox</key>

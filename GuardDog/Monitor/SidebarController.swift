@@ -26,6 +26,7 @@ final class SidebarController: NSViewController, NSOutlineViewDataSource, NSOutl
             case profiles
             case profile(UUID)
             case networks
+            case dns
         }
 
         let kind: Kind
@@ -45,6 +46,7 @@ final class SidebarController: NSViewController, NSOutlineViewDataSource, NSOutl
     private let blocklistsNode = Node(.blocklists)
     private let profilesNode = Node(.profiles)
     private let networksNode = Node(.networks)
+    private let dnsNode = Node(.dns)
     private var appNodes: [String: Node] = [:]
     private var libraryNodes: [Node.Kind: Node] = [:]
     private var isReloading = false
@@ -54,7 +56,7 @@ final class SidebarController: NSViewController, NSOutlineViewDataSource, NSOutl
         self.state = state
         self.actions = actions
         super.init(nibName: nil, bundle: nil)
-        monitorGroup.children = [allConnections]
+        monitorGroup.children = [allConnections, dnsNode]
         rulesGroup.children = ruleNodes + [cleanUpNode, groupsNode, blocklistsNode, profilesNode, networksNode]
     }
 
@@ -89,6 +91,7 @@ final class SidebarController: NSViewController, NSOutlineViewDataSource, NSOutl
             _ = controller.state.rules
             _ = controller.state.library
             _ = controller.state.settings.activeProfileID
+            _ = controller.state.settings.dns.isOn
         }, changed: { $0.reload() })
     }
 
@@ -141,6 +144,7 @@ final class SidebarController: NSViewController, NSOutlineViewDataSource, NSOutl
         case .profiles: profilesNode
         case let .profile(id): profilesNode.children.first { $0.kind == .profile(id) }
         case .networks: networksNode
+        case .dns: dnsNode
         }
         guard let node else {
             // The app's connections have all gone, or the group, list or profile was deleted: back to their lists.
@@ -258,6 +262,10 @@ final class SidebarController: NSViewController, NSOutlineViewDataSource, NSOutl
         case .networks:
             cell.configure(title: "Networks", image: symbol(SidebarSymbols.networks), badge: library.networks.count, symbol: true)
             cell.toolTip = library.currentNetwork.map { "Now on \($0.name)" }
+        case .dns:
+            let on = state.settings.dns.isOn
+            cell.configure(title: "DNS", image: symbol(SidebarSymbols.dns), badge: 0, symbol: true, badgeText: on ? nil : "Off")
+            cell.toolTip = on ? "GuardDog’s DNS proxy answers every app’s lookups" : "GuardDog’s DNS proxy is off"
         default:
             break
         }
@@ -295,6 +303,7 @@ final class SidebarController: NSViewController, NSOutlineViewDataSource, NSOutl
         case .profiles: monitor.sidebar = .profiles
         case let .profile(id): monitor.sidebar = .profile(id)
         case .networks: monitor.sidebar = .networks
+        case .dns: monitor.sidebar = .dns
         case .group: break
         }
     }

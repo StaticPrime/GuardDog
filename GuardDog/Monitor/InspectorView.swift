@@ -10,7 +10,9 @@ struct InspectorView: View {
     var body: some View {
         ScrollView {
             VStack(alignment: .leading, spacing: 12) {
-                if monitor.sidebar.listsRules {
+                if monitor.sidebar == .dns {
+                    DNSInspector(app: app)
+                } else if monitor.sidebar.listsRules {
                     RulesInspector(app: app)
                 } else if monitor.sidebar.isRules {
                     OrganizeInspector(app: app)

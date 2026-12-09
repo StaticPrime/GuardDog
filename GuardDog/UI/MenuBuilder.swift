@@ -115,6 +115,7 @@ enum MenuBuilder {
             item("Blocklists", #selector(W.showBlocklists(_:)), "4", symbol: SidebarSymbols.blocklists),
             item("Networks", #selector(W.showNetworks(_:)), "5", symbol: SidebarSymbols.networks),
             item("Clean Up", #selector(W.showCleanUp(_:)), "6", symbol: SidebarSymbols.cleanUp),
+            item("DNS", #selector(W.showDNS(_:)), "7", symbol: SidebarSymbols.dns),
             .separator(),
             item("Show Map", #selector(W.toggleMap(_:)), "m", [.command, .shift], symbol: "map"),
             item("Show Log", #selector(W.toggleLog(_:)), "l", symbol: "list.bullet.rectangle.portrait"),

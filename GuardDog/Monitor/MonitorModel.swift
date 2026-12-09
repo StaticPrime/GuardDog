@@ -23,6 +23,8 @@ enum SidebarItem: Hashable {
     case profile(UUID)
     /// The networks GuardDog knows.
     case networks
+    /// GuardDog's DNS proxy: how it's doing, and the lookups it answered.
+    case dns
 
     /// Whether it's about rules (anything but the connections).
     var isRules: Bool {

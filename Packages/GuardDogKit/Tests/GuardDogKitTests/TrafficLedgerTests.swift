@@ -172,7 +172,7 @@ struct SampleTrafficTests {
             let host = pattern.host ?? ""
             #expect(host.isEmpty || host.hasSuffix("example.com") || host.hasSuffix("example.org") || host.hasSuffix("example.net")
                     || host.hasSuffix("apple.com") || host == "github.com" || host.hasSuffix("pugglesoft.com"), "\(host)")
-            #expect(!host.contains("google"))
+            #expect(!host.contains(CatalogTests.unwanted))
         }
     }
 }

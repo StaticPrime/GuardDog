@@ -12,6 +12,7 @@ final class SettingsWindowController: NSWindowController {
         case alerts
         case monitor
         case profiles
+        case dns
         case menuBar
 
         var title: String {
@@ -20,6 +21,7 @@ final class SettingsWindowController: NSWindowController {
             case .alerts: "Alerts"
             case .monitor: "Monitor"
             case .profiles: "Profiles & Networks"
+            case .dns: "DNS"
             case .menuBar: "Menu Bar"
             }
         }
@@ -30,6 +32,7 @@ final class SettingsWindowController: NSWindowController {
             case .alerts: "exclamationmark.bubble"
             case .monitor: "chart.xyaxis.line"
             case .profiles: SidebarSymbols.profiles
+            case .dns: SidebarSymbols.dns
             case .menuBar: "menubar.rectangle"
             }
         }
@@ -40,6 +43,7 @@ final class SettingsWindowController: NSWindowController {
             case .alerts: AnyView(AlertSettings(app: app).settingsPane())
             case .monitor: AnyView(MonitorSettings(app: app).settingsPane())
             case .profiles: AnyView(ProfileSettings(app: app).settingsPane())
+            case .dns: AnyView(DNSSettingsPane(app: app).settingsPane())
             case .menuBar: AnyView(MenuBarSettings(app: app).settingsPane())
             }
         }

@@ -77,6 +77,7 @@ enum DebugLaunchOptions {
         case "blocklists": return .blocklists
         case "profiles": return .profiles
         case "networks": return .networks
+        case "dns": return .dns
         default: return nil
         }
     }
@@ -161,7 +162,8 @@ enum DebugLaunchOptions {
         let settings = windows.first { $0.identifier?.rawValue == "GuardDogSettings" }
         // `-GDSnapshotAlert YES`: the connection alert by itself.
         let alert = defaults.bool(forKey: "GDSnapshotAlert") ? windows.first { $0.identifier?.rawValue == "GuardDogAlert" } : nil
-        guard let base = alert ?? about ?? settings ?? main else {
+        // A sheet over Settings (the DNS server catalog) by itself.
+        guard let base = alert ?? about ?? settings?.attachedSheet ?? settings ?? main else {
             print("GDSnapshot: no window")
             exit(1)
         }

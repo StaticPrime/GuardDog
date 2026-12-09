@@ -81,9 +81,11 @@ public struct FilterStatus: Codable, Sendable, Equatable {
     public var identity: IdentityHealth
     /// Whether the filter runs in a sandbox.
     public var isSandboxed: Bool
+    /// GuardDog's DNS proxy, as a light; nil from a filter that doesn't say.
+    public var dns: DNSState?
 
     public init(version: String, build: String, startedAt: Date, connectionsSeen: Int, connectionsOpen: Int, connectionsDenied: Int = 0,
-                identity: IdentityHealth, isSandboxed: Bool) {
+                identity: IdentityHealth, isSandboxed: Bool, dns: DNSState? = nil) {
         self.version = version
         self.build = build
         self.startedAt = startedAt
@@ -92,6 +94,7 @@ public struct FilterStatus: Codable, Sendable, Equatable {
         self.connectionsDenied = connectionsDenied
         self.identity = identity
         self.isSandboxed = isSandboxed
+        self.dns = dns
     }
 }
 
@@ -196,6 +199,12 @@ public enum FilterRequest: Codable, Sendable, Equatable {
     case restore(FilterBackup, authorization: Data)
     /// Puts one of the filter's own backups (by name) in place, with an administrator's authorization.
     case restoreBackup(String, authorization: Data)
+    /// How the DNS proxy is doing.
+    case dnsStatus
+    /// The DNS proxy's latest lookups.
+    case dnsLog(DNSLogQuery)
+    /// Looks a name up through a server, as the DNS proxy would.
+    case testDNS(DNSServer)
 }
 
 /// The filter's answer.
@@ -213,6 +222,9 @@ public enum FilterResponse: Codable, Sendable, Equatable {
     case endedRules([EndedRule])
     case backup(FilterBackup)
     case backups([BackupInfo])
+    case dnsStatus(DNSStatusReport)
+    case dnsLog([DNSLogEntry])
+    case dnsTest(DNSTestResult)
     case ok
     case failure(String)
 }

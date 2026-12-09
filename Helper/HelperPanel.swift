@@ -100,6 +100,7 @@ struct HelperPanelView: View {
                 .font(.gd(11))
                 .foregroundStyle(Theme.textSecondary)
                 .fixedSize(horizontal: false, vertical: true)
+            if state.settings.dns.isOn { dnsLine }
             if !state.library.profiles.isEmpty {
                 HStack(spacing: 8) {
                     Text("Profile").font(.gd(12.5, .medium))
@@ -117,6 +118,31 @@ struct HelperPanelView: View {
                 }
             }
         }
+    }
+
+    /// GuardDog's DNS proxy: how it's doing, and the server it asks first. Opens the DNS page.
+    private var dnsLine: some View {
+        Button {
+            helper.open(.dns)
+        } label: {
+            HStack(spacing: 8) {
+                Text("DNS").font(.gd(12.5, .medium)).foregroundStyle(Theme.textPrimary)
+                Spacer()
+                ColorDot(color: DNSText.color(model.dnsState), size: 8)
+                Text(dnsSummary).font(.gd(11.5)).foregroundStyle(Theme.textSecondary).lineLimit(1)
+                Image(systemName: "chevron.right").font(.system(size: 9, weight: .semibold)).foregroundStyle(Theme.textTertiary)
+            }
+            .contentShape(Rectangle())
+        }
+        .buttonStyle(.plain)
+        .help("Show GuardDog’s DNS page")
+        .accessibilityLabel("DNS: \(dnsSummary)")
+    }
+
+    private var dnsSummary: String {
+        let state = (model.dnsState ?? .off).title
+        guard let first = self.state.settings.dns.servers.first else { return "\(state) · the network’s servers" }
+        return "\(state) · \(first.title)"
     }
 
     private var modeExplanation: String {
@@ -324,26 +350,6 @@ private struct TemporaryRow: View {
         case .untilRestart: return "Until restart"
         case .forever: return "Forever"
         }
-    }
-}
-
-/// A number for today, under a small title.
-private struct StatTile: View {
-    let title: String
-    let value: String
-    let tint: Color
-
-    var body: some View {
-        VStack(alignment: .leading, spacing: 2) {
-            Text(value).font(.gd(15, .semibold).monospacedDigit()).foregroundStyle(tint).lineLimit(1).minimumScaleFactor(0.7)
-            Text(title).font(.gd(10.5)).foregroundStyle(Theme.textSecondary).lineLimit(1)
-        }
-        .frame(maxWidth: .infinity, alignment: .leading)
-        .padding(.horizontal, 9)
-        .padding(.vertical, 7)
-        .background(RoundedRectangle(cornerRadius: 8, style: .continuous).fill(Theme.surface))
-        .overlay(RoundedRectangle(cornerRadius: 8, style: .continuous).strokeBorder(Theme.divider))
-        .accessibilityElement(children: .combine)
     }
 }
 

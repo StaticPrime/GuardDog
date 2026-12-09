@@ -1,0 +1,113 @@
+{
+  "version": 1,
+  "resolvers": [
+    {
+      "id": "quad9", "name": "Quad9", "operator": "Quad9 Foundation",
+      "jurisdiction": {"code": "CH", "name": "Switzerland"}, "filtering": "malware",
+      "description": "Blocks known malware and phishing domains, and checks DNSSEC.",
+      "doh": "https://dns.quad9.net/dns-query", "dot": "dns.quad9.net", "doq": "dns.quad9.net",
+      "addresses": ["9.9.9.9", "149.112.112.112", "2620:fe::fe", "2620:fe::9"],
+      "privacyPolicy": "https://quad9.net/privacy/policy/",
+      "source": ["https://quad9.net/service/service-addresses-and-features/", "https://quad9.net/news/blog/quad9-enables-dns-over-http-3-and-dns-over-quic/"]
+    },
+    {
+      "id": "quad9-unfiltered", "name": "Quad9 (unfiltered)", "operator": "Quad9 Foundation",
+      "jurisdiction": {"code": "CH", "name": "Switzerland"}, "filtering": "none",
+      "description": "Looks up every domain, blocks nothing, and checks DNSSEC.",
+      "doh": "https://dns10.quad9.net/dns-query", "dot": "dns10.quad9.net", "doq": "dns10.quad9.net",
+      "addresses": ["9.9.9.10", "149.112.112.10", "2620:fe::10", "2620:fe::fe:10"],
+      "privacyPolicy": "https://quad9.net/privacy/policy/",
+      "source": ["https://quad9.net/service/service-addresses-and-features/", "https://docs.quad9.net/services/"]
+    },
+    {
+      "id": "cloudflare", "name": "Cloudflare 1.1.1.1", "operator": "Cloudflare, Inc.",
+      "jurisdiction": {"code": "US", "name": "United States"}, "filtering": "none",
+      "description": "Looks up every domain and blocks nothing.",
+      "doh": "https://cloudflare-dns.com/dns-query", "dot": "one.one.one.one", "doq": null,
+      "addresses": ["1.1.1.1", "1.0.0.1", "2606:4700:4700::1111", "2606:4700:4700::1001"],
+      "privacyPolicy": "https://developers.cloudflare.com/1.1.1.1/privacy/public-dns-resolver/",
+      "source": ["https://developers.cloudflare.com/1.1.1.1/ip-addresses/", "https://developers.cloudflare.com/1.1.1.1/encryption/dns-over-tls/"]
+    },
+    {
+      "id": "cloudflare-families-malware", "name": "Cloudflare 1.1.1.1 for Families", "operator": "Cloudflare, Inc.",
+      "jurisdiction": {"code": "US", "name": "United States"}, "filtering": "malware",
+      "description": "Blocks malware and phishing domains.",
+      "doh": "https://security.cloudflare-dns.com/dns-query", "dot": "security.cloudflare-dns.com", "doq": null,
+      "addresses": ["1.1.1.2", "1.0.0.2", "2606:4700:4700::1112", "2606:4700:4700::1002"],
+      "privacyPolicy": "https://developers.cloudflare.com/1.1.1.1/privacy/public-dns-resolver/",
+      "source": ["https://developers.cloudflare.com/1.1.1.1/setup/"]
+    },
+    {
+      "id": "cloudflare-families-adult", "name": "Cloudflare 1.1.1.1 for Families (and adult content)", "operator": "Cloudflare, Inc.",
+      "jurisdiction": {"code": "US", "name": "United States"}, "filtering": "malware-adult",
+      "description": "Blocks malware, phishing and adult content domains.",
+      "doh": "https://family.cloudflare-dns.com/dns-query", "dot": "family.cloudflare-dns.com", "doq": null,
+      "addresses": ["1.1.1.3", "1.0.0.3", "2606:4700:4700::1113", "2606:4700:4700::1003"],
+      "privacyPolicy": "https://developers.cloudflare.com/1.1.1.1/privacy/public-dns-resolver/",
+      "source": ["https://developers.cloudflare.com/1.1.1.1/setup/"]
+    },
+    {
+      "id": "adguard-default", "name": "AdGuard DNS", "operator": "AdGuard Software Limited",
+      "jurisdiction": {"code": "CY", "name": "Cyprus"}, "filtering": "ads-trackers",
+      "description": "Blocks ad, tracking and phishing domains.",
+      "doh": "https://dns.adguard-dns.com/dns-query", "dot": "dns.adguard-dns.com", "doq": "dns.adguard-dns.com",
+      "addresses": ["94.140.14.14", "94.140.15.15", "2a10:50c0::ad1:ff", "2a10:50c0::ad2:ff"],
+      "privacyPolicy": "https://adguard-dns.io/en/privacy.html",
+      "source": ["https://adguard-dns.io/kb/general/dns-providers/"]
+    },
+    {
+      "id": "adguard-unfiltered", "name": "AdGuard DNS (non-filtering)", "operator": "AdGuard Software Limited",
+      "jurisdiction": {"code": "CY", "name": "Cyprus"}, "filtering": "none",
+      "description": "Looks up every domain and blocks nothing.",
+      "doh": "https://unfiltered.adguard-dns.com/dns-query", "dot": "unfiltered.adguard-dns.com", "doq": "unfiltered.adguard-dns.com",
+      "addresses": ["94.140.14.140", "94.140.14.141", "2a10:50c0::1:ff", "2a10:50c0::2:ff"],
+      "privacyPolicy": "https://adguard-dns.io/en/privacy.html",
+      "source": ["https://adguard-dns.io/kb/general/dns-providers/"]
+    },
+    {
+      "id": "controld-unfiltered", "name": "Control D (unfiltered)", "operator": "ControlD Inc.",
+      "jurisdiction": {"code": "CA", "name": "Canada"}, "filtering": "none",
+      "description": "Looks up every domain and blocks nothing.",
+      "doh": "https://freedns.controld.com/p0", "dot": "p0.freedns.controld.com", "doq": "p0.freedns.controld.com",
+      "addresses": ["76.76.2.0", "76.76.10.0", "2606:1a40::", "2606:1a40:1::"],
+      "privacyPolicy": "https://controld.com/privacy",
+      "source": ["https://docs.controld.com/docs/free-dns"]
+    },
+    {
+      "id": "controld-malware", "name": "Control D (malware)", "operator": "ControlD Inc.",
+      "jurisdiction": {"code": "CA", "name": "Canada"}, "filtering": "malware",
+      "description": "Blocks malware domains.",
+      "doh": "https://freedns.controld.com/p1", "dot": "p1.freedns.controld.com", "doq": "p1.freedns.controld.com",
+      "addresses": ["76.76.2.1", "76.76.10.1", "2606:1a40::1", "2606:1a40:1::1"],
+      "privacyPolicy": "https://controld.com/privacy",
+      "source": ["https://docs.controld.com/docs/free-dns"]
+    },
+    {
+      "id": "dns4eu-protective", "name": "DNS4EU (protective)", "operator": "Whalebone, s.r.o., for DNS4EU",
+      "jurisdiction": {"code": "CZ", "name": "Czech Republic"}, "filtering": "malware",
+      "description": "Blocks malware, phishing and command-and-control domains, from servers in the EU.",
+      "doh": "https://protective.joindns4.eu/dns-query", "dot": "protective.joindns4.eu", "doq": null,
+      "addresses": ["86.54.11.1", "86.54.11.201", "2a13:1001::86:54:11:1", "2a13:1001::86:54:11:201"],
+      "privacyPolicy": "https://joindns4.eu/privacy-policy",
+      "source": ["https://www.joindns4.eu/for-public"]
+    },
+    {
+      "id": "dns4eu-unfiltered", "name": "DNS4EU (unfiltered)", "operator": "Whalebone, s.r.o., for DNS4EU",
+      "jurisdiction": {"code": "CZ", "name": "Czech Republic"}, "filtering": "none",
+      "description": "Looks up every domain from servers in the EU, blocking only what courts order.",
+      "doh": "https://unfiltered.joindns4.eu/dns-query", "dot": "unfiltered.joindns4.eu", "doq": null,
+      "addresses": ["86.54.11.100", "86.54.11.200", "2a13:1001::86:54:11:100", "2a13:1001::86:54:11:200"],
+      "privacyPolicy": "https://joindns4.eu/privacy-policy",
+      "source": ["https://www.joindns4.eu/for-public"]
+    },
+    {
+      "id": "digitale-gesellschaft", "name": "Digitale Gesellschaft", "operator": "Digitale Gesellschaft, Basel",
+      "jurisdiction": {"code": "CH", "name": "Switzerland"}, "filtering": "none",
+      "description": "Looks up every domain, keeps no logs of lookups, blocks nothing, and checks DNSSEC.",
+      "doh": "https://dns.digitale-gesellschaft.ch/dns-query", "dot": "dns.digitale-gesellschaft.ch", "doq": "dns.digitale-gesellschaft.ch",
+      "addresses": ["185.95.218.42", "185.95.218.43", "2a05:fc84::42", "2a05:fc84::43"],
+      "privacyPolicy": "https://dns.digitale-gesellschaft.ch/",
+      "source": ["https://www.digitale-gesellschaft.ch/dns/"]
+    }
+  ]
+}

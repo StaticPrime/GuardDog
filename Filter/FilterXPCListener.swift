@@ -174,6 +174,12 @@ final class FilterClientSession: NSObject, FilterServiceXPC, @unchecked Sendable
             reply(XPCCodec.encode(FilterService.shared.restore(backup, authorization: authorization)))
         case let .restoreBackup(name, authorization):
             reply(XPCCodec.encode(FilterService.shared.restoreAutomatic(name, authorization: authorization)))
+        case .dnsStatus:
+            reply(XPCCodec.encode(FilterResponse.dnsStatus(DNSProxy.shared.activity.report())))
+        case let .dnsLog(query):
+            reply(XPCCodec.encode(FilterResponse.dnsLog(DNSProxy.shared.activity.entries(query))))
+        case let .testDNS(server):
+            DNSProxy.shared.test(server) { result in reply(XPCCodec.encode(FilterResponse.dnsTest(result))) }
         }
     }
 

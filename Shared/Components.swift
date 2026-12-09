@@ -205,3 +205,23 @@ struct StatusCapsule: View {
         .accessibilityElement(children: .combine)
     }
 }
+
+/// A number under a small title: a figure in the helper's panel or on the DNS page.
+struct StatTile: View {
+    let title: String
+    let value: String
+    let tint: Color
+
+    var body: some View {
+        VStack(alignment: .leading, spacing: 2) {
+            Text(value).font(.gd(15, .semibold).monospacedDigit()).foregroundStyle(tint).lineLimit(1).minimumScaleFactor(0.7)
+            Text(title).font(.gd(10.5)).foregroundStyle(Theme.textSecondary).lineLimit(1)
+        }
+        .frame(maxWidth: .infinity, alignment: .leading)
+        .padding(.horizontal, 9)
+        .padding(.vertical, 7)
+        .background(RoundedRectangle(cornerRadius: 8, style: .continuous).fill(Theme.surface))
+        .overlay(RoundedRectangle(cornerRadius: 8, style: .continuous).strokeBorder(Theme.divider))
+        .accessibilityElement(children: .combine)
+    }
+}

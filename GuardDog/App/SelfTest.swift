@@ -66,6 +66,7 @@ enum SelfTest {
         await checkAlert(app, controller)
         // After the alert: a profile that denies silently decides the alerts waiting.
         await checkOrganizing(app, controller)
+        await checkDNS(delegate, app, controller)
         await checkModes(delegate, app, controller)
         await checkWindows(app, controller)
     }
@@ -115,7 +116,8 @@ enum SelfTest {
                              #selector(MainWindowController.toggleLog(_:)), #selector(MainWindowController.groupByApp(_:)),
                              #selector(MainWindowController.groupByDomain(_:)), #selector(MainWindowController.groupByCountry(_:)),
                              #selector(MainWindowController.focusOnSelection(_:)), #selector(MainWindowController.hideSelection(_:)),
-                             #selector(MainWindowController.removeSelectionFromList(_:)), #selector(MainWindowController.searchFor(_:))]
+                             #selector(MainWindowController.removeSelectionFromList(_:)), #selector(MainWindowController.searchFor(_:)),
+                             #selector(MainWindowController.showDNS(_:))]
         check("the main window answers its menu commands", windowActions.allSatisfy { MainWindowController.instancesRespond(to: $0) })
     }
 
@@ -173,8 +175,8 @@ enum SelfTest {
         let list = controller.content.list
         check("the list shows a row for each app", await waitFor { list.visibleRowCount == monitor.apps.count }, "\(list.visibleRowCount)")
         let sidebarRows = controller.sidebar.outlineView.numberOfRows
-        check("the sidebar lists All Connections, the three rules lists, Clean Up, the groups, blocklists, profiles and networks, and each app, under their headings",
-              sidebarRows == expectedApps + 12,
+        check("the sidebar lists All Connections, DNS, the three rules lists, Clean Up, the groups, blocklists, profiles and networks, and each app, under their headings",
+              sidebarRows == expectedApps + 13,
               "\(sidebarRows)")
 
         let before = (monitor.revision, monitor.totals.received)
@@ -240,8 +242,8 @@ enum SelfTest {
         let settings = NSApp.windows.first { $0.identifier?.rawValue == "GuardDogSettings" }
         check("Settings opens", settings?.isVisible == true)
         let tabs = (settings?.contentViewController as? NSTabViewController)?.tabViewItems.map(\.label) ?? []
-        check("Settings has General, Alerts, Monitor, Profiles & Networks and Menu Bar",
-              tabs == ["General", "Alerts", "Monitor", "Profiles & Networks", "Menu Bar"], tabs.joined(separator: ", "))
+        check("Settings has General, Alerts, Monitor, Profiles & Networks, DNS and Menu Bar",
+              tabs == ["General", "Alerts", "Monitor", "Profiles & Networks", "DNS", "Menu Bar"], tabs.joined(separator: ", "))
         settings?.close()
 
         controller.showKeyboardShortcuts(nil)

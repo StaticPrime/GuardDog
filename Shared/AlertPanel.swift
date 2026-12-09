@@ -4,7 +4,7 @@ import SwiftUI
 
 /// Where in GuardDog's app something is shown, for the helper to open it there (`guarddog://<destination>`).
 enum AppDestination: String, CaseIterable {
-    case monitor, rules, review, settings, groups, blocklists, profiles, networks
+    case monitor, rules, review, settings, groups, blocklists, profiles, networks, dns
 
     var url: URL { URL(string: "guarddog://\(rawValue)")! }
 

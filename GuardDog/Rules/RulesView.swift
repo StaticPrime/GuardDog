@@ -14,6 +14,7 @@ struct RulesArea: View {
         case let .blocklist(id): BlocklistEntriesView(app: app, source: id)
         case .profiles: ProfilesView(app: app)
         case .networks: NetworksView(app: app)
+        case .dns: DNSPage(app: app)
         case .cleanUp: CleanUpView(app: app)
         default: RulesView(app: app)
         }
@@ -452,6 +453,7 @@ enum SidebarSymbols {
     static let profiles = "person.2.crop.square.stack"
     static let profile = "person.crop.square"
     static let networks = "wifi.router"
+    static let dns = "network.badge.shield.half.filled"
 
     static func group(_ group: RuleGroup) -> String {
         switch group.kind {
