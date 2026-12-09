@@ -188,6 +188,34 @@ extension SelfTest {
         check("the first run asks how GuardDog should start",
               await waitFor { controller.window?.attachedSheet?.identifier?.rawValue == "GuardDogModeChoice" })
         if let sheet = controller.window?.attachedSheet { controller.window?.endSheet(sheet) }
+
+        // Starting with rules for the apps on the Mac (the sample's), and with iCloud Services off.
+        let thirdParty = InstalledApps.Kind.thirdParty.groupID
+        let choices = SetupChoices(mode: .ask, macOSServices: true, iCloudServices: false, appleApps: false, thirdPartyApps: true)
+        do { try await ModeChoiceSheet.apply(choices, state: state, actions: app.actions, apps: ModeChoiceSheet.sampleApps) } catch {
+            check("setup’s choices are put in place", false, error.localizedDescription)
+        }
+        let arrived = await waitFor {
+            state.rules.contains { $0.groupID == thirdParty } && state.library.group(FactoryGroups.iCloudServicesID)?.isEnabled == false
+        }
+        let appRules: [Rule] = state.rules.filter { $0.groupID == thirdParty }
+        let expected: Set<ProcessIdentity> = Set(ModeChoiceSheet.sampleApps.filter { InstalledApps.Kind.thirdParty.contains($0) })
+        let madeFor: Set<ProcessIdentity> = Set(appRules.compactMap { $0.process.program?.identity })
+        let allAllow = appRules.allSatisfy { $0.action == .allow && $0.origin == .installedApps }
+        let named = state.library.group(thirdParty)?.name == "Third Party Apps"
+        check("setup makes the Third Party Apps group, a rule for each signed app that isn’t Apple’s",
+              arrived && !expected.isEmpty && !expected.contains(SampleTraffic.safari) && named && madeFor == expected && allAllow)
+        check("setup can start with iCloud Services off", state.library.group(FactoryGroups.iCloudServicesID)?.isEnabled == false)
+        try? await ModeChoiceSheet.apply(choices, state: state, actions: app.actions, apps: ModeChoiceSheet.sampleApps)
+        check("setup again adds no rule twice", state.rules.filter { $0.groupID == thirdParty }.count == appRules.count)
+        try? await state.deleteGroup(thirdParty)
+        if var iCloud = state.library.group(FactoryGroups.iCloudServicesID) {
+            iCloud.isEnabled = true
+            try? await state.save(iCloud)
+        }
+        check("and back as it was", await waitFor {
+            state.library.group(thirdParty) == nil && state.library.group(FactoryGroups.iCloudServicesID)?.isEnabled == true
+        })
     }
 }
 #endif

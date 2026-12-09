@@ -149,6 +149,30 @@ extension RemoteMatch {
             return address.map { RemoteScore.bonjourAddresses.contains($0) } == true ? RemoteScore.bonjour : nil
         }
     }
+
+    /// The score of the most specific entry: how the rule ranks with no one connection at hand, as when the rules
+    /// are listed in order of precedence.
+    public var standingScore: Int {
+        switch self {
+        case .any:
+            return RemoteScore.any
+        case .hosts:
+            return RemoteScore.exact
+        case let .domains(list):
+            return RemoteScore.domain(labels: list.map { HostName.labelCount(HostName.normalized($0)) }.max() ?? 1)
+        case let .addresses(list):
+            let open = list.compactMap(AddressPattern.init).map(\.openBits).min()
+            return open.map { $0 == 0 ? RemoteScore.exact : RemoteScore.range(openBits: $0) } ?? RemoteScore.any
+        case .localNetwork:
+            return RemoteScore.localNetwork
+        case .multicast:
+            return RemoteScore.multicast
+        case .broadcast:
+            return RemoteScore.broadcast
+        case .bonjour:
+            return RemoteScore.bonjour
+        }
+    }
 }
 
 extension ProcessMatch {
@@ -164,11 +188,13 @@ extension ProcessMatch {
             return app.isMacOSComponent && (via?.isMacOSComponent ?? true)
         case .macOSServices:
             return Self.isBackgroundService(app) && (via.map(Self.isBackgroundService) ?? true)
+        case .simulator:
+            return app.isSimulator && (via?.isSimulator ?? true)
         case let .program(program):
-            guard program.checksIdentity ? program.identity.key == app.key : program.identity.path == app.path else { return false }
+            guard program.checksIdentity ? program.identity.key == app.key : program.identity.location == app.location else { return false }
             guard let wanted = program.via else { return true }
             guard let via else { return false }
-            return program.checksIdentity ? wanted.key == via.key : wanted.path == via.path
+            return program.checksIdentity ? wanted.key == via.key : wanted.location == via.location
         }
     }
 
@@ -185,7 +211,7 @@ extension ProcessMatch {
         switch self {
         case .any: 0
         case .anySigned: 1
-        case .macOS, .macOSServices: 2
+        case .macOS, .macOSServices, .simulator: 2
         case let .program(program): program.via == nil ? 3 : 4
         }
     }
@@ -199,27 +225,30 @@ extension ProcessMatch {
 /// 3. Fewer ports.
 /// 4. A protocol named over any protocol.
 /// 5. The process: a program through a given process, then a program, then macOS, then signed processes, then any.
-/// 6. One direction over both.
-/// 7. Deny, then Ask, then Allow.
-/// 8. The newer rule.
+/// 6. A rule for one person's programs, or the system's, over one for everyone's.
+/// 7. One direction over both.
+/// 8. Deny, then Ask, then Allow.
+/// 9. The newer rule.
 public struct RuleRank: Comparable, Sendable {
     public var priority: Int
     public var remote: Int
     public var portCount: Int
     public var namesProtocol: Bool
     public var process: Int
+    public var owner: Int
     public var oneDirection: Bool
     public var action: Int
     public var created: Date
     public var id: UUID
 
-    public init(priority: Int, remote: Int, portCount: Int, namesProtocol: Bool, process: Int, oneDirection: Bool, action: Int,
-                created: Date, id: UUID) {
+    public init(priority: Int, remote: Int, portCount: Int, namesProtocol: Bool, process: Int, owner: Int = 0, oneDirection: Bool,
+                action: Int, created: Date, id: UUID) {
         self.priority = priority
         self.remote = remote
         self.portCount = portCount
         self.namesProtocol = namesProtocol
         self.process = process
+        self.owner = owner
         self.oneDirection = oneDirection
         self.action = action
         self.created = created
@@ -232,14 +261,20 @@ public struct RuleRank: Comparable, Sendable {
         portCount = rule.ports.count
         namesProtocol = rule.transport != nil
         process = rule.process.specificity
+        owner = rule.owner.specificity
         oneDirection = rule.direction != .both
         action = switch rule.action {
         case .deny: 2
         case .ask: 1
-        case .allow, .hide: 0
+        case .allow, .hide, .notify, .playSound: 0
         }
         created = rule.created
         id = rule.id
+    }
+
+    /// How a rule ranks by its most specific entry, with no one connection at hand.
+    public init(standing rule: Rule) {
+        self.init(rule: rule, remoteScore: rule.remote.standingScore)
     }
 
     /// `a < b` when `b` ranks first: the best rule is the greatest.
@@ -249,6 +284,7 @@ public struct RuleRank: Comparable, Sendable {
         if a.portCount != b.portCount { return a.portCount > b.portCount }
         if a.namesProtocol != b.namesProtocol { return !a.namesProtocol }
         if a.process != b.process { return a.process < b.process }
+        if a.owner != b.owner { return a.owner < b.owner }
         if a.oneDirection != b.oneDirection { return !a.oneDirection }
         if a.action != b.action { return a.action < b.action }
         if a.created != b.created { return a.created < b.created }
@@ -276,7 +312,8 @@ extension Rule {
     /// score when it does.
     public func matchScore(_ facts: FlowFacts) -> Int? {
         guard direction.matches(facts.direction), transport == nil || transport == facts.transport,
-              ports.contains(facts.servicePort), process.matches(app: facts.app, via: facts.via) else { return nil }
+              ports.contains(facts.servicePort), owner.matches(facts.userID), process.matches(app: facts.app, via: facts.via)
+        else { return nil }
         return remote.score(host: facts.remoteHostname, address: facts.remoteAddress)
     }
 }

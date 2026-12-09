@@ -27,7 +27,7 @@ public struct CompiledRules: Sendable {
     private struct Index: Sendable {
         /// By the program's key (`ProcessIdentity.key`).
         var byKey: [String: Bucket] = [:]
-        /// By the program's path, for rules that don't check its signature.
+        /// By where the program is (`ProcessIdentity.location`), for rules that don’t check its signature.
         var byPath: [String: Bucket] = [:]
         /// Rules about any process, signed processes, or macOS.
         var general = Bucket()
@@ -38,6 +38,10 @@ public struct CompiledRules: Sendable {
     private var deciding = Index()
     /// Hide rules, which decide nothing: they keep connections out of the history and the Monitor.
     private var hiding = Index()
+    /// Notification and sound rules, which decide nothing either: they tell the person about connections the deciding
+    /// rules decided.
+    private var notifying = Index()
+    private var sounding = Index()
 
     /// Files the enabled rules; disabled ones are kept in `rules` but never match.
     public init(_ rules: [Rule]) {
@@ -50,10 +54,11 @@ public struct CompiledRules: Sendable {
         rules.append(contentsOf: new)
         for (offset, rule) in new.enumerated() where rule.isEnabled {
             let index = Int32(start + offset)
-            if rule.action == .hide {
-                Self.file(rule, index, into: &hiding)
-            } else {
-                Self.file(rule, index, into: &deciding)
+            switch rule.action {
+            case .hide: Self.file(rule, index, into: &hiding)
+            case .notify: Self.file(rule, index, into: &notifying)
+            case .playSound: Self.file(rule, index, into: &sounding)
+            case .allow, .deny, .ask: Self.file(rule, index, into: &deciding)
             }
         }
     }
@@ -64,7 +69,7 @@ public struct CompiledRules: Sendable {
         case let .program(program) where program.checksIdentity:
             file(rule, index, into: &rules.byKey[program.identity.key, default: Bucket()])
         case let .program(program):
-            file(rule, index, into: &rules.byPath[program.identity.path, default: Bucket()])
+            file(rule, index, into: &rules.byPath[program.identity.location, default: Bucket()])
         default:
             file(rule, index, into: &rules.general)
         }
@@ -136,9 +141,29 @@ public struct CompiledRules: Sendable {
         return found.map { rules[Int($0)] }
     }
 
+    /// The notification or sound rule (`kind`: `.notify` or `.playSound`) that tells about a connection the deciding
+    /// rules allowed (or denied): the best of those that match it, still last, and cover what was done with it. Each kind
+    /// ranks on its own, as the deciding rules do.
+    public func telling(_ kind: RuleAction, _ facts: FlowFacts, allowed: Bool, isActive: (Rule) -> Bool = { _ in true }) -> Rule? {
+        let index = kind == .notify ? notifying : sounding
+        guard kind.tells, !index.isEmpty else { return nil }
+        var best: RuleMatch?
+        forEachCandidate(facts, in: index) { index, score in
+            let rule = rules[Int(index)]
+            guard rule.noticeScope.covers(allowed: allowed), Self.matchesBesidesRemote(rule, facts), isActive(rule) else { return }
+            let rank = RuleRank(rule: rule, remoteScore: score)
+            if best == nil || best!.rank < rank { best = RuleMatch(rule: rule, rank: rank) }
+        }
+        return best?.rule
+    }
+
+    /// Whether there are notification or sound rules at all, so connections needn't be looked up for them otherwise.
+    public var tells: Bool { !notifying.isEmpty || !sounding.isEmpty }
+
     private static func matchesBesidesRemote(_ rule: Rule, _ facts: FlowFacts) -> Bool {
         rule.direction.matches(facts.direction) && (rule.transport == nil || rule.transport == facts.transport)
-            && rule.ports.contains(facts.servicePort) && rule.process.matches(app: facts.app, via: facts.via)
+            && rule.ports.contains(facts.servicePort) && rule.owner.matches(facts.userID)
+            && rule.process.matches(app: facts.app, via: facts.via)
     }
 
     /// Calls `body` with each rule that could match the connection's other end, and the score of the entry that does.
@@ -148,7 +173,7 @@ public struct CompiledRules: Sendable {
         let address = facts.remoteAddress
         var buckets: [Bucket] = [index.general]
         if let bucket = index.byKey[facts.app.key] { buckets.append(bucket) }
-        if !facts.app.path.isEmpty, let bucket = index.byPath[facts.app.path] { buckets.append(bucket) }
+        if !facts.app.path.isEmpty, let bucket = index.byPath[facts.app.location] { buckets.append(bucket) }
         for bucket in buckets {
             if let host {
                 for index in bucket.hosts[host] ?? [] { body(index, RemoteScore.exact) }

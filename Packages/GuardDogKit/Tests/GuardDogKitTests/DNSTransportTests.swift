@@ -277,6 +277,25 @@ struct DNSOverHTTPSTests {
         #expect(server.requests.map(\.path) == ["/busy", "/portal", "/echo"])
     }
 
+    @Test("a server that signs in gets the user name and password with each lookup, at once (HTTP Basic); one that doesn't gets none", .timeLimit(.minutes(1)))
+    func signingIn() async throws {
+        let server = try Self.server()
+        let port = try await server.start()
+        defer { server.stop() }
+        let session = URLSession(configuration: .ephemeral)
+        defer { session.invalidateAndCancel() }
+        let query = DNSQuery.make(name: "www.example.com", id: 0x4242)
+        let url = try #require(URL(string: "http://127.0.0.1:\(port)/dns-query"))
+        let account = DNSServer(name: "Home", transport: .https, url: url, username: "me", password: "pa:ss wörd")
+        _ = try await session.data(for: DNSOverHTTPS.request(query, to: url, authorization: account.basicAuthorization))
+        _ = try await session.data(for: DNSOverHTTPS.request(query, to: url))
+        let received = server.requests
+        #expect(received.count == 2)
+        #expect(received.first?.headers["authorization"] == "Basic " + Data("me:pa:ss wörd".utf8).base64EncodedString())
+        #expect(received.last?.headers["authorization"] == nil)
+        #expect(DNSOverHTTPS.Failure.status(401).errorDescription == "The server wants a user name and password, or didn’t take the ones given (HTTP status 401).")
+    }
+
     @Test("the answer's type is read as HTTP has it: any case, with parameters; anything but HTTP is refused")
     func headers() throws {
         let url = URL(string: "https://dns.example.net/dns-query")!

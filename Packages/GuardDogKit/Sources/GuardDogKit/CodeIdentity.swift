@@ -111,15 +111,18 @@ public enum CodeIdentityResolver {
         return ResolvedProcess(identity: identity(staticCode, facts: facts), pid: token.pid)
     }
 
-    /// A program on disk, checked there: for tests, and for programs that aren't running.
-    public static func resolve(path: String) -> ProcessIdentity {
+    /// A program on disk, checked there: for tests, and for programs that aren't running. `quick` checks the signature
+    /// without reading the whole program and its resources (an app's size can take seconds): enough to tell who signed
+    /// it, as when listing the apps on the Mac; the filter checks the running code again whenever it connects.
+    public static func resolve(path: String, quick: Bool = false) -> ProcessIdentity {
         var staticCode: SecStaticCode?
         guard SecStaticCodeCreateWithPath(URL(fileURLWithPath: path) as CFURL, [], &staticCode) == errSecSuccess, let staticCode else {
             return ProcessIdentity(signingID: nil, teamID: nil, signer: .unsigned, path: path, cdhash: nil)
         }
-        let status = SecStaticCodeCheckValidity(staticCode, [], nil)
+        let flags: SecCSFlags = quick ? SecCSFlags(rawValue: UInt32(kSecCSDoNotValidateExecutable | kSecCSDoNotValidateResources)) : []
+        let status = SecStaticCodeCheckValidity(staticCode, flags, nil)
         let facts = facts(status: status, signingInfo: signingInformation(staticCode)) { requirement in
-            SecStaticCodeCheckValidity(staticCode, [], requirement) == errSecSuccess
+            SecStaticCodeCheckValidity(staticCode, flags, requirement) == errSecSuccess
         }
         return identity(staticCode, facts: facts)
     }

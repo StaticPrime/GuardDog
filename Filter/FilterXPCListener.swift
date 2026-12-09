@@ -1,9 +1,10 @@
 import Foundation
 import GuardDogKit
 import os
+import Security
 
 /// The filter's XPC service, which GuardDog's app connects to. Its name is in the filter's Info.plist
-/// (`NetworkExtension` ▸ `NEMachServiceName`), where the app reads it too. Only GuardDog's own app, helper and
+/// (`NetworkExtension` ▸ `NEMachServiceName`), where the app reads it too. Only GuardDog's own app, helper, widgets and
 /// command-line tool, signed by the team that signed the filter, may connect: macOS checks each one's signature before
 /// the connection is accepted.
 final class FilterXPCListener: NSObject, NSXPCListenerDelegate, @unchecked Sendable {
@@ -41,6 +42,7 @@ final class FilterXPCListener: NSObject, NSXPCListenerDelegate, @unchecked Senda
         connection.remoteObjectInterface = FilterXPC.clientInterface
         connection.invalidationHandler = { [log] in
             FilterService.shared.remove(client)
+            CaptureService.shared.clientGone(client)
             log.info("A client went away")
         }
         connection.resume()
@@ -61,10 +63,27 @@ final class FilterClientSession: NSObject, FilterServiceXPC, @unchecked Sendable
     private var unlockedUntil: Date?
     /// The user the client runs as, as macOS says (not as the client says).
     let userID: uid_t
+    /// Whether the client is GuardDog's widget extension, by its signature.
+    private let isWidgetCode: Bool
 
     init(connection: NSXPCConnection) {
         self.connection = connection
         userID = connection.effectiveUserIdentifier
+        isWidgetCode = Self.signingIdentifier(ofProcess: connection.processIdentifier) == GuardDogBundles.widgetsIdentifier
+    }
+
+    /// The identifier a running process is signed with. macOS has already checked that the client is one of GuardDog's
+    /// parts (`clientRequirement`); this tells which.
+    private static func signingIdentifier(ofProcess pid: pid_t) -> String? {
+        var code: SecCode?
+        let attributes = [kSecGuestAttributePid: NSNumber(value: pid)] as CFDictionary
+        guard SecCodeCopyGuestWithAttributes(nil, attributes, [], &code) == errSecSuccess, let code else { return nil }
+        var staticCode: SecStaticCode?
+        var information: CFDictionary?
+        guard SecCodeCopyStaticCode(code, [], &staticCode) == errSecSuccess, let staticCode,
+              SecCodeCopySigningInformation(staticCode, SecCSFlags(rawValue: kSecCSSigningInformation), &information) == errSecSuccess
+        else { return nil }
+        return (information as? [String: Any])?[kSecCodeInfoIdentifier as String] as? String
     }
 
     /// Whether this client may make locked changes now: run as root (`sudo guarddog`), or unlocked by an administrator
@@ -79,10 +98,12 @@ final class FilterClientSession: NSObject, FilterServiceXPC, @unchecked Sendable
     var wantsLiveTraffic: Bool { lock.withLock { subscribed && liveTraffic } }
 
     func hello(_ request: Data, reply: @escaping @Sendable (Data) -> Void) {
-        guard let hello = try? XPCCodec.decode(ClientHello.self, from: request) else {
+        guard var hello = try? XPCCodec.decode(ClientHello.self, from: request) else {
             reply(XPCCodec.encode(FilterResponse.failure("The filter didn’t understand the hello.")))
             return
         }
+        // GuardDog's widgets get a widget's say, whatever they call themselves.
+        if isWidgetCode { hello.role = .widget }
         lock.withLock { storedGreeting = hello }
         FilterService.shared.add(self)
         log.info("Hello from the \(hello.role.rawValue, privacy: .public), version \(hello.version, privacy: .public)")
@@ -94,7 +115,8 @@ final class FilterClientSession: NSObject, FilterServiceXPC, @unchecked Sendable
             reply(XPCCodec.encode(FilterResponse.failure("Say hello first.")))
             return
         }
-        guard let request = try? XPCCodec.decode(FilterRequest.self, from: request) else {
+        // DNS servers' passwords never leave the filter: a server sent back without one keeps the one it has.
+        guard let request = (try? XPCCodec.decode(FilterRequest.self, from: request))?.keepingDNSPasswords(from: core.currentSettings) else {
             reply(XPCCodec.encode(FilterResponse.failure("The filter didn’t understand the request.")))
             return
         }
@@ -115,7 +137,7 @@ final class FilterClientSession: NSObject, FilterServiceXPC, @unchecked Sendable
         case .rules:
             reply(XPCCodec.encode(FilterResponse.rules(core.currentRules)))
         case .settings:
-            reply(XPCCodec.encode(FilterResponse.settings(core.currentSettings)))
+            reply(XPCCodec.encode(FilterResponse.settings(core.currentSettings.withholdingDNSPasswords)))
         case .alerts:
             reply(XPCCodec.encode(FilterResponse.alerts(core.currentAlerts)))
         case let .addRules(rules):
@@ -132,6 +154,8 @@ final class FilterClientSession: NSObject, FilterServiceXPC, @unchecked Sendable
             reply(XPCCodec.encode(FilterService.shared.chart(query)))
         case let .log(query):
             reply(XPCCodec.encode(FilterService.shared.log(query, for: viewer)))
+        case .summary:
+            reply(XPCCodec.encode(FilterService.shared.summary(for: viewer)))
         case let .forgetHistory(scope):
             log.info("History deleted for \(scope.isEverything ? "everything" : "\(scope.apps.count) apps and \(scope.hosts.count) hosts", privacy: .public)")
             reply(XPCCodec.encode(FilterService.shared.forgetHistory(scope)))
@@ -139,6 +163,8 @@ final class FilterClientSession: NSObject, FilterServiceXPC, @unchecked Sendable
             change(reply, "An alert was answered: \(answer.action.rawValue), \(answer.lifetime.rawValue)") {
                 try core.answer(answer, userID: hello.userID)
             }
+        case let .passAlert(id):
+            change(reply, "An alert was passed to the fallback") { core.passAlert(id) }
         case .library:
             reply(XPCCodec.encode(FilterResponse.library(core.currentLibrary)))
         case let .saveProfile(profile):
@@ -179,7 +205,7 @@ final class FilterClientSession: NSObject, FilterServiceXPC, @unchecked Sendable
         case let .forgetEnded(ids):
             change(reply, "\(ids.count) ended rules forgotten") { core.forgetEnded(ids) }
         case .backup:
-            reply(XPCCodec.encode(FilterResponse.backup(FilterService.shared.backup())))
+            reply(XPCCodec.encode(FilterResponse.backup(FilterService.shared.backup().withholdingDNSPasswords)))
         case .backups:
             reply(XPCCodec.encode(FilterResponse.backups(FilterService.shared.automaticBackups())))
         case let .restore(backup, authorization):
@@ -192,6 +218,8 @@ final class FilterClientSession: NSObject, FilterServiceXPC, @unchecked Sendable
             reply(XPCCodec.encode(FilterResponse.dnsLog(DNSProxy.shared.activity.entries(query))))
         case let .testDNS(server):
             DNSProxy.shared.test(server) { result in reply(XPCCodec.encode(FilterResponse.dnsTest(result))) }
+        case let .testDNSName(server, name):
+            DNSProxy.shared.test(server, name: name) { result in reply(XPCCodec.encode(FilterResponse.dnsTest(result))) }
         case let .unlock(authorization):
             guard AdminCheck.verify(authorization, right: AdminLock.right) else {
                 log.info("An unlock without an administrator's authorization was turned down")
@@ -210,6 +238,16 @@ final class FilterClientSession: NSObject, FilterServiceXPC, @unchecked Sendable
         case .erase:
             log.info("Erasing everything for uninstalling (the \(hello.role.rawValue, privacy: .public))")
             reply(XPCCodec.encode(FilterService.shared.erase()))
+        case let .startCapture(request):
+            // Other people's programs and macOS's own take an administrator, whatever Settings ▸ Security locks.
+            guard !CapturePolicy.needsAdministrator(request, requester: userID) || isAdministrator else {
+                log.info("A capture beyond the asker's own programs waits for an administrator")
+                reply(XPCCodec.encode(FilterResponse.locked(CapturePolicy.prompt)))
+                return
+            }
+            reply(XPCCodec.encode(CaptureService.shared.start(request, for: self)))
+        case let .stopCapture(id):
+            reply(XPCCodec.encode(CaptureService.shared.stop(id, for: self)))
         }
     }
 
@@ -222,11 +260,20 @@ final class FilterClientSession: NSObject, FilterServiceXPC, @unchecked Sendable
             reply(XPCCodec.encode(FilterResponse.commandLineOff))
             return false
         }
-        let kinds = AdminLock.kinds(of: request, current: settings)
+        // GuardDog's widgets only read, and switch the filter and its mode (`WidgetAccess`).
+        if hello.role == .widget, !WidgetAccess.allows(request, current: settings) {
+            log.info("A widget's request was turned down")
+            reply(XPCCodec.encode(FilterResponse.failure(WidgetAccess.refusal)))
+            return false
+        }
+        // Whose rules a change is about matters only while rules for everyone are locked.
+        let rules = settings.security.locksGlobalRules
+            ? Dictionary(core.currentRules.map { ($0.id, $0) }, uniquingKeysWith: { first, _ in first }) : [:]
+        let kinds = AdminLock.kinds(of: request, current: settings, by: userID) { rules[$0] }
         guard AdminLock.needsAdministrator(kinds, security: settings.security) else { return true }
         guard isAdministrator else {
             log.info("A locked change (\(kinds.map(\.rawValue).sorted().joined(separator: ", "), privacy: .public)) waits for an administrator")
-            reply(XPCCodec.encode(FilterResponse.locked(AdminLock.prompt(for: kinds))))
+            reply(XPCCodec.encode(FilterResponse.locked(AdminLock.prompt(for: kinds, security: settings.security))))
             return false
         }
         lock.withLock {

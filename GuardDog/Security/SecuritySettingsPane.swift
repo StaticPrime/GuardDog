@@ -13,6 +13,9 @@ struct SecuritySettingsPane: View {
         Form {
             Section {
                 Toggle("Changing rules", isOn: settings[\.security.locksRules])
+                Toggle("Changing rules for everyone", isOn: settings[\.security.locksGlobalRules])
+                    .disabled(security.locksRules)
+                    .help("Rules about everyone’s programs or macOS’s, groups, blocklists and profiles. Each person can still change the rules about their own programs.")
                 Toggle("Switching the mode, the filter or the profile", isOn: settings[\.security.locksSwitching])
                 Toggle("Changing other settings", isOn: settings[\.security.locksSettings])
                 if security.isLocking {
@@ -33,7 +36,7 @@ struct SecuritySettingsPane: View {
             } header: {
                 Text("Require an Administrator For")
             } footer: {
-                Text("What’s checked asks for an administrator’s name and password, in GuardDog, GuardDog Helper and the guarddog command alike. Once given, changes go through until five minutes after the last one. Changing this page always needs an administrator, so no one can turn the lock off without one.")
+                Text("What’s checked asks for an administrator’s name and password, in GuardDog, GuardDog Helper and the guarddog command alike. Once given, changes go through until five minutes after the last one. “Rules for everyone” are the ones not about one person’s own programs: with only those locked, each person can still make and change rules for themselves. Changing this page always needs an administrator, so no one can turn the lock off without one.")
                     .font(.gd(11.5))
                     .foregroundStyle(.secondary)
             }
@@ -43,6 +46,15 @@ struct SecuritySettingsPane: View {
                 Text("Server Names")
             } footer: {
                 Text("Some connections name their server only in their first bytes (the name a secure connection asks for, or a web request’s Host), which the app writes itself. With this on, when no DNS lookup gave the address for that name, rules for the name can deny the connection but not allow it, so a program can’t get through by claiming a name you allowed.")
+                    .font(.gd(11.5))
+                    .foregroundStyle(.secondary)
+            }
+            Section {
+                Toggle("Allow GUI scripting of alerts", isOn: settings[\.security.allowsGUIScripting])
+            } header: {
+                Text("Connection Alerts")
+            } footer: {
+                Text("Alerts take only your own keyboard, mouse and trackpad, and VoiceOver and Switch Control, so a program can’t click Allow for you. Turn this on if you answer alerts with a script, Voice Control or remote control.")
                     .font(.gd(11.5))
                     .foregroundStyle(.secondary)
             }
@@ -80,7 +92,7 @@ struct SecuritySettingsPane: View {
             } header: {
                 Text("Command Line")
             } footer: {
-                Text("guarddog shows the status, the log and the traffic, switches the mode and profiles, and imports, exports and backs up rules, in Terminal and in scripts. GuardDog can’t put it where Terminal finds it by itself, hence the command. With this off, guarddog works only with sudo.")
+                Text("guarddog shows the status, the log and the traffic, switches the mode and profiles, answers alerts, changes settings, captures an app’s traffic, and imports, exports and backs up rules, in Terminal and in scripts. GuardDog can’t put it where Terminal finds it by itself, hence the command. With this off, guarddog works only with sudo.")
                     .font(.gd(11.5))
                     .foregroundStyle(.secondary)
             }

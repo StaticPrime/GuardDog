@@ -370,11 +370,64 @@ struct OrganizingTests {
         #expect(try store.read(list[0].name) == backup)
         #expect(throws: BackupError.noSuchBackup) { try store.read("../rules.json") }
     }
+
+    @Test("before a restore: what was in place is kept apart, listed first, and never pushes out a daily backup")
+    func beforeRestore() throws {
+        let folder = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)
+        defer { try? FileManager.default.removeItem(at: folder) }
+        let store = BackupStore(directory: folder)
+        let daily = core().backup(appVersion: "1")
+        for day in 0..<7 { try store.write(daily, now: F.t0 + Double(day) * 86_400) }
+        let before = core([F.rule(.any, .hosts(["kept.example"]), action: .deny)]).backup(appVersion: "1")
+        try store.writeBeforeRestore(before)
+        try store.write(daily, now: F.t0 + 7 * 86_400)
+        let list = store.list()
+        #expect(list.count == 8 && list.filter { !$0.isBeforeRestore }.count == BackupStore.kept)
+        #expect(list.first?.isBeforeRestore == true && list.first?.name == BackupStore.beforeRestoreName)
+        #expect(try store.read(BackupStore.beforeRestoreName) == before)
+        try store.writeBeforeRestore(daily)
+        #expect(store.list().filter(\.isBeforeRestore).count == 1, "the next restore replaces it")
+        #expect(try store.read(BackupStore.beforeRestoreName) == daily)
+    }
 }
 
 /// Rule files and the rules' upkeep.
 struct RuleFileTests {
     typealias F = RuleFixtures
+
+    @Test("rules written in the shared format read back as they were, by path; what the format can't hold is left out with why")
+    func sharedExport() throws {
+        let profile = UUID()
+        let terminal = Rule(process: .program(ProgramMatch(identity: F.terminal, via: F.curl)), direction: .both, remote: .domains(["example.com"]),
+                            ports: PortSet(parsing: "80, 443, 8000-8100")!, transport: .tcp, action: .deny, priority: .high, isEnabled: false,
+                            notes: "No fetching.", created: F.t0)
+        let rules = [
+            F.rule(.any, .hosts(["ads.example.net"]), action: .deny),
+            terminal,
+            F.rule(.program(ProgramMatch(identity: F.mail)), .localNetwork, action: .ask, direction: .incoming),
+            F.rule(.program(ProgramMatch(identity: F.safari)), .addresses(["192.0.2.0/24"]), action: .allow, transport: .udp),
+            F.rule(.macOSServices, action: .allow),
+            F.rule(.any, action: .allow, lifetime: .until(F.t0 + 300)),
+            F.rule(.any, .bonjour, action: .playSound),
+            Rule(process: .any, action: .deny, created: F.t0, profileID: profile),
+        ]
+        let (data, skipped) = try RuleFile.exportShared(rules, name: "Exported", description: "From GuardDog.")
+        #expect(skipped.count == 4, "\(skipped)")
+        #expect(skipped.contains { $0.contains("isn’t a process the format has") } && skipped.contains { $0.contains("temporary") })
+        let file = try RuleFile.read(data, now: F.t0)
+        #expect(file.name == "Exported" && file.description == "From GuardDog." && file.skipped.isEmpty)
+        #expect(file.rules.count == 5, "the rule for both directions is written twice")
+        let read = file.rules.filter { $0.process.program?.identity.path == F.terminal.path }
+        #expect(Set(read.map(\.direction)) == [.outgoing, .incoming])
+        for rule in read {
+            #expect(rule.process.program?.via?.path == F.curl.path && rule.process.program?.checksIdentity == false)
+            #expect(rule.remote == .domains(["example.com"]) && rule.ports == terminal.ports && rule.transport == .tcp)
+            #expect(rule.action == .deny && rule.priority == .high && !rule.isEnabled && rule.notes == "No fetching.")
+        }
+        #expect(file.rules.contains { $0.process == .any && $0.remote == .hosts(["ads.example.net"]) && $0.action == .deny })
+        #expect(file.rules.contains { $0.remote == .localNetwork && $0.direction == .incoming && $0.action == .ask })
+        #expect(file.rules.contains { $0.remote == .addresses(["192.0.2.0/24"]) && $0.transport == .udp })
+    }
 
     @Test("the shared JSON rule-group format: every key read, one rule per kind of remote, what can't be read skipped with why")
     func sharedFormat() throws {

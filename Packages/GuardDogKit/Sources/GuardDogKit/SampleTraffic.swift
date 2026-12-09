@@ -31,6 +31,11 @@ public struct SampleTraffic: Sendable {
                                                    path: "/Applications/PuggleDocs.app/Contents/MacOS/PuggleDocs", cdhash: "d0c501",
                                                    bundleID: "com.pugglesoft.PuggleDocs")
     public static let syncTool = ProcessIdentity(signingID: "sync-tool", teamID: nil, signer: .adHoc, path: "/Users/Shared/bin/sync-tool", cdhash: "ad40c1")
+    /// macOS's IKEv2 VPN provider, an app extension: its tunnel carries other apps' traffic again.
+    public static let vpnTunnel = ProcessIdentity(
+        signingID: "com.apple.NetworkExtension.IKEv2Provider", teamID: nil, signer: .apple,
+        path: "/System/Library/Frameworks/NetworkExtension.framework/PlugIns/NEIKEv2Provider.appex/Contents/MacOS/NEIKEv2Provider",
+        cdhash: "1c2e5a", bundleID: "com.apple.NetworkExtension.IKEv2Provider")
 
     /// A connection the sample makes now and then: who, where, how, and how much traffic it carries each second.
     struct Pattern: Sendable {
@@ -49,8 +54,8 @@ public struct SampleTraffic: Sendable {
     }
 
     /// The rules the sample starts with: GuardDog's own, and the kind people make (an app allowed everywhere, one allowed
-    /// to its mail servers, a download tool denied one host, a rule made silently waiting for review, a temporary one).
-    /// The ad-hoc signed sync tool has none, so it's asked about.
+    /// to its mail servers, a download tool denied one host, a rule made silently waiting for review, a temporary one,
+    /// a sound for the sync tool). No rule decides for the ad-hoc signed sync tool, so it's asked about.
     public static func rules(now: Date) -> [Rule] {
         let month = now.addingTimeInterval(-30 * 24 * 60 * 60)
         return FactoryRules.all(teamID: "PNQZ3UU9R9", now: month) + [
@@ -68,14 +73,22 @@ public struct SampleTraffic: Sendable {
             Rule(id: UUID(uuidString: "5A3B1E00-0005-4000-8000-000000000005")!,
                  process: .program(ProgramMatch(identity: terminal, via: curl)), remote: .addresses(["203.0.113.0/24"]),
                  action: .allow, lifetime: .until(now.addingTimeInterval(45 * 60)), origin: .alert, created: now.addingTimeInterval(-15 * 60)),
+            Rule(id: UUID(uuidString: "5A3B1E00-00C1-4000-8000-0000000000C1")!, process: .program(ProgramMatch(identity: syncTool)),
+                 direction: .both, action: .playSound, notes: "A drip for each sync.", origin: .user,
+                 created: now.addingTimeInterval(-6 * 24 * 60 * 60), lastUsed: now, useCount: 57, sound: "drip"),
         ]
     }
 
     /// Every app in the sample, once each.
     public static var apps: [ProcessIdentity] {
         var seen = Set<String>()
-        return patterns.map(\.app).filter { seen.insert($0.key).inserted }
+        return (patterns.map(\.app) + [tunnel.app]).filter { seen.insert($0.key).inserted }
     }
+
+    /// The VPN's tunnel: one long connection at a time, kept apart from `patterns` (with its own random numbers) so the
+    /// rest of the sample stays as it was.
+    static let tunnel = Pattern(app: vpnTunnel, host: "vpn.example.net", address: "198.51.100.60", port: 4500, transport: .udp,
+                                receiveRate: 160_000, sendRate: 40_000, lifetime: 900...3_600)
 
     static let patterns: [Pattern] = [
         Pattern(app: safari, via: webKitNetworking, host: "www.example.com", address: "192.0.2.10", port: 443, receiveRate: 180_000, sendRate: 6_000, lifetime: 8...40),
@@ -109,12 +122,14 @@ public struct SampleTraffic: Sendable {
         "203.0.113.90": GeoInfo(country: "US", asn: 64507, organization: "Example Code Hosting"),
         "203.0.113.7": GeoInfo(country: "SG", asn: 64508, organization: "Example Cloud Pte"),
         "192.0.2.66": GeoInfo(country: "US", asn: 64509, organization: "Example Ad Network"),
+        "198.51.100.60": GeoInfo(country: "SE", asn: 64510, organization: "Example VPN AB"),
     ]
 
     /// Fills a history with the sample's traffic over the `days` before `now`: busier by day than by night, with the
     /// connections the sample's rules deny denied. The same every time.
     public static func seedHistory(_ store: HistoryStore, now: Date, days: Int) throws {
         var random = SplitMix64(seed: 0x6869_7374_6F72_79)
+        var tunnelRandom = SplitMix64(seed: 0x7475_6E6E_656C)
         var recorder = HistoryRecorder()
         let denied = UUID(uuidString: "5A3B1E00-0003-4000-8000-000000000003")!
         let hours = days * 24
@@ -145,6 +160,19 @@ public struct SampleTraffic: Sendable {
                                      at: at.addingTimeInterval(seconds), closed: true)
                 }
             }
+            // The VPN's tunnel, once an hour, by day.
+            let at = base.addingTimeInterval(Double(tunnelRandom.next(in: 0...1_800)))
+            if busy == 1, at < now.addingTimeInterval(-60) {
+                let id = UUID(uuid: tunnelRandom.uuid())
+                let facts = FlowFacts(id: id, started: at, direction: .outgoing, transport: tunnel.transport,
+                                      remote: NetworkEndpoint(address: tunnel.address, port: tunnel.port), local: nil,
+                                      remoteHostname: tunnel.host, app: tunnel.app, via: nil, pid: 380)
+                recorder.started(facts, verdict: FlowVerdict(.allowed, .rule, rule: nil))
+                let seconds = Double(tunnelRandom.next(in: 600...1_700))
+                let share = seconds * Double(tunnelRandom.next(in: 10...40)) / 100
+                recorder.traffic(id, received: UInt64(Double(tunnel.receiveRate) * share), sent: UInt64(Double(tunnel.sendRate) * share),
+                                 at: at.addingTimeInterval(seconds), closed: true)
+            }
             if hour % 24 == 23 || hour == hours - 1 { try store.write(recorder.takeBatch(now: base)) }
         }
     }
@@ -159,9 +187,14 @@ public struct SampleTraffic: Sendable {
     private var random: SplitMix64
     private var running: [UUID: Running] = [:]
     private var closedLately: [FlowRecord] = []
+    /// The VPN's tunnel, and when the next one opens once it closes.
+    private var tunnelRandom: SplitMix64
+    private var tunnelFlow: Running?
+    private var nextTunnel = Date.distantPast
 
     public init(seed: UInt64 = 0x6775_6172_6464_6F67) {
         random = SplitMix64(seed: seed)
+        tunnelRandom = SplitMix64(seed: seed ^ 0x7475_6E6E_656C)
     }
 
     /// Starts the sample at `now`: every pattern has had a connection lately (some closed, some still open), so the
@@ -186,7 +219,13 @@ public struct SampleTraffic: Sendable {
                 }
             }
         }
-        return closedLately + running.values.map(\.record)
+        var tunnel = openTunnel(at: now.addingTimeInterval(-Double(tunnelRandom.next(in: 120...600))))
+        let carried = UInt64(now.timeIntervalSince(tunnel.record.facts.started) * tunnel.intensity)
+        tunnel.record.traffic.received = Self.tunnel.receiveRate * carried / 4
+        tunnel.record.traffic.sent = Self.tunnel.sendRate * carried / 4
+        tunnel.record.traffic.at = now
+        tunnelFlow = tunnel
+        return closedLately + running.values.map(\.record) + [tunnel.record]
     }
 
     /// What happened in the `seconds` before `now`: traffic on the open connections, some closing, a few new ones.
@@ -215,7 +254,39 @@ public struct SampleTraffic: Sendable {
             running[flow.record.facts.id] = flow
             events.append(.opened(flow.record.facts, .watching))
         }
+        if var tunnel = tunnelFlow {
+            let share = seconds * tunnel.intensity * Double(tunnelRandom.next(in: 40...100)) / 100
+            tunnel.record.traffic.received += UInt64(Double(Self.tunnel.receiveRate) * share)
+            tunnel.record.traffic.sent += UInt64(Double(Self.tunnel.sendRate) * share)
+            tunnel.record.traffic.at = now
+            if tunnel.ends <= now {
+                tunnel.record.closed = now
+                events.append(.closed(tunnel.record.traffic))
+                tunnelFlow = nil
+                nextTunnel = now.addingTimeInterval(Double(tunnelRandom.next(in: 2...10)))
+            } else {
+                events.append(.traffic(tunnel.record.traffic))
+                tunnelFlow = tunnel
+            }
+        } else if now >= nextTunnel {
+            let tunnel = openTunnel(at: now)
+            tunnelFlow = tunnel
+            events.append(.opened(tunnel.record.facts, .watching))
+        }
         return events
+    }
+
+    private mutating func openTunnel(at date: Date) -> Running {
+        let pattern = Self.tunnel
+        let id = UUID(uuid: tunnelRandom.uuid())
+        let localPort = UInt16(tunnelRandom.next(in: 49152...65535))
+        let facts = FlowFacts(id: id, started: date, direction: .outgoing, transport: pattern.transport,
+                              remote: NetworkEndpoint(address: pattern.address, port: pattern.port),
+                              local: NetworkEndpoint(address: "192.168.1.5", port: localPort), remoteHostname: pattern.host,
+                              app: pattern.app, via: nil, pid: Int32(tunnelRandom.next(in: 300...9000)))
+        let lifetime = pattern.lifetime.lowerBound + (pattern.lifetime.upperBound - pattern.lifetime.lowerBound) * Double(tunnelRandom.next(in: 0...1000)) / 1000
+        return Running(record: FlowRecord(facts: facts, traffic: FlowTraffic(id: id, received: 0, sent: 0, at: date), closed: nil),
+                       pattern: -1, ends: date.addingTimeInterval(lifetime), intensity: Double(tunnelRandom.next(in: 30...100)) / 100)
     }
 
     private mutating func open(_ index: Int, at date: Date) -> Running {

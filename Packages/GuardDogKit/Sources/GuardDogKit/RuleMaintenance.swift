@@ -16,7 +16,7 @@ public enum RuleMaintenance {
     /// never listed: they aren't deleted here.
     public static func redundant(_ rules: [Rule], library: RuleLibrary = RuleLibrary(),
                                  isBlocklisted: (RemoteMatch) -> Bool = { _ in false }) -> [UUID: UUID] {
-        let deciding = rules.filter { $0.isEnabled && library.applies($0, activeProfile: $0.profileID) && $0.action != .hide }
+        let deciding = rules.filter { $0.isEnabled && library.applies($0, activeProfile: $0.profileID) && $0.action.decides }
         let active = deciding.filter { $0.action == .allow || $0.action == .deny }
         var result: [UUID: UUID] = [:]
         for rule in active where rule.origin != .factory && library.group(rule.groupID)?.isRemote != true {
@@ -48,8 +48,19 @@ public enum RuleMaintenance {
         guard broad.direction == .both || broad.direction == narrow.direction else { return false }
         guard broad.transport == nil || broad.transport == narrow.transport else { return false }
         guard ports(broad.ports, cover: narrow.ports) else { return false }
+        guard owner(broad.owner, covers: narrow.owner) else { return false }
         guard process(broad.process, covers: narrow.process) else { return false }
         return remote(broad.remote, covers: narrow.remote)
+    }
+
+    /// A rule for everyone's programs covers a rule for anyone's; otherwise only the same owner does.
+    static func owner(_ broad: RuleOwner, covers narrow: RuleOwner) -> Bool {
+        broad == .anyone || broad == narrow
+    }
+
+    /// Whether two owners could both own one program: everyone with anyone, or the same owner.
+    static func ownersOverlap(_ a: RuleOwner, _ b: RuleOwner) -> Bool {
+        a == .anyone || b == .anyone || a == b
     }
 
     /// Whether two rules could match the same connection.
@@ -58,6 +69,7 @@ public enum RuleMaintenance {
         guard a.direction == .both || b.direction == .both || a.direction == b.direction else { return false }
         guard a.transport == nil || b.transport == nil || a.transport == b.transport else { return false }
         guard a.ports.isAny || b.ports.isAny || a.ports.ranges.contains(where: { one in b.ports.ranges.contains { one.overlaps($0) } }) else { return false }
+        guard ownersOverlap(a.owner, b.owner) else { return false }
         guard processesOverlap(a.process, b.process) else { return false }
         return remotesOverlap(a.remote, b.remote)
     }
@@ -83,14 +95,14 @@ public enum RuleMaintenance {
     private static func samePrograms(_ a: ProcessIdentity, _ b: ProcessIdentity, checks: Bool, _ otherChecks: Bool) -> Bool {
         // A rule that checks the program's signature covers only that signature; one that doesn't covers its path.
         if checks { return otherChecks && a.key == b.key }
-        return a.path == b.path
+        return a.location == b.location
     }
 
     static func processesOverlap(_ a: ProcessMatch, _ b: ProcessMatch) -> Bool {
         switch (a, b) {
         case let (.program(one), .program(other)):
-            guard one.identity.path == other.identity.path || one.identity.key == other.identity.key else { return false }
-            if let first = one.via, let second = other.via { return first.path == second.path || first.key == second.key }
+            guard one.identity.location == other.identity.location || one.identity.key == other.identity.key else { return false }
+            if let first = one.via, let second = other.via { return first.location == second.location || first.key == second.key }
             return true
         default:
             // The broad kinds (any, signed, macOS) may cover anything.
@@ -131,20 +143,113 @@ public enum RuleMaintenance {
         }
     }
 
-    /// Rules that haven't decided a connection for three months (or ever, when made more than three months ago).
-    public static func unused(_ rules: [Rule], now: Date) -> [Rule] {
+    /// Rules that haven't decided a connection for `age` (three months unless asked), or ever, when made longer ago.
+    public static func unused(_ rules: [Rule], now: Date, olderThan age: TimeInterval = unusedAfter) -> [Rule] {
         rules.filter { rule in
-            rule.origin != .factory && rule.origin != .subscription && now.timeIntervalSince(rule.lastUsed ?? rule.created) >= unusedAfter
+            rule.origin != .factory && rule.origin != .subscription && now.timeIntervalSince(rule.lastUsed ?? rule.created) >= age
         }
+    }
+
+    /// Rules that never decide anything: a rule that always ranks above them, with another action, covers every
+    /// connection they'd decide. Each with the rule that covers it. A rule ranks above another for every connection
+    /// when its priority is higher, or when the two cover the same connections and its action comes first (Deny, then
+    /// Ask, then Allow). Rules from a subscribed group, and rules that come with GuardDog, aren't listed.
+    public static func neverDeciding(_ rules: [Rule], library: RuleLibrary = RuleLibrary()) -> [UUID: UUID] {
+        let deciding = rules.filter { $0.isEnabled && library.applies($0, activeProfile: $0.profileID) && $0.action.decides }
+        var result: [UUID: UUID] = [:]
+        for rule in deciding where rule.origin != .factory && library.group(rule.groupID)?.isRemote != true {
+            let above = deciding.first { other in
+                guard other.id != rule.id, other.action != rule.action, covers(other, rule) else { return false }
+                if other.priority.rank != rule.priority.rank { return other.priority.rank > rule.priority.rank }
+                return covers(rule, other) && actionRank(other.action) > actionRank(rule.action)
+            }
+            if let above { result[rule.id] = above.id }
+        }
+        return result
+    }
+
+    static func actionRank(_ action: RuleAction) -> Int {
+        switch action {
+        case .deny: 2
+        case .ask: 1
+        case .allow, .hide, .notify, .playSound: 0
+        }
+    }
+
+    /// High-priority rules whose priority changes nothing: no rule of lower priority with another action, and for an
+    /// allow rule no blocklist entry (`isBlocklisted`), could decide any connection they cover. They'd decide the same
+    /// at normal priority, ranking as narrowly as they cover.
+    public static func unnecessaryPriority(_ rules: [Rule], library: RuleLibrary = RuleLibrary(),
+                                           isBlocklisted: (RemoteMatch) -> Bool = { _ in false }) -> [Rule] {
+        let deciding = rules.filter { $0.isEnabled && library.applies($0, activeProfile: $0.profileID) && $0.action.decides }
+        return deciding.filter { rule in
+            guard rule.priority == .high, rule.origin != .factory, library.group(rule.groupID)?.isRemote != true else { return false }
+            if rule.action == .allow, isBlocklisted(rule.remote) { return false }
+            return !deciding.contains { other in
+                other.id != rule.id && other.priority.rank < rule.priority.rank && other.action != rule.action && overlaps(other, rule)
+            }
+        }
+    }
+
+    /// Rules for programs that are no longer where the rule says (`exists` tells): deleted, or moved. A path GuardDog
+    /// can't look at (`canLook` false: another person's home folder, say) isn't listed. Rules that keep a program
+    /// across versions look for the version there is now, and rules from a subscription aren't listed.
+    public static func programsGone(_ rules: [Rule], exists: (String) -> Bool, canLook: (String) -> Bool = { _ in true }) -> [Rule] {
+        rules.filter { rule in
+            guard rule.origin != .factory, rule.origin != .subscription, case let .program(program) = rule.process else { return false }
+            let identity = program.identity
+            guard !identity.path.isEmpty, identity.stablePath == nil, canLook(identity.path) else { return false }
+            return !exists(identity.path)
+        }
+    }
+
+    /// Why a rule decides nothing now, in plain sentences; empty when it's in effect. `rules`: every rule, to find one
+    /// that always ranks above it.
+    public static func whyNotInEffect(_ rule: Rule, rules: [Rule], library: RuleLibrary, settings: FilterSettings,
+                                      now: Date = Date()) -> [String] {
+        var reasons = whyInactive(rule, library: library, settings: settings, now: now)
+        if reasons.isEmpty, rule.action.decides, let above = neverDeciding(rules, library: library)[rule.id],
+           let other = rules.first(where: { $0.id == above }) {
+            reasons.append("A rule that always comes first decides every connection it would: \(other.sentence).")
+        }
+        return reasons
+    }
+
+    /// The rules in order of precedence, first to last, each ranked by its most specific entry as `RuleRank` ranks
+    /// the rules that match one connection.
+    public static func precedence(_ rules: [Rule]) -> [Rule] {
+        rules.map { (rule: $0, rank: RuleRank(standing: $0)) }.sorted { $1.rank < $0.rank }.map(\.rule)
+    }
+
+    /// Why a rule doesn't apply now, by itself: turned off, ended, its group or profile off, or the filter off. Unlike
+    /// `whyNotInEffect` it leaves out the rules that always come first, so it's quick enough for every rule in a list.
+    public static func whyInactive(_ rule: Rule, library: RuleLibrary, settings: FilterSettings, now: Date = Date()) -> [String] {
+        var reasons: [String] = []
+        if !rule.isEnabled {
+            reasons.append(library.group(rule.groupID)?.isRemote == true ? "It’s turned off in its group." : "It’s turned off.")
+        }
+        if let end = rule.lifetime.endDate, end <= now { reasons.append("It ended \(end.formatted(date: .abbreviated, time: .shortened)).") }
+        if let id = rule.groupID, let group = library.group(id) {
+            if !group.isEnabled { reasons.append("Its group, “\(group.name)”, is off.") }
+            if group.kind == .remote, group.ignoresAllowRules, rule.action == .allow {
+                reasons.append("Its group, “\(group.name)”, is set to ignore its allow rules.")
+            }
+        }
+        if let id = rule.profileID, id != settings.activeProfileID {
+            let name = library.profile(id)?.name ?? "a profile"
+            reasons.append("It’s in the profile “\(name)”, which isn’t on.")
+        }
+        if !settings.filterSwitch.isOn(at: now) { reasons.append("GuardDog’s network filter is off.") }
+        return reasons
     }
 
     /// Rules for a program whose code is now signed differently: a program seen at the same path, signed another way.
     /// Each comes with the program as it is now.
     public static func identityMismatches(_ rules: [Rule], seen: [ProcessIdentity]) -> [(rule: Rule, current: ProcessIdentity)] {
         var byPath: [String: ProcessIdentity] = [:]
-        for identity in seen where !identity.path.isEmpty { byPath[identity.path] = identity }
+        for identity in seen where !identity.path.isEmpty { byPath[identity.location] = identity }
         return rules.compactMap { rule in
-            guard case let .program(program) = rule.process, program.checksIdentity, let current = byPath[program.identity.path],
+            guard case let .program(program) = rule.process, program.checksIdentity, let current = byPath[program.identity.location],
                   current.key != program.identity.key else { return nil }
             return (rule, current)
         }

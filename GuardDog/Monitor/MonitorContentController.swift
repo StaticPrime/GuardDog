@@ -51,7 +51,7 @@ final class MonitorContentController: NSViewController, NSSplitViewDelegate {
         listSplit.delegate = self
         addChild(list)
         listSplit.addArrangedSubview(list.view)
-        let drawer = NSHostingView(rootView: MonitorDrawer(monitor: app.monitor, settings: app.settings))
+        let drawer = NSHostingView(rootView: MonitorDrawer(monitor: app.monitor, settings: app.settings, actions: app.actions))
         drawer.sizingOptions = []
         listSplit.addArrangedSubview(drawer)
         drawerHost = drawer

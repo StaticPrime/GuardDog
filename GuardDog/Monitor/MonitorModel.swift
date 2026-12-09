@@ -45,13 +45,18 @@ enum SidebarItem: Hashable {
 
 /// Which rules the Rules list shows.
 enum RulesScope: String, CaseIterable, Hashable {
-    case all, toReview, temporary
+    case all, toReview, temporary, recentChanges, denied
+
+    /// How far back Recent Changes looks: the rules added or changed in the last week.
+    static let recentWindow: TimeInterval = 7 * 24 * 60 * 60
 
     var title: String {
         switch self {
         case .all: "All Rules"
         case .toReview: "To Review"
         case .temporary: "Temporary"
+        case .recentChanges: "Recent Changes"
+        case .denied: "Denied"
         }
     }
 
@@ -60,14 +65,18 @@ enum RulesScope: String, CaseIterable, Hashable {
         case .all: "list.bullet.rectangle"
         case .toReview: "tray.full"
         case .temporary: "timer"
+        case .recentChanges: "clock.arrow.circlepath"
+        case .denied: "hand.raised.slash"
         }
     }
 
-    func includes(_ rule: Rule) -> Bool {
+    func includes(_ rule: Rule, now: Date = Date()) -> Bool {
         switch self {
         case .all: true
         case .toReview: rule.needsReview
         case .temporary: rule.lifetime.isTemporary
+        case .recentChanges: now.timeIntervalSince(rule.modified) < Self.recentWindow
+        case .denied: rule.action == .deny
         }
     }
 }
@@ -77,12 +86,13 @@ typealias MonitorSelection = TrafficScope
 
 /// How much time the chart shows at once, and how finely.
 enum ChartPage: String, CaseIterable, Hashable {
-    case minute, fiveMinutes, hour, day, week, month, year
+    case minute, fiveMinutes, tenMinutes, hour, day, week, month, year
 
     var duration: TimeInterval {
         switch self {
         case .minute: 60
         case .fiveMinutes: 300
+        case .tenMinutes: 600
         case .hour: 3_600
         case .day: 86_400
         case .week: 7 * 86_400
@@ -96,6 +106,7 @@ enum ChartPage: String, CaseIterable, Hashable {
         switch self {
         case .minute: 1
         case .fiveMinutes: 5
+        case .tenMinutes: 10
         case .hour: 60
         case .day: 1_200
         case .week: 7_200
@@ -108,6 +119,7 @@ enum ChartPage: String, CaseIterable, Hashable {
         switch self {
         case .minute: "1 Min"
         case .fiveMinutes: "5 Min"
+        case .tenMinutes: "10 Min"
         case .hour: "1 Hour"
         case .day: "1 Day"
         case .week: "1 Week"
@@ -149,6 +161,13 @@ final class MonitorModel {
     private(set) var rates: [String: (sent: Double, received: Double)] = [:]
     /// The chart's bars for the page shown.
     private(set) var chart: [ChartBucket] = []
+    /// How long each of the chart's bars is: the page's step, or a minute for an older page of a few minutes (the
+    /// filter keeps seconds for the last 15 minutes only).
+    private(set) var chartStep: TimeInterval = ChartPage.fiveMinutes.step
+    /// From Now (⌘K): only what happens from this moment on is listed, live; nil: everything.
+    private(set) var fromNow: Date?
+    /// The line of the log chosen, which the inspector shows.
+    var logChoice: LoggedConnection?
     /// The log: the connections that started in the time shown, newest first.
     private(set) var log: [LoggedConnection] = []
     /// Whether the list shows the history (a past page, a longer one, or a chosen range) rather than live connections.
@@ -164,6 +183,9 @@ final class MonitorModel {
     var verdict: VerdictFilter = .all { didSet { if verdict != oldValue { filterChanged() } } }
     var showsLocalNetwork = true { didSet { if showsLocalNetwork != oldValue { filterChanged() } } }
     var showsOtherUsers = true { didSet { if showsOtherUsers != oldValue { filterChanged() } } }
+    /// Connections network extensions made (VPN, proxy and content filter providers), which mostly carry other apps'
+    /// traffic again.
+    var showsNetworkExtensions = true { didSet { if showsNetworkExtensions != oldValue { filterChanged() } } }
     var sidebar: SidebarItem = .allConnections { didSet { if sidebar != oldValue { filterChanged() } } }
     var selection: MonitorSelection? { didSet { if selection != oldValue { selectionChanged() } } }
     /// The rules chosen in the Rules list.
@@ -172,16 +194,29 @@ final class MonitorModel {
     var ruleFocus: ProcessIdentity?
 
     /// The chart's page, where it ends (nil: now), and the range dragged across it.
-    var page: ChartPage = .fiveMinutes { didSet { if page != oldValue { timeChanged() } } }
-    var pageEnd: Date? { didSet { if pageEnd != oldValue { timeChanged() } } }
-    var chosenRange: DateInterval? { didSet { if chosenRange != oldValue { timeChanged() } } }
+    var page: ChartPage = .fiveMinutes { didSet { if page != oldValue, !holdsTimeChanges { timeChanged() } } }
+    var pageEnd: Date? { didSet { if pageEnd != oldValue, !holdsTimeChanges { timeChanged() } } }
+    var chosenRange: DateInterval? { didSet { if chosenRange != oldValue, !holdsTimeChanges { timeChanged() } } }
     /// Whether the log is on screen, so it's kept up to date.
-    var logVisible = false { didSet { if logVisible, !oldValue { reloadLog() } } }
+    var logVisible = false {
+        didSet {
+            if logVisible, !oldValue { reloadLog() }
+            if !logVisible { logChoice = nil }
+        }
+    }
 
     /// How to reach the filter, to ask about its history.
     @ObservationIgnored var link: FilterLink? { didSet { reloadAll() } }
     /// Whether a rule is listed under To Review, for the filter bar's To Review.
     @ObservationIgnored var needsReview: (UUID) -> Bool = { _ in false }
+    /// The rules that apply now, for the filter bar's Sound or Notification.
+    @ObservationIgnored var currentRules: () -> CompiledRules? = { nil }
+    /// How many days the history keeps: how far back the chart goes.
+    @ObservationIgnored var historyDays: () -> Int = { 366 }
+    /// Which programs are network extensions.
+    @ObservationIgnored var extensions = ExtensionLookup()
+    /// What apps' developers say about their connections, for the inspector.
+    @ObservationIgnored let policies = AccessPolicies()
     @ObservationIgnored let geo: GeoLookup
     @ObservationIgnored private var ledger = TrafficLedger()
     @ObservationIgnored private var historyHosts: [HostSummary] = []
@@ -196,6 +231,10 @@ final class MonitorModel {
     @ObservationIgnored private var historyRequest = 0
     @ObservationIgnored private var chartRequest = 0
     @ObservationIgnored private var logRequest = 0
+    /// What each connection had carried when From Now was chosen.
+    @ObservationIgnored private var mark: LedgerMark?
+    /// Set while the page, its end and the range change together, so what's shown is worked out once.
+    @ObservationIgnored private var holdsTimeChanges = false
 
     init(geo: GeoLookup = GeoLookup(database: nil, map: nil)) {
         self.geo = geo
@@ -254,30 +293,116 @@ final class MonitorModel {
         chosenRange ?? page.interval(endingAt: pageEnd)
     }
 
-    /// Whether the chart can go back a page (the history goes back a year at most).
+    /// The oldest time the history keeps (as long as Settings says, a year at most).
+    var oldestKept: Date { Date().addingTimeInterval(-Double(min(366, historyDays())) * 86_400) }
+
+    /// Whether the chart can go back a page.
     var canGoBack: Bool {
-        page.interval(endingAt: pageEnd).start > Date().addingTimeInterval(-366 * 86_400)
+        page.interval(endingAt: pageEnd).start > oldestKept
     }
 
     func pageBack() {
-        chosenRange = nil
-        pageEnd = page.interval(endingAt: pageEnd).start
+        changeTime {
+            chosenRange = nil
+            pageEnd = page.interval(endingAt: pageEnd).start
+        }
     }
 
     func pageForward() {
-        chosenRange = nil
-        let next = page.interval(endingAt: pageEnd).end.addingTimeInterval(page.duration)
-        pageEnd = next >= Date() ? nil : next
+        changeTime {
+            chosenRange = nil
+            let next = page.interval(endingAt: pageEnd).end.addingTimeInterval(page.duration)
+            pageEnd = next >= Date() ? nil : next
+        }
     }
 
     func jumpToNow() {
-        chosenRange = nil
-        pageEnd = nil
+        changeTime {
+            chosenRange = nil
+            pageEnd = nil
+        }
+    }
+
+    /// ⌘-clicking Back: the oldest page the history keeps. Pages end on a bar's edge, so it ends on the edge before a
+    /// page after the oldest time kept: it starts at that time or before it.
+    func jumpToFirstPage() {
+        changeTime {
+            chosenRange = nil
+            let first = oldestKept.addingTimeInterval(page.duration).timeIntervalSince1970
+            let end = Date(timeIntervalSince1970: (first / page.step).rounded(.down) * page.step)
+            pageEnd = end >= Date() ? nil : end
+        }
+    }
+
+    var canZoomIn: Bool { page != ChartPage.allCases.first }
+    var canZoomOut: Bool { page != ChartPage.allCases.last }
+
+    /// View ▸ Zoom In (⌘+) and Zoom Out (⌘−): the next shorter or longer page, around the middle of the one shown; a
+    /// page at now stays at now.
+    func zoom(in zoomingIn: Bool) {
+        let pages = ChartPage.allCases
+        guard let index = pages.firstIndex(of: page) else { return }
+        let next = index + (zoomingIn ? -1 : 1)
+        guard pages.indices.contains(next) else { return }
+        let shown = page.interval(endingAt: pageEnd)
+        changeTime {
+            chosenRange = nil
+            if pageEnd != nil {
+                let end = shown.start.addingTimeInterval((shown.duration + pages[next].duration) / 2)
+                pageEnd = end >= Date() ? nil : end
+            }
+            page = pages[next]
+        }
+    }
+
+    /// Changes the page, where it ends and the range together, then works out what's shown once.
+    private func changeTime(_ change: () -> Void) {
+        let before = (page, pageEnd, chosenRange)
+        holdsTimeChanges = true
+        change()
+        holdsTimeChanges = false
+        if before != (page, pageEnd, chosenRange) { timeChanged() }
+    }
+
+    // MARK: From Now
+
+    /// View ▸ From Now (⌘K): lists only what happens from now on (live, so a past page goes back to now); chosen again,
+    /// everything.
+    func toggleFromNow() {
+        if fromNow == nil { startFromNow() } else { showAll() }
+    }
+
+    func startFromNow(at date: Date = Date()) {
+        changeTime {
+            chosenRange = nil
+            pageEnd = nil
+            if !page.isLive { page = .hour }
+        }
+        mark = ledger.mark(at: date)
+        fromNow = date
+        lastBytes = [:]
+        refreshSoon(immediately: true)
+        reloadLog()
+    }
+
+    /// Show All: everything listed again, not only what happened since From Now.
+    func showAll() {
+        guard fromNow != nil else { return }
+        mark = nil
+        fromNow = nil
+        lastBytes = [:]
+        refreshSoon(immediately: true)
+        reloadLog()
     }
 
     private func timeChanged() {
         let history = chosenRange != nil || pageEnd != nil || !page.isLive
         if history != showsHistory { showsHistory = history }
+        // From Now lists live connections: the history ends it.
+        if history, fromNow != nil {
+            mark = nil
+            fromNow = nil
+        }
         if history { reloadHistory() } else { historyHosts = [] }
         refreshSoon(immediately: true)
         reloadChart()
@@ -291,6 +416,7 @@ final class MonitorModel {
     }
 
     private func selectionChanged() {
+        logChoice = nil
         reloadChart()
         reloadLog()
     }
@@ -347,7 +473,7 @@ final class MonitorModel {
 
     /// Whether the filter bar narrows the list.
     var isFiltered: Bool {
-        direction != nil || verdict != .all || !showsLocalNetwork || !showsOtherUsers
+        direction != nil || verdict != .all || !showsLocalNetwork || !showsOtherUsers || !showsNetworkExtensions
     }
 
     func reloadChart() {
@@ -355,14 +481,18 @@ final class MonitorModel {
         chartRequest += 1
         let request = chartRequest
         let interval = page.interval(endingAt: pageEnd)
+        // The filter keeps seconds for the last 15 minutes: before that, a page of a few minutes is shown minute by minute.
+        let step = page.step < 60 && interval.start < Date().addingTimeInterval(-14 * 60) ? 60 : page.step
         guard let scope = chosenScope else {
-            chart = ChartQuery(interval: interval, step: page.step).starts.map { ChartBucket(start: $0, counts: HistoryCounts()) }
+            chart = ChartQuery(interval: interval, step: step).starts.map { ChartBucket(start: $0, counts: HistoryCounts()) }
+            chartStep = step
             return
         }
-        let query = ChartQuery(interval: interval, step: page.step, scope: scope)
+        let query = ChartQuery(interval: interval, step: step, scope: scope)
         Task {
             guard case let .chart(buckets)? = try? await link.send(.chart(query)), request == chartRequest else { return }
             chart = buckets
+            chartStep = step
         }
     }
 
@@ -370,7 +500,8 @@ final class MonitorModel {
         guard logVisible, let link else { return }
         logRequest += 1
         let request = logRequest
-        let interval = showsHistory ? timeRange : DateInterval(start: Date().addingTimeInterval(-3_600), end: Date().addingTimeInterval(60))
+        let interval = showsHistory ? timeRange
+            : DateInterval(start: fromNow ?? Date().addingTimeInterval(-3_600), end: Date().addingTimeInterval(60))
         let shown = Set(hosts.map(\.id))
         let filtered = !search.isEmpty || isFiltered || sidebar != .allConnections
         var scope = HistoryScope.everything
@@ -408,22 +539,24 @@ final class MonitorModel {
         refreshScheduled = false
         let now = Date()
         lastRefresh = now
-        let liveHosts = ledger.hosts()
+        let liveHosts = ledger.hosts(since: mark)
         identities = ledger.identities.merging(historyIdentities) { live, _ in live }
         let base = geo.annotate(showsHistory ? historyHosts : liveHosts)
         allApps = AppSummary.build(base, identities: identities, order: .name)
         var scoped = base
         if case let .app(key) = sidebar { scoped = scoped.filter { $0.app == key } }
+        let networkExtensions = showsNetworkExtensions ? [] : Set(identities.filter { extensions.isNetworkExtension($0.value) }.keys)
         let filter = MonitorFilter(search: SearchQuery(search), direction: direction, verdict: verdict, showLocalNetwork: showsLocalNetwork,
-                                   showOtherUsers: showsOtherUsers, currentUser: getuid())
-        hosts = filter.apply(scoped, identities: identities, needsReview: needsReview)
+                                   showOtherUsers: showsOtherUsers, currentUser: getuid(), showNetworkExtensions: showsNetworkExtensions,
+                                   networkExtensions: networkExtensions)
+        hosts = filter.apply(scoped, identities: identities, needsReview: needsReview, tells: verdict == .told ? tellingRules() : { _ in false })
         apps = AppSummary.build(hosts, identities: identities, order: order)
         let identities = identities
         nodes = TrafficTree.build(hosts, grouping: grouping, order: order) { identities[$0]?.displayName ?? $0 }
         if showsHistory {
             totals = hosts.reduce((0, 0, 0)) { ($0.0 + $1.sent, $0.1 + $1.received, 0) }
         } else {
-            let all = ledger.totals
+            let all = ledger.totals(since: mark)
             totals = hosts.count == base.count ? all : hosts.reduce((0, 0, 0)) { ($0.0 + $1.sent, $0.1 + $1.received, $0.2 + $1.openConnections) }
         }
         updateRates(liveHosts, now: now)
@@ -433,6 +566,27 @@ final class MonitorModel {
             if case .app = sidebar, selection.isSingleApp {} else { self.selection = nil }
         }
         revision += 1
+    }
+
+    /// Whether a sound or notification rule covers a host's connections, as they were allowed or denied: worked out for
+    /// its newest live connection, or one made up from what the history keeps.
+    private func tellingRules() -> (HostSummary) -> Bool {
+        guard let rules = currentRules(), rules.tells else { return { _ in false } }
+        let now = Date()
+        let lasts: (Rule) -> Bool = { rule in rule.lifetime.endDate.map { now < $0 } ?? true }
+        var newest: [String: FlowFacts] = [:]
+        for flow in ledger.flows.values {
+            let id = HostKey(flow.facts).id
+            if (newest[id]?.started ?? .distantPast) <= flow.facts.started { newest[id] = flow.facts }
+        }
+        return { [weak self] host in
+            guard let facts = newest[host.id] ?? self?.madeUpFacts(for: host) else { return false }
+            let outcomes = (host.verdicts.allowed > 0 ? [true] : []) + (host.verdicts.denied > 0 ? [false] : [])
+            return outcomes.contains { allowed in
+                rules.telling(.notify, facts, allowed: allowed, isActive: lasts) != nil
+                    || rules.telling(.playSound, facts, allowed: allowed, isActive: lasts) != nil
+            }
+        }
     }
 
     /// Each host's bytes a second since the last time, smoothed.
@@ -501,14 +655,17 @@ final class MonitorModel {
         return nil
     }
 
-    /// The live connections behind a scope, newest first: for the inspector.
+    /// The live connections behind a scope (since From Now, when it's on), newest first: for the inspector.
     func flows(for scope: TrafficScope) -> [LiveFlow] {
         let ids = Set(hosts(in: scope).map(\.id))
-        return ledger.flows.values.filter { ids.contains(HostKey($0.facts).id) || (scope.isSingleApp && $0.facts.app.key == scope.app) }
+        return ledger.flows(since: mark).filter { ids.contains(HostKey($0.facts).id) || (scope.isSingleApp && $0.facts.app.key == scope.app) }
             .sorted { $0.facts.started > $1.facts.started }
     }
 
-    var connectionCount: Int { showsHistory ? hosts.reduce(0) { $0 + $1.totalConnections } : ledger.flows.count }
+    var connectionCount: Int {
+        if showsHistory { return hosts.reduce(0) { $0 + $1.totalConnections } }
+        return mark == nil ? ledger.flows.count : ledger.flows(since: mark).count
+    }
 
     /// A connection like the ones to a host: its newest live one, or one made up from what the history keeps. What its
     /// rules are worked out for.
@@ -516,6 +673,11 @@ final class MonitorModel {
         if let live = ledger.flows.values.filter({ HostKey($0.facts).id == host.id }).max(by: { $0.facts.started < $1.facts.started }) {
             return live.facts
         }
+        return madeUpFacts(for: host)
+    }
+
+    /// A connection like the ones to a host, made up from what's summed up about them.
+    private func madeUpFacts(for host: HostSummary) -> FlowFacts? {
         guard let identity = identities[host.app] else { return nil }
         let address = host.addresses.first ?? (IPAddress(host.name) != nil ? host.name : "0.0.0.0")
         return FlowFacts(id: UUID(), started: host.lastActivity, direction: host.direction, transport: host.transports.first ?? .tcp,

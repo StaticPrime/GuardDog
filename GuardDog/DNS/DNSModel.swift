@@ -14,6 +14,13 @@ final class DNSModel {
         didSet { if query != oldValue { Task { await refresh() } } }
     }
     var selection: DNSLogEntry.ID?
+    /// The log holds still while paused: lookups go on being logged, and show once it's resumed (or the search changes).
+    var isPaused = false {
+        didSet { if oldValue, !isPaused { Task { await refresh() } } }
+    }
+    /// When the log was last cleared: lookups from before then aren't listed here. The filter keeps them, and its
+    /// figures count them.
+    private(set) var clearedAt: Date?
     /// The well-known servers GuardDog offers, shipped inside it.
     let catalog: [DNSCatalogEntry]
 
@@ -45,7 +52,7 @@ final class DNSModel {
         let timer = Timer(timeInterval: 2, repeats: true) { [weak self] _ in
             MainActor.assumeIsolated {
                 guard let self else { return }
-                Task { await self.refresh() }
+                Task { await self.refresh(live: true) }
             }
         }
         RunLoop.main.add(timer, forMode: .common)
@@ -59,7 +66,8 @@ final class DNSModel {
         timer = nil
     }
 
-    func refresh() async {
+    /// Reads the figures, and the lookups unless the log is paused and `live` (the timer's reading) says to leave it.
+    func refresh(live: Bool = false) async {
         guard state.link != nil else {
             report = .off
             entries = []
@@ -67,16 +75,46 @@ final class DNSModel {
         }
         do {
             if case let .dnsStatus(report) = try await state.ask(.dnsStatus), report != self.report { self.report = report }
+            guard !(live && isPaused) else { return }
+            var query = query
+            query.after = clearedAt
             if case let .dnsLog(entries) = try await state.ask(.dnsLog(query)), entries != self.entries { self.entries = entries }
         } catch {
             log.error("Reading the DNS figures failed: \(error.localizedDescription, privacy: .public)")
         }
     }
 
-    /// Looks a well-known name up through a server.
-    func test(_ server: DNSServer) async -> DNSTestResult {
+    /// Empties the log shown here: only lookups from now on are listed.
+    func clear() {
+        clearedAt = Date()
+        entries = []
+        selection = nil
+        Task { await refresh() }
+    }
+
+    /// The names a test can look up: the well-known one, one made up now (which no cache can answer), or one typed.
+    enum TestName: Hashable {
+        case wellKnown
+        case random
+        case typed(String)
+    }
+
+    /// Looks a name up through a server, as the DNS proxy would.
+    func test(_ server: DNSServer, name: TestName = .wellKnown) async -> DNSTestResult {
+        let request: FilterRequest
+        switch name {
+        case .wellKnown:
+            request = .testDNS(server)
+        case .random:
+            request = .testDNSName(server, name: DNSTestName.random())
+        case let .typed(text):
+            guard let ascii = DNSTestName.ascii(text) else {
+                return DNSTestResult(succeeded: false, message: "“\(text)” isn’t a name that can be looked up.", name: text)
+            }
+            request = .testDNSName(server, name: ascii)
+        }
         do {
-            if case let .dnsTest(result) = try await state.ask(.testDNS(server)) { return result }
+            if case let .dnsTest(result) = try await state.ask(request) { return result }
             return DNSTestResult(succeeded: false, message: "GuardDog’s network filter answered something unexpected.")
         } catch {
             return DNSTestResult(succeeded: false, message: error.localizedDescription)

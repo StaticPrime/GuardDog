@@ -38,6 +38,32 @@ public enum DNSResponseCode: UInt8, Codable, Sendable {
     case nameError = 3
     case notImplemented = 4
     case refused = 5
+
+    /// The code's name as DNS tools print it: "SERVFAIL".
+    public static func mnemonic(_ code: UInt8) -> String {
+        switch code {
+        case 0: "NOERROR"
+        case 1: "FORMERR"
+        case 2: "SERVFAIL"
+        case 3: "NXDOMAIN"
+        case 4: "NOTIMP"
+        case 5: "REFUSED"
+        case 9: "NOTAUTH"
+        case 16: "BADVERS"
+        default: "RCODE \(code)"
+        }
+    }
+
+    /// What a code other than "no error" and "no such name" says went wrong, in a sentence.
+    public static func explanation(_ code: UInt8) -> String {
+        switch code {
+        case 1: "The server couldn’t read the lookup (FORMERR)."
+        case 2: "The server couldn’t find an answer (SERVFAIL)."
+        case 4: "The server doesn’t answer this kind of lookup (NOTIMP)."
+        case 5: "The server refused to answer (REFUSED)."
+        default: "The server answered with an error (\(mnemonic(code)))."
+        }
+    }
 }
 
 /// A lookup as an app's resolver sent it: its ID, its one question, and whether it asks for recursion.
@@ -111,6 +137,8 @@ public struct DNSQuery: Sendable, Equatable {
 public struct DNSAnswerSummary: Sendable, Equatable {
     public var id: UInt16
     public var code: DNSResponseCode?
+    /// The response code as it came, whether GuardDog knows it or not.
+    public var rawCode: UInt8
     public var truncated: Bool
     /// The addresses, with the name each was asked for (aliases followed back).
     public var addresses: [DNSMessage.Answer]
@@ -119,7 +147,8 @@ public struct DNSAnswerSummary: Sendable, Equatable {
         let bytes = [UInt8](data)
         guard bytes.count >= 12, bytes[2] & 0x80 != 0 else { return nil }
         id = UInt16(bytes[0]) << 8 | UInt16(bytes[1])
-        code = DNSResponseCode(rawValue: bytes[3] & 0x0F)
+        rawCode = bytes[3] & 0x0F
+        code = DNSResponseCode(rawValue: rawCode)
         truncated = bytes[2] & 0x02 != 0
         addresses = DNSMessage(data)?.answers ?? []
     }
@@ -183,11 +212,14 @@ public enum DNSFraming {
 public enum DNSOverHTTPS {
     public static let contentType = "application/dns-message"
 
-    public static func request(_ query: Data, to url: URL, timeout: TimeInterval = 5) -> URLRequest {
+    /// The request for a lookup. `authorization` signs in (HTTP Basic, `DNSServer.basicAuthorization`), sent with the
+    /// first request rather than after the server asks, so a lookup doesn't wait a round trip longer.
+    public static func request(_ query: Data, to url: URL, timeout: TimeInterval = 5, authorization: String? = nil) -> URLRequest {
         var request = URLRequest(url: url, cachePolicy: .reloadIgnoringLocalCacheData, timeoutInterval: timeout)
         request.httpMethod = "POST"
         request.setValue(contentType, forHTTPHeaderField: "Content-Type")
         request.setValue(contentType, forHTTPHeaderField: "Accept")
+        if let authorization { request.setValue(authorization, forHTTPHeaderField: "Authorization") }
         request.httpBody = DNSMessageID.replacing(0, in: query)
         return request
     }
@@ -199,6 +231,8 @@ public enum DNSOverHTTPS {
 
         public var errorDescription: String? {
             switch self {
+            case .status(401): "The server wants a user name and password, or didn’t take the ones given (HTTP status 401)."
+            case .status(403): "The server turned the lookup down (HTTP status 403)."
             case let .status(code): "The server answered with HTTP status \(code)."
             case .notDNS: "The server’s answer isn’t a DNS message."
             case .notHTTP: "The server didn’t answer over HTTP."
@@ -222,6 +256,40 @@ public enum DNSOverQUIC {
 
     public static func request(_ query: Data) -> Data {
         DNSFraming.framed(DNSMessageID.replacing(0, in: query))
+    }
+}
+
+/// The names Settings ▸ DNS's Test looks up: a well-known one, one made up each time (which no server can have kept an
+/// answer for, so it's looked up all the way), or one the person types.
+public enum DNSTestName {
+    /// The well-known name: it has an address, and every server knows it.
+    public static let wellKnown = "example.com"
+    /// Where made-up names go: a domain set aside for examples, so a made-up name reaches no one's server but its own.
+    public static let randomDomain = "example.com"
+
+    /// A name made up now: twelve random letters and digits under the example domain.
+    public static func random() -> String {
+        var generator = SystemRandomNumberGenerator()
+        return random(using: &generator)
+    }
+
+    public static func random(using generator: inout some RandomNumberGenerator) -> String {
+        let characters = Array("abcdefghijklmnopqrstuvwxyz0123456789")
+        let label = String((0..<12).map { _ in characters[Int.random(in: 0..<characters.count, using: &generator)] })
+        return "\(label).\(randomDomain)"
+    }
+
+    /// A name someone typed, as a lookup asks for it: trimmed, lowercased, without the root's dot, international labels
+    /// in Punycode. Nil if it can't be a name.
+    public static func ascii(_ typed: String) -> String? {
+        let name = HostName.normalized(typed.trimmingCharacters(in: .whitespacesAndNewlines))
+        let labels = name.split(separator: ".", omittingEmptySubsequences: false).map { label -> String? in
+            guard !label.allSatisfy(\.isASCII) else { return String(label) }
+            return Punycode.encode(String(label)).map { "xn--" + $0 }
+        }
+        guard !labels.contains(where: { $0 == nil }) else { return nil }
+        let ascii = labels.compactMap { $0 }.joined(separator: ".")
+        return HostName.isPlausible(ascii) ? ascii : nil
     }
 }
 

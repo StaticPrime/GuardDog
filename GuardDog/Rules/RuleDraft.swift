@@ -9,7 +9,7 @@ import Observation
 final class RuleDraft {
     /// Which programs, as the editor's menu offers them.
     enum ProcessChoice: Hashable {
-        case any, anySigned, macOS, macOSServices
+        case any, anySigned, macOS, macOSServices, simulator
         /// A program, by its key.
         case program(String)
     }
@@ -48,12 +48,13 @@ final class RuleDraft {
         case forever
         /// As it was: a temporary rule being changed keeps its time.
         case unchanged
-        case fiveMinutes, oneHour, oneDay
+        case oneMinute, fiveMinutes, oneHour, oneDay
 
         var title: String {
             switch self {
             case .forever: "Forever"
             case .unchanged: "As it is"
+            case .oneMinute: "For 1 Minute"
             case .fiveMinutes: "For 5 Minutes"
             case .oneHour: "For 1 Hour"
             case .oneDay: "For 24 Hours"
@@ -68,6 +69,13 @@ final class RuleDraft {
     let vias: [String: [ProcessIdentity]]
 
     var action: RuleAction
+    /// Which connections a notification or sound rule tells about, and the sound it plays (nil: the standard one).
+    var noticeScope: NoticeScope
+    var sound: String?
+    /// Whose programs the rule is about.
+    var owner: RuleOwner
+    /// The owners the menu offers: everyone, macOS, the person using GuardDog, and the rule's own.
+    let owners: [RuleOwner]
     var process: ProcessChoice
     /// The process connecting for the program, by its key; nil for any.
     var via: String?
@@ -112,11 +120,18 @@ final class RuleDraft {
         }
         self.vias = vias
         action = base.action
+        noticeScope = base.noticeScope
+        sound = base.sound
+        owner = base.owner
+        var owners: [RuleOwner] = [.anyone, .system, .user(UInt32(getuid()))]
+        if !owners.contains(base.owner) { owners.append(base.owner) }
+        self.owners = owners
         switch base.process {
         case .any: process = .any
         case .anySigned: process = .anySigned
         case .macOS: process = .macOS
         case .macOSServices: process = .macOSServices
+        case .simulator: process = .simulator
         case let .program(program): process = .program(program.identity.key)
         }
         via = base.process.program?.via?.key
@@ -183,6 +198,7 @@ final class RuleDraft {
         case .anySigned: processMatch = .anySigned
         case .macOS: processMatch = .macOS
         case .macOSServices: processMatch = .macOSServices
+        case .simulator: processMatch = .simulator
         case .program:
             guard let program else { throw FilterCoreError.invalidRule("Choose the app the rule is about.") }
             let throughProcess = via.flatMap { key in viaChoices.first { $0.key == key } }
@@ -216,6 +232,7 @@ final class RuleDraft {
         let ruleLifetime: RuleLifetime = switch lifetime {
         case .forever: .forever
         case .unchanged: original?.lifetime ?? .forever
+        case .oneMinute: .until(now.addingTimeInterval(60))
         case .fiveMinutes: .until(now.addingTimeInterval(5 * 60))
         case .oneHour: .until(now.addingTimeInterval(60 * 60))
         case .oneDay: .until(now.addingTimeInterval(24 * 60 * 60))
@@ -223,6 +240,9 @@ final class RuleDraft {
         var rule = original ?? Rule(process: processMatch, action: action, origin: .user, created: now)
         rule.process = processMatch
         rule.action = action
+        rule.noticeScope = noticeScope
+        rule.sound = action == .playSound ? sound : nil
+        rule.owner = owner
         rule.direction = direction
         rule.remote = remote
         rule.ports = portSet

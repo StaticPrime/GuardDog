@@ -11,7 +11,8 @@ extension RuleActions {
 
     // MARK: Export
 
-    /// Export: the rules given (none: every rule of the person's own) in GuardDog's rule file.
+    /// Export: the rules given (none: every rule of the person's own) in GuardDog's rule file, or in the shared JSON
+    /// rule-group format other tools read (programs by path only, and only what the format can hold).
     func exportRules(_ ids: [UUID] = [], name: String? = nil) {
         let wanted = Set(ids)
         let rules = ids.isEmpty
@@ -24,9 +25,30 @@ extension RuleActions {
         panel.message = rules.count == 1 ? "Export the rule to a file." : "Export \(rules.count) rules to a file."
         panel.nameFieldStringValue = title + "." + RuleFile.fileExtension
         panel.allowedContentTypes = [Self.ruleFileType]
-        save(panel) { url in
-            try RuleFile.export(rules, name: title).write(to: url, options: .atomic)
+        let chooser = ExportFormatChooser(panel: panel)
+        panel.accessoryView = chooser.view
+        save(panel) { [weak self] url in
+            switch chooser.format {
+            case .own:
+                try RuleFile.export(rules, name: title).write(to: url, options: .atomic)
+            case .shared:
+                let (data, skipped) = try RuleFile.exportShared(rules, name: title)
+                try data.write(to: url, options: .atomic)
+                if !skipped.isEmpty { self?.tellLeftOut(skipped, of: rules.count) }
+            }
         }
+    }
+
+    /// The rules the shared format couldn't hold.
+    private func tellLeftOut(_ skipped: [String], of total: Int) {
+        let alert = NSAlert()
+        alert.messageText = skipped.count == total ? "None of the rules could be exported in the shared format"
+            : "\(skipped.count) of \(total) rules were left out"
+        let shown = skipped.prefix(6).map { "• " + $0 }.joined(separator: "\n")
+        alert.informativeText = "The shared format has no place for them:\n\n" + shown
+            + (skipped.count > 6 ? "\n…and \(skipped.count - 6) more." : "")
+            + "\n\nGuardDog’s own format keeps every rule as it is."
+        if let window { alert.beginSheetModal(for: window) } else { alert.runModal() }
     }
 
     private func save(_ panel: NSSavePanel, failure: String = "The file couldn’t be saved.", _ write: @escaping (URL) throws -> Void) {
@@ -308,7 +330,7 @@ struct RestoreView: View {
 
     var body: some View {
         VStack(alignment: .leading, spacing: 0) {
-            Text("Restoring replaces every rule, group, blocklist, profile and setting with the backup’s. GuardDog backs itself up once a day and keeps the last \(BackupStore.kept) backups.")
+            Text("Restoring replaces every rule, group, blocklist, profile and setting with the backup’s. GuardDog backs itself up once a day, keeps the last \(BackupStore.kept) backups, and keeps what was in place before the last restore.")
                 .font(.gd(12)).foregroundStyle(Theme.textSecondary).fixedSize(horizontal: false, vertical: true)
                 .padding(16)
             Divider()
@@ -330,7 +352,7 @@ struct RestoreView: View {
                 List(backups, selection: $chosen) { info in
                     HStack {
                         Image(systemName: "clock.arrow.circlepath").foregroundStyle(Theme.accent)
-                        Text(info.created.formatted(date: .complete, time: .shortened))
+                        Text(info.isBeforeRestore ? "Before the last restore, \(info.created.formatted(date: .abbreviated, time: .shortened))" : info.created.formatted(date: .complete, time: .shortened))
                         Spacer()
                         Text(ByteText.string(UInt64(info.size))).foregroundStyle(Theme.textSecondary).monospacedDigit()
                     }
@@ -386,5 +408,41 @@ struct RestoreView: View {
             }
             isBusy = false
         }
+    }
+}
+
+/// The Format menu under Export's save panel: GuardDog's own rule file, or the shared JSON rule-group format.
+@MainActor
+final class ExportFormatChooser: NSObject {
+    enum Format { case own, shared }
+
+    private(set) var format = Format.own
+    let view: NSView
+    private weak var panel: NSSavePanel?
+
+    init(panel: NSSavePanel) {
+        self.panel = panel
+        let popUp = NSPopUpButton(frame: .zero, pullsDown: false)
+        popUp.addItems(withTitles: ["GuardDog Rules (.\(RuleFile.fileExtension))", "Shared Rule Group (.\(RuleFile.sharedFileExtension))"])
+        popUp.toolTip = "The shared format is read by other tools. It knows programs by path only, and holds only lasting Allow, Deny and Ask rules."
+        popUp.setAccessibilityLabel("Format")
+        let label = NSTextField(labelWithString: "Format:")
+        let stack = NSStackView(views: [label, popUp])
+        stack.orientation = .horizontal
+        stack.spacing = 8
+        stack.edgeInsets = NSEdgeInsets(top: 10, left: 20, bottom: 10, right: 20)
+        stack.setFrameSize(stack.fittingSize)
+        view = stack
+        super.init()
+        popUp.target = self
+        popUp.action = #selector(changed(_:))
+    }
+
+    @objc private func changed(_ sender: NSPopUpButton) {
+        format = sender.indexOfSelectedItem == 1 ? .shared : .own
+        guard let panel else { return }
+        let fileExtension = format == .shared ? RuleFile.sharedFileExtension : RuleFile.fileExtension
+        panel.allowedContentTypes = [format == .shared ? RuleActions.sharedRuleFileType : RuleActions.ruleFileType]
+        panel.nameFieldStringValue = (panel.nameFieldStringValue as NSString).deletingPathExtension + "." + fileExtension
     }
 }

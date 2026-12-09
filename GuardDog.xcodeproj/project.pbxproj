@@ -18,6 +18,8 @@
 		474400000000000000000099 /* UpdateInstaller.xpc in Embed XPC Services */ = {isa = PBXBuildFile; fileRef = 474400000000000000000013 /* UpdateInstaller.xpc */; settings = {ATTRIBUTES = (RemoveHeadersOnCopy, ); }; };
 		47440000000000000000009A /* GuardDogKit in Frameworks */ = {isa = PBXBuildFile; productRef = 474400000000000000000086 /* GuardDogKit */; };
 		47440000000000000000009B /* guarddog in Embed Command-Line Tool */ = {isa = PBXBuildFile; fileRef = 474400000000000000000017 /* guarddog */; settings = {ATTRIBUTES = (CodeSignOnCopy, ); }; };
+		4744000000000000000000CE /* GuardDogWidgets.appex in Embed Foundation Extensions */ = {isa = PBXBuildFile; fileRef = 4744000000000000000000C7 /* GuardDogWidgets.appex */; settings = {ATTRIBUTES = (RemoveHeadersOnCopy, ); }; };
+		4744000000000000000000CF /* GuardDogKit in Frameworks */ = {isa = PBXBuildFile; productRef = 474400000000000000000087 /* GuardDogKit */; };
 /* End PBXBuildFile section */
 
 /* Begin PBXContainerItemProxy section */
@@ -48,6 +50,13 @@
 			proxyType = 1;
 			remoteGlobalIDString = 4744000000000000000000B0;
 			remoteInfo = GuardDogCommandLine;
+		};
+		4744000000000000000000CB /* PBXContainerItemProxy */ = {
+			isa = PBXContainerItemProxy;
+			containerPortal = 474400000000000000000001 /* Project object */;
+			proxyType = 1;
+			remoteGlobalIDString = 4744000000000000000000C0;
+			remoteInfo = GuardDogWidgets;
 		};
 /* End PBXContainerItemProxy section */
 
@@ -107,6 +116,17 @@
 			name = "Embed Command-Line Tool";
 			runOnlyForDeploymentPostprocessing = 0;
 		};
+		4744000000000000000000CD /* Embed Foundation Extensions */ = {
+			isa = PBXCopyFilesBuildPhase;
+			buildActionMask = 2147483647;
+			dstPath = "";
+			dstSubfolderSpec = 13;
+			files = (
+				4744000000000000000000CE /* GuardDogWidgets.appex in Embed Foundation Extensions */,
+			);
+			name = "Embed Foundation Extensions";
+			runOnlyForDeploymentPostprocessing = 0;
+		};
 /* End PBXCopyFilesBuildPhase section */
 
 /* Begin PBXFileReference section */
@@ -118,6 +138,7 @@
 		474400000000000000000015 /* Release.xcconfig */ = {isa = PBXFileReference; lastKnownFileType = text.xcconfig; path = Release.xcconfig; sourceTree = "<group>"; };
 		474400000000000000000016 /* com.pugglesoft.GuardDog.Helper.plist */ = {isa = PBXFileReference; lastKnownFileType = text.plist.xml; path = com.pugglesoft.GuardDog.Helper.plist; sourceTree = "<group>"; };
 		474400000000000000000017 /* guarddog */ = {isa = PBXFileReference; explicitFileType = "compiled.mach-o.executable"; includeInIndex = 0; path = guarddog; sourceTree = BUILT_PRODUCTS_DIR; };
+		4744000000000000000000C7 /* GuardDogWidgets.appex */ = {isa = PBXFileReference; explicitFileType = "wrapper.app-extension"; includeInIndex = 0; path = GuardDogWidgets.appex; sourceTree = BUILT_PRODUCTS_DIR; };
 /* End PBXFileReference section */
 
 /* Begin PBXFileSystemSynchronizedBuildFileExceptionSet section */
@@ -149,6 +170,20 @@
 			);
 			target = 474400000000000000000060 /* UpdateInstaller */;
 		};
+		4744000000000000000000C5 /* Exceptions for "Shared" folder in "GuardDogWidgets" target */ = {
+			isa = PBXFileSystemSynchronizedBuildFileExceptionSet;
+			membershipExceptions = (
+				WidgetFaces.swift,
+			);
+			target = 4744000000000000000000C0 /* GuardDogWidgets */;
+		};
+		4744000000000000000000C6 /* Exceptions for "Widgets" folder in "GuardDogWidgets" target */ = {
+			isa = PBXFileSystemSynchronizedBuildFileExceptionSet;
+			membershipExceptions = (
+				Info.plist,
+			);
+			target = 4744000000000000000000C0 /* GuardDogWidgets */;
+		};
 /* End PBXFileSystemSynchronizedBuildFileExceptionSet section */
 
 /* Begin PBXFileSystemSynchronizedRootGroup section */
@@ -162,6 +197,9 @@
 		};
 		474400000000000000000022 /* Shared */ = {
 			isa = PBXFileSystemSynchronizedRootGroup;
+			exceptions = (
+				4744000000000000000000C5 /* Exceptions for "Shared" folder in "GuardDogWidgets" target */,
+			);
 			path = Shared;
 			sourceTree = "<group>";
 		};
@@ -202,6 +240,14 @@
 		47440000000000000000002C /* CommandLine */ = {
 			isa = PBXFileSystemSynchronizedRootGroup;
 			path = CommandLine;
+			sourceTree = "<group>";
+		};
+		4744000000000000000000C4 /* Widgets */ = {
+			isa = PBXFileSystemSynchronizedRootGroup;
+			exceptions = (
+				4744000000000000000000C6 /* Exceptions for "Widgets" folder in "GuardDogWidgets" target */,
+			);
+			path = Widgets;
 			sourceTree = "<group>";
 		};
 /* End PBXFileSystemSynchronizedRootGroup section */
@@ -248,6 +294,14 @@
 			);
 			runOnlyForDeploymentPostprocessing = 0;
 		};
+		4744000000000000000000C2 /* Frameworks */ = {
+			isa = PBXFrameworksBuildPhase;
+			buildActionMask = 2147483647;
+			files = (
+				4744000000000000000000CF /* GuardDogKit in Frameworks */,
+			);
+			runOnlyForDeploymentPostprocessing = 0;
+		};
 /* End PBXFrameworksBuildPhase section */
 
 /* Begin PBXGroup section */
@@ -260,6 +314,7 @@
 				474400000000000000000025 /* Helper */,
 				474400000000000000000027 /* UpdateInstaller */,
 				47440000000000000000002C /* CommandLine */,
+				4744000000000000000000C4 /* Widgets */,
 				47440000000000000000002B /* Data */,
 				474400000000000000000005 /* LaunchAgents */,
 				474400000000000000000004 /* Config */,
@@ -275,6 +330,7 @@
 				474400000000000000000012 /* GuardDog Helper.app */,
 				474400000000000000000013 /* UpdateInstaller.xpc */,
 				474400000000000000000017 /* guarddog */,
+				4744000000000000000000C7 /* GuardDogWidgets.appex */,
 			);
 			name = Products;
 			sourceTree = "<group>";
@@ -320,6 +376,7 @@
 				474400000000000000000036 /* Copy Launch Agents */,
 				474400000000000000000037 /* Embed XPC Services */,
 				47440000000000000000003B /* Embed Command-Line Tool */,
+				4744000000000000000000CD /* Embed Foundation Extensions */,
 			);
 			buildRules = (
 			);
@@ -328,6 +385,7 @@
 				4744000000000000000000A3 /* PBXTargetDependency */,
 				4744000000000000000000A5 /* PBXTargetDependency */,
 				4744000000000000000000A7 /* PBXTargetDependency */,
+				4744000000000000000000CC /* PBXTargetDependency */,
 			);
 			fileSystemSynchronizedGroups = (
 				474400000000000000000020 /* GuardDog */,
@@ -438,6 +496,29 @@
 			productReference = 474400000000000000000017 /* guarddog */;
 			productType = "com.apple.product-type.tool";
 		};
+		4744000000000000000000C0 /* GuardDogWidgets */ = {
+			isa = PBXNativeTarget;
+			buildConfigurationList = 4744000000000000000000C8 /* Build configuration list for PBXNativeTarget "GuardDogWidgets" */;
+			buildPhases = (
+				4744000000000000000000C1 /* Sources */,
+				4744000000000000000000C2 /* Frameworks */,
+				4744000000000000000000C3 /* Resources */,
+			);
+			buildRules = (
+			);
+			dependencies = (
+			);
+			fileSystemSynchronizedGroups = (
+				4744000000000000000000C4 /* Widgets */,
+			);
+			name = GuardDogWidgets;
+			packageProductDependencies = (
+				474400000000000000000087 /* GuardDogKit */,
+			);
+			productName = GuardDogWidgets;
+			productReference = 4744000000000000000000C7 /* GuardDogWidgets.appex */;
+			productType = "com.apple.product-type.app-extension";
+		};
 /* End PBXNativeTarget section */
 
 /* Begin PBXProject section */
@@ -461,6 +542,9 @@
 						CreatedOnToolsVersion = 27.2;
 					};
 					4744000000000000000000B0 = {
+						CreatedOnToolsVersion = 27.2;
+					};
+					4744000000000000000000C0 = {
 						CreatedOnToolsVersion = 27.2;
 					};
 				};
@@ -487,6 +571,7 @@
 				474400000000000000000050 /* GuardDogHelper */,
 				474400000000000000000060 /* UpdateInstaller */,
 				4744000000000000000000B0 /* GuardDogCommandLine */,
+				4744000000000000000000C0 /* GuardDogWidgets */,
 			);
 		};
 /* End PBXProject section */
@@ -514,6 +599,13 @@
 			runOnlyForDeploymentPostprocessing = 0;
 		};
 		474400000000000000000063 /* Resources */ = {
+			isa = PBXResourcesBuildPhase;
+			buildActionMask = 2147483647;
+			files = (
+			);
+			runOnlyForDeploymentPostprocessing = 0;
+		};
+		4744000000000000000000C3 /* Resources */ = {
 			isa = PBXResourcesBuildPhase;
 			buildActionMask = 2147483647;
 			files = (
@@ -580,6 +672,13 @@
 			);
 			runOnlyForDeploymentPostprocessing = 0;
 		};
+		4744000000000000000000C1 /* Sources */ = {
+			isa = PBXSourcesBuildPhase;
+			buildActionMask = 2147483647;
+			files = (
+			);
+			runOnlyForDeploymentPostprocessing = 0;
+		};
 /* End PBXSourcesBuildPhase section */
 
 /* Begin PBXTargetDependency section */
@@ -602,6 +701,11 @@
 			isa = PBXTargetDependency;
 			target = 4744000000000000000000B0 /* GuardDogCommandLine */;
 			targetProxy = 4744000000000000000000A6 /* PBXContainerItemProxy */;
+		};
+		4744000000000000000000CC /* PBXTargetDependency */ = {
+			isa = PBXTargetDependency;
+			target = 4744000000000000000000C0 /* GuardDogWidgets */;
+			targetProxy = 4744000000000000000000CB /* PBXContainerItemProxy */;
 		};
 /* End PBXTargetDependency section */
 
@@ -723,8 +827,8 @@
 				INFOPLIST_FILE = Helper/Info.plist;
 				INFOPLIST_KEY_CFBundleDisplayName = "GuardDog Helper";
 				INFOPLIST_KEY_NSHumanReadableCopyright = "Copyright © 2026 PuggleSoft. Released under the GNU General Public License v3.";
-				INFOPLIST_KEY_NSLocationUsageDescription = "GuardDog Helper reads the Wi-Fi network’s name, to name the networks GuardDog switches profiles by. macOS gives it only to apps Location Services allows. GuardDog never uses or keeps where you are.";
-				INFOPLIST_KEY_NSLocationWhenInUseUsageDescription = "GuardDog Helper reads the Wi-Fi network’s name, to name the networks GuardDog switches profiles by. macOS gives it only to apps Location Services allows. GuardDog never uses or keeps where you are.";
+				INFOPLIST_KEY_NSLocationUsageDescription = "GuardDog Helper reads the Wi-Fi network’s name, to name the networks GuardDog switches profiles by, and, if you turn on Use Location Services in Settings ▸ Monitor, roughly where this Mac is, to start the map’s lines there. macOS gives both only to apps Location Services allows. Where you are is rounded to about a town and never leaves this Mac.";
+				INFOPLIST_KEY_NSLocationWhenInUseUsageDescription = "GuardDog Helper reads the Wi-Fi network’s name, to name the networks GuardDog switches profiles by, and, if you turn on Use Location Services in Settings ▸ Monitor, roughly where this Mac is, to start the map’s lines there. macOS gives both only to apps Location Services allows. Where you are is rounded to about a town and never leaves this Mac.";
 				LD_RUNPATH_SEARCH_PATHS = (
 					"$(inherited)",
 					"@executable_path/../Frameworks",
@@ -751,8 +855,8 @@
 				INFOPLIST_FILE = Helper/Info.plist;
 				INFOPLIST_KEY_CFBundleDisplayName = "GuardDog Helper";
 				INFOPLIST_KEY_NSHumanReadableCopyright = "Copyright © 2026 PuggleSoft. Released under the GNU General Public License v3.";
-				INFOPLIST_KEY_NSLocationUsageDescription = "GuardDog Helper reads the Wi-Fi network’s name, to name the networks GuardDog switches profiles by. macOS gives it only to apps Location Services allows. GuardDog never uses or keeps where you are.";
-				INFOPLIST_KEY_NSLocationWhenInUseUsageDescription = "GuardDog Helper reads the Wi-Fi network’s name, to name the networks GuardDog switches profiles by. macOS gives it only to apps Location Services allows. GuardDog never uses or keeps where you are.";
+				INFOPLIST_KEY_NSLocationUsageDescription = "GuardDog Helper reads the Wi-Fi network’s name, to name the networks GuardDog switches profiles by, and, if you turn on Use Location Services in Settings ▸ Monitor, roughly where this Mac is, to start the map’s lines there. macOS gives both only to apps Location Services allows. Where you are is rounded to about a town and never leaves this Mac.";
+				INFOPLIST_KEY_NSLocationWhenInUseUsageDescription = "GuardDog Helper reads the Wi-Fi network’s name, to name the networks GuardDog switches profiles by, and, if you turn on Use Location Services in Settings ▸ Monitor, roughly where this Mac is, to start the map’s lines there. macOS gives both only to apps Location Services allows. Where you are is rounded to about a town and never leaves this Mac.";
 				LD_RUNPATH_SEARCH_PATHS = (
 					"$(inherited)",
 					"@executable_path/../Frameworks",
@@ -800,46 +904,6 @@
 				PROVISIONING_PROFILE_SPECIFIER = "";
 				SKIP_INSTALL = YES;
 				SWIFT_APPROACHABLE_CONCURRENCY = YES;
-				SWIFT_VERSION = 6.0;
-			};
-			name = Release;
-		};
-		4744000000000000000000B9 /* Debug */ = {
-			isa = XCBuildConfiguration;
-			buildSettings = {
-				CODE_SIGN_ENTITLEMENTS = "";
-				CREATE_INFOPLIST_SECTION_IN_BINARY = YES;
-				CURRENT_PROJECT_VERSION = 1;
-				ENABLE_HARDENED_RUNTIME = YES;
-				GENERATE_INFOPLIST_FILE = YES;
-				INFOPLIST_KEY_NSHumanReadableCopyright = "Copyright © 2026 PuggleSoft. Released under the GNU General Public License v3.";
-				MARKETING_VERSION = 1.0.0;
-				PRODUCT_BUNDLE_IDENTIFIER = com.pugglesoft.GuardDog.cli;
-				PRODUCT_MODULE_NAME = GuardDogCommandLine;
-				PRODUCT_NAME = guarddog;
-				SKIP_INSTALL = YES;
-				SWIFT_APPROACHABLE_CONCURRENCY = YES;
-				SWIFT_DEFAULT_ACTOR_ISOLATION = MainActor;
-				SWIFT_VERSION = 6.0;
-			};
-			name = Debug;
-		};
-		4744000000000000000000BA /* Release */ = {
-			isa = XCBuildConfiguration;
-			buildSettings = {
-				CODE_SIGN_ENTITLEMENTS = "";
-				CREATE_INFOPLIST_SECTION_IN_BINARY = YES;
-				CURRENT_PROJECT_VERSION = 1;
-				ENABLE_HARDENED_RUNTIME = YES;
-				GENERATE_INFOPLIST_FILE = YES;
-				INFOPLIST_KEY_NSHumanReadableCopyright = "Copyright © 2026 PuggleSoft. Released under the GNU General Public License v3.";
-				MARKETING_VERSION = 1.0.0;
-				PRODUCT_BUNDLE_IDENTIFIER = com.pugglesoft.GuardDog.cli;
-				PRODUCT_MODULE_NAME = GuardDogCommandLine;
-				PRODUCT_NAME = guarddog;
-				SKIP_INSTALL = YES;
-				SWIFT_APPROACHABLE_CONCURRENCY = YES;
-				SWIFT_DEFAULT_ACTOR_ISOLATION = MainActor;
 				SWIFT_VERSION = 6.0;
 			};
 			name = Release;
@@ -894,6 +958,98 @@
 			};
 			name = Release;
 		};
+		4744000000000000000000B9 /* Debug */ = {
+			isa = XCBuildConfiguration;
+			buildSettings = {
+				CODE_SIGN_ENTITLEMENTS = "";
+				CREATE_INFOPLIST_SECTION_IN_BINARY = YES;
+				CURRENT_PROJECT_VERSION = 1;
+				ENABLE_HARDENED_RUNTIME = YES;
+				GENERATE_INFOPLIST_FILE = YES;
+				INFOPLIST_KEY_NSHumanReadableCopyright = "Copyright © 2026 PuggleSoft. Released under the GNU General Public License v3.";
+				MARKETING_VERSION = 1.0.0;
+				PRODUCT_BUNDLE_IDENTIFIER = com.pugglesoft.GuardDog.cli;
+				PRODUCT_MODULE_NAME = GuardDogCommandLine;
+				PRODUCT_NAME = guarddog;
+				SKIP_INSTALL = YES;
+				SWIFT_APPROACHABLE_CONCURRENCY = YES;
+				SWIFT_DEFAULT_ACTOR_ISOLATION = MainActor;
+				SWIFT_VERSION = 6.0;
+			};
+			name = Debug;
+		};
+		4744000000000000000000BA /* Release */ = {
+			isa = XCBuildConfiguration;
+			buildSettings = {
+				CODE_SIGN_ENTITLEMENTS = "";
+				CREATE_INFOPLIST_SECTION_IN_BINARY = YES;
+				CURRENT_PROJECT_VERSION = 1;
+				ENABLE_HARDENED_RUNTIME = YES;
+				GENERATE_INFOPLIST_FILE = YES;
+				INFOPLIST_KEY_NSHumanReadableCopyright = "Copyright © 2026 PuggleSoft. Released under the GNU General Public License v3.";
+				MARKETING_VERSION = 1.0.0;
+				PRODUCT_BUNDLE_IDENTIFIER = com.pugglesoft.GuardDog.cli;
+				PRODUCT_MODULE_NAME = GuardDogCommandLine;
+				PRODUCT_NAME = guarddog;
+				SKIP_INSTALL = YES;
+				SWIFT_APPROACHABLE_CONCURRENCY = YES;
+				SWIFT_DEFAULT_ACTOR_ISOLATION = MainActor;
+				SWIFT_VERSION = 6.0;
+			};
+			name = Release;
+		};
+		4744000000000000000000C9 /* Debug */ = {
+			isa = XCBuildConfiguration;
+			buildSettings = {
+				CODE_SIGN_ENTITLEMENTS = "Widgets/Widgets-$(CONFIGURATION).entitlements";
+				CURRENT_PROJECT_VERSION = 1;
+				ENABLE_HARDENED_RUNTIME = YES;
+				GENERATE_INFOPLIST_FILE = YES;
+				INFOPLIST_FILE = Widgets/Info.plist;
+				INFOPLIST_KEY_CFBundleDisplayName = GuardDog;
+				INFOPLIST_KEY_NSHumanReadableCopyright = "Copyright © 2026 PuggleSoft. Released under the GNU General Public License v3.";
+				LD_RUNPATH_SEARCH_PATHS = (
+					"$(inherited)",
+					"@executable_path/../Frameworks",
+					"@executable_path/../../../../Frameworks",
+				);
+				MARKETING_VERSION = 1.0.0;
+				PRODUCT_BUNDLE_IDENTIFIER = com.pugglesoft.GuardDog.Widgets;
+				PRODUCT_MODULE_NAME = GuardDogWidgets;
+				PRODUCT_NAME = GuardDogWidgets;
+				SKIP_INSTALL = YES;
+				SWIFT_APPROACHABLE_CONCURRENCY = YES;
+				SWIFT_EMIT_LOC_STRINGS = YES;
+				SWIFT_VERSION = 6.0;
+			};
+			name = Debug;
+		};
+		4744000000000000000000CA /* Release */ = {
+			isa = XCBuildConfiguration;
+			buildSettings = {
+				CODE_SIGN_ENTITLEMENTS = "Widgets/Widgets-$(CONFIGURATION).entitlements";
+				CURRENT_PROJECT_VERSION = 1;
+				ENABLE_HARDENED_RUNTIME = YES;
+				GENERATE_INFOPLIST_FILE = YES;
+				INFOPLIST_FILE = Widgets/Info.plist;
+				INFOPLIST_KEY_CFBundleDisplayName = GuardDog;
+				INFOPLIST_KEY_NSHumanReadableCopyright = "Copyright © 2026 PuggleSoft. Released under the GNU General Public License v3.";
+				LD_RUNPATH_SEARCH_PATHS = (
+					"$(inherited)",
+					"@executable_path/../Frameworks",
+					"@executable_path/../../../../Frameworks",
+				);
+				MARKETING_VERSION = 1.0.0;
+				PRODUCT_BUNDLE_IDENTIFIER = com.pugglesoft.GuardDog.Widgets;
+				PRODUCT_MODULE_NAME = GuardDogWidgets;
+				PRODUCT_NAME = GuardDogWidgets;
+				SKIP_INSTALL = YES;
+				SWIFT_APPROACHABLE_CONCURRENCY = YES;
+				SWIFT_EMIT_LOC_STRINGS = YES;
+				SWIFT_VERSION = 6.0;
+			};
+			name = Release;
+		};
 /* End XCBuildConfiguration section */
 
 /* Begin XCConfigurationList section */
@@ -933,6 +1089,15 @@
 			defaultConfigurationIsVisible = 0;
 			defaultConfigurationName = Release;
 		};
+		474400000000000000000070 /* Build configuration list for PBXProject "GuardDog" */ = {
+			isa = XCConfigurationList;
+			buildConfigurations = (
+				474400000000000000000071 /* Debug */,
+				474400000000000000000072 /* Release */,
+			);
+			defaultConfigurationIsVisible = 0;
+			defaultConfigurationName = Release;
+		};
 		4744000000000000000000B8 /* Build configuration list for PBXNativeTarget "GuardDogCommandLine" */ = {
 			isa = XCConfigurationList;
 			buildConfigurations = (
@@ -942,11 +1107,11 @@
 			defaultConfigurationIsVisible = 0;
 			defaultConfigurationName = Release;
 		};
-		474400000000000000000070 /* Build configuration list for PBXProject "GuardDog" */ = {
+		4744000000000000000000C8 /* Build configuration list for PBXNativeTarget "GuardDogWidgets" */ = {
 			isa = XCConfigurationList;
 			buildConfigurations = (
-				474400000000000000000071 /* Debug */,
-				474400000000000000000072 /* Release */,
+				4744000000000000000000C9 /* Debug */,
+				4744000000000000000000CA /* Release */,
 			);
 			defaultConfigurationIsVisible = 0;
 			defaultConfigurationName = Release;
@@ -982,6 +1147,10 @@
 			productName = PuggleUpdate;
 		};
 		474400000000000000000086 /* GuardDogKit */ = {
+			isa = XCSwiftPackageProductDependency;
+			productName = GuardDogKit;
+		};
+		474400000000000000000087 /* GuardDogKit */ = {
 			isa = XCSwiftPackageProductDependency;
 			productName = GuardDogKit;
 		};

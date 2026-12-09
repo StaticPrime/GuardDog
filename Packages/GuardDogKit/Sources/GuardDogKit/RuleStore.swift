@@ -146,6 +146,12 @@ public enum FactoryRules {
     public static let macOSServicesID = UUID(uuidString: "6775A7D0-0001-4000-8000-000000000001")!
     public static let macOSLocalIncomingID = UUID(uuidString: "6775A7D0-0002-4000-8000-000000000002")!
     public static let updateCheckID = UUID(uuidString: "6775A7D0-0003-4000-8000-000000000003")!
+    public static let iCloudID = UUID(uuidString: "6775A7D0-0004-4000-8000-000000000004")!
+
+    /// iCloud's servers: mail, contacts, calendars, photos, iCloud Drive, Keychain and the apps that keep their data in
+    /// iCloud, as Apple lists them for networks that limit where Macs may connect.
+    public static let iCloudDomains = ["icloud.com", "icloud.com.cn", "icloud-content.com", "apple-cloudkit.com",
+                                       "apple-livephotoskit.com", "apzones.com", "icloud.apple.com", "iwork.apple.com", "me.com"]
 
     /// GuardDog's app, as signed by `teamID`.
     public static func guardDog(teamID: String?) -> ProcessIdentity {
@@ -154,13 +160,16 @@ public enum FactoryRules {
     }
 
     /// macOS's background services may connect anywhere; on the local network, they may be reached too (AirDrop, screen
-    /// sharing and the like). GuardDog may check GitHub for a new version of itself.
+    /// sharing and the like). They may reach iCloud, in a group of its own, so iCloud keeps working with the first group
+    /// off. GuardDog may check GitHub for a new version of itself.
     public static func all(teamID: String?, now: Date = Date()) -> [Rule] {
         [
             Rule(id: macOSServicesID, process: .macOSServices, direction: .outgoing, action: .allow, origin: .factory,
                  name: "macOS services", created: now, groupID: FactoryGroups.macOSServicesID),
             Rule(id: macOSLocalIncomingID, process: .macOSServices, direction: .incoming, remote: .localNetwork, action: .allow,
                  origin: .factory, name: "macOS services on the local network", created: now, groupID: FactoryGroups.macOSServicesID),
+            Rule(id: iCloudID, process: .macOSServices, direction: .outgoing, remote: .domains(iCloudDomains), action: .allow,
+                 origin: .factory, name: "iCloud", created: now, groupID: FactoryGroups.iCloudServicesID),
             Rule(id: updateCheckID, process: .program(ProgramMatch(identity: guardDog(teamID: teamID))), direction: .outgoing,
                  remote: .domains(["github.com", "githubusercontent.com"]), ports: .single(443), transport: .tcp, action: .allow,
                  origin: .factory, name: "GuardDog’s update check", created: now),

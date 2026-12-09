@@ -9,6 +9,10 @@ struct HelperPanelView: View {
     let model: HelperModel
     let traffic: HelperTraffic
     let helper: HelperDelegate
+    /// In a window of its own rather than under the icon.
+    var isDetached = false
+    /// How tall the part that scrolls grows before it scrolls (debug snapshots can show all of it, `-GDTall YES`).
+    static var scrollHeight: CGFloat = 460
 
     var body: some View {
         VStack(alignment: .leading, spacing: 0) {
@@ -26,7 +30,7 @@ struct HelperPanelView: View {
                     }
                     .padding(14)
                 }
-                .frame(maxHeight: 460)
+                .frame(maxHeight: Self.scrollHeight)
                 .fixedSize(horizontal: false, vertical: true)
             } else {
                 unreachable
@@ -42,14 +46,31 @@ struct HelperPanelView: View {
 
     private var header: some View {
         HStack(spacing: 8) {
+            if isDetached {
+                // The window's own close button, in line with the header.
+                IconButton(symbol: "xmark.circle.fill", help: "Close the Panel", size: 20, iconSize: 13, tint: Theme.textTertiary) {
+                    helper.detached.performClose()
+                }
+                .padding(.leading, -4)
+            }
             Image(systemName: "shield.lefthalf.filled")
                 .font(.system(size: 15, weight: .semibold))
                 .foregroundStyle(Theme.accent)
             Text("GuardDog").font(.gd(14, .bold)).foregroundStyle(Theme.textPrimary)
             Spacer()
             StatusCapsule(title: statusTitle, color: statusColor)
+            // The pin: the panel in a window of its own that stays open, or back under the icon (while there's an icon).
+            if model.preferences.showsIcon {
+                IconButton(symbol: isDetached ? "pin.fill" : "pin", help: isDetached ? "Attach the Panel to the Menu Bar" : "Detach the Panel",
+                           size: 22, iconSize: 11, tint: isDetached ? Theme.accent : Theme.icon) {
+                    if isDetached { helper.attachPanel() } else { helper.detachPanel() }
+                }
+            }
         }
-        .padding(.horizontal, 14)
+        // As tall without the pin as with it.
+        .frame(minHeight: 22)
+        .padding(.leading, 14)
+        .padding(.trailing, 10)
         .padding(.vertical, 10)
     }
 
@@ -117,7 +138,27 @@ struct HelperPanelView: View {
                     .controlSize(.small)
                 }
             }
+            if hasSoundRules { soundSwitch }
         }
+    }
+
+    /// Whether any rule plays a sound: then the panel has a switch for them.
+    private var hasSoundRules: Bool {
+        state.rules.contains { $0.action == .playSound && $0.isEnabled }
+    }
+
+    /// Sound rules on or off, without going to Settings.
+    private var soundSwitch: some View {
+        HStack(spacing: 8) {
+            Text("Rule sounds").font(.gd(12.5, .medium))
+            Spacer()
+            Toggle("Rule sounds", isOn: Binding(get: { model.preferences.playsSoundRules }, set: { helper.setPlaysSounds($0) }))
+                .toggleStyle(.switch)
+                .controlSize(.mini)
+                .labelsHidden()
+                .accessibilityLabel("Play sounds for “Play Sound” rules")
+        }
+        .help("Play sounds for “Play Sound” rules")
     }
 
     /// GuardDog's DNS proxy: how it's doing, and the server it asks first. Opens the DNS page.
@@ -159,32 +200,36 @@ struct HelperPanelView: View {
             HStack(alignment: .firstTextBaseline) {
                 sectionTitle("Traffic in the Last 5 Minutes")
                 Spacer()
-                Text("↑ \(HelperTraffic.rateText(traffic.rate.sent))  ↓ \(HelperTraffic.rateText(traffic.rate.received))")
-                    .font(.gd(10.5).monospacedDigit())
-                    .foregroundStyle(Theme.textSecondary)
-                    .accessibilityLabel("Sending \(HelperTraffic.rateText(traffic.rate.sent)), receiving \(HelperTraffic.rateText(traffic.rate.received))")
-            }
-            TrafficChart(buckets: traffic.chart, interval: traffic.chartInterval, step: HelperTraffic.chartStep, compact: true)
-                .frame(height: 64)
-            ForEach(traffic.topApps, id: \.identity.key) { entry in
-                HStack(spacing: 8) {
-                    Image(nsImage: AppIcons.icon(for: entry.identity)).resizable().frame(width: 16, height: 16).accessibilityHidden(true)
-                    Text(entry.identity.displayName).font(.gd(11.5)).foregroundStyle(Theme.textPrimary).lineLimit(1)
-                    Spacer()
-                    Text(ByteText.string(entry.bytes)).font(.gd(11).monospacedDigit()).foregroundStyle(Theme.textSecondary)
+                if model.preferences.panelRates.shows(sent: traffic.rate.sent, received: traffic.rate.received) {
+                    Text("↑ \(HelperTraffic.rateText(traffic.rate.sent))  ↓ \(HelperTraffic.rateText(traffic.rate.received))")
+                        .font(.gd(10.5).monospacedDigit())
+                        .foregroundStyle(Theme.textSecondary)
+                        .accessibilityLabel("Sending \(HelperTraffic.rateText(traffic.rate.sent)), receiving \(HelperTraffic.rateText(traffic.rate.received))")
                 }
-                .accessibilityElement(children: .combine)
+            }
+            TrafficChart(buckets: traffic.chart, interval: traffic.chartInterval, step: HelperTraffic.chartStep, compact: true, focus: chartFocus)
+                .frame(height: 64)
+                .help("Click to show this time in the Monitor. ⌘ frames 30 seconds, ⌥ 50 seconds, ⌥⌘ all five minutes.")
+                .accessibilityAction(named: "Show in the Monitor") { helper.showInMonitor(traffic.chartInterval) }
+            ForEach(traffic.topApps, id: \.identity.key) { entry in
+                TopAppRow(identity: entry.identity, bytes: entry.bytes) { helper.denyForAWhile(entry.identity) }
             }
         }
     }
 
-    /// Today: connections blocked, data sent and received.
+    /// The chart's frame around the pointer: ten seconds, or longer with ⌘ and ⌥ held. Clicking shows that time in
+    /// GuardDog's Monitor.
+    private var chartFocus: ChartFocus {
+        let traffic = traffic, helper = helper
+        return ChartFocus(duration: {
+            let keys = NSEvent.modifierFlags
+            return FocusFrame.duration(command: keys.contains(.command), option: keys.contains(.option), whole: traffic.chartInterval.duration)
+        }, open: { helper.showInMonitor($0) })
+    }
+
+    /// The person's widgets: what was denied and blocked, data sent and received, and more (Edit Widgets…).
     private var tiles: some View {
-        HStack(spacing: 8) {
-            StatTile(title: "Blocked Today", value: traffic.today.denied.formatted(), tint: Theme.denied)
-            StatTile(title: "Sent Today", value: ByteText.string(traffic.today.sent), tint: Theme.sent)
-            StatTile(title: "Received Today", value: ByteText.string(traffic.today.received), tint: Theme.shieldText)
-        }
+        PanelWidgetsView(model: model, helper: helper)
     }
 
     private func setSwitch(_ value: FilterSwitch) {
@@ -214,7 +259,7 @@ struct HelperPanelView: View {
                     .foregroundStyle(Theme.textTertiary)
             } else {
                 ForEach(apps.prefix(6), id: \.identity.key) { entry in
-                    BlockedRow(identity: entry.identity, items: entry.items) { helper.allowForAWhile(entry.identity) }
+                    BlockedRow(identity: entry.identity, items: entry.items, helper: helper)
                 }
             }
         }
@@ -289,28 +334,80 @@ struct HelperPanelView: View {
     }
 }
 
-/// An app that was blocked: its icon and name, where it tried to go, and Allow for 5 Minutes.
+/// An app that was blocked: its icon and name, where it tried to go, and Allow for 5 Minutes, with the rest in a menu
+/// (and the row's context menu): Show in Monitor, Show Rules or Show in Blocklist, Copy Domain and Copy IP Address.
 private struct BlockedRow: View {
     let identity: ProcessIdentity
     let items: [HelperModel.Blocked]
-    let allow: () -> Void
+    let helper: HelperDelegate
 
     var body: some View {
-        HStack(spacing: 8) {
+        HStack(alignment: .top, spacing: 8) {
             Image(nsImage: AppIcons.icon(for: identity))
                 .resizable()
                 .frame(width: 22, height: 22)
+                .accessibilityHidden(true)
+            // The buttons beside the name; where it tried to go below, the panel's whole width.
             VStack(alignment: .leading, spacing: 1) {
-                Text(identity.displayName).font(.gd(12, .medium)).foregroundStyle(Theme.textPrimary).lineLimit(1)
+                HStack(spacing: 6) {
+                    Text(identity.displayName).font(.gd(12, .medium)).foregroundStyle(Theme.textPrimary).lineLimit(1)
+                        .accessibilityLabel("\(identity.displayName): \(summary)")
+                    Spacer(minLength: 6)
+                    Button("Allow for 5 Minutes", action: allow)
+                        .controlSize(.small)
+                        .disabled(identity.isUnknown)
+                        .accessibilityLabel("Allow \(identity.displayName) for 5 Minutes")
+                    Menu {
+                        menuItems
+                    } label: {
+                        Image(systemName: "ellipsis.circle")
+                    }
+                    .menuStyle(.borderlessButton)
+                    .menuIndicator(.hidden)
+                    .fixedSize()
+                    .help("More for \(identity.displayName)")
+                    .accessibilityLabel("More for \(identity.displayName)")
+                }
                 Text(summary).font(.gd(10.5)).foregroundStyle(Theme.textSecondary).lineLimit(1).truncationMode(.middle)
+                    .accessibilityHidden(true)
             }
-            Spacer(minLength: 6)
-            Button("Allow for 5 Minutes", action: allow)
-                .controlSize(.small)
+        }
+        .contentShape(Rectangle())
+        .contextMenu { menuItems }
+    }
+
+    @ViewBuilder
+    private var menuItems: some View {
+        let offered = BlockedChoices(items)
+        Button("Show in Monitor") { helper.showInMonitor(items) }
+        if offered.showsRules {
+            Button("Show Rules") { helper.showRules(for: identity) }
                 .disabled(identity.isUnknown)
         }
-        .accessibilityElement(children: .combine)
+        choices("Show in Blocklist", offered.entries) { helper.showInBlocklist($0) }
+        Divider()
+        choices("Copy Domain", offered.domains, dimmedWhenNone: true) { helper.copy($0) }
+        choices("Copy IP Address", offered.addresses, dimmedWhenNone: true) { helper.copy($0) }
+        Divider()
+        Button("Allow for 5 Minutes", action: allow)
+            .disabled(identity.isUnknown)
     }
+
+    /// An item for one value, a submenu for several; for none, no item, or a dimmed one.
+    @ViewBuilder
+    private func choices(_ title: String, _ values: [String], dimmedWhenNone: Bool = false, _ action: @escaping (String) -> Void) -> some View {
+        if values.count > 1 {
+            Menu(title) {
+                ForEach(values, id: \.self) { value in Button(value) { action(value) } }
+            }
+        } else if let value = values.first {
+            Button(title) { action(value) }
+        } else if dimmedWhenNone {
+            Button(title) {}.disabled(true)
+        }
+    }
+
+    private func allow() { helper.allowForAWhile(identity) }
 
     private var summary: String {
         var names: [String] = []
@@ -318,6 +415,64 @@ private struct BlockedRow: View {
         let shown = names.prefix(2).joined(separator: ", ")
         let count = items.count == 1 ? "1 connection" : "\(items.count) connections"
         return names.count > 2 ? "\(count): \(shown) and \(names.count - 2) more" : "\(count): \(shown)"
+    }
+}
+
+/// What a blocked app's menu offers, from the connections it was denied: Show Rules (when a rule, not a blocklist, denied
+/// one), the blocklist entries that denied them, and the domains and addresses they tried, most recent first.
+struct BlockedChoices: Equatable {
+    var showsRules: Bool
+    var entries: [String]
+    var domains: [String]
+    var addresses: [String]
+
+    init(_ items: [HelperModel.Blocked]) {
+        showsRules = items.contains { $0.verdict.reason != .blocklist }
+        entries = Self.unique(items.compactMap { $0.verdict.reason == .blocklist ? $0.verdict.entry : nil })
+        // "www.example.com" → "example.com"; an address has no domain.
+        domains = Self.unique(items.compactMap { item in
+            item.facts.remoteHostname.flatMap { IPAddress($0) == nil ? DomainName.registrable($0) : nil }
+        })
+        addresses = Self.unique(items.compactMap { $0.facts.remote?.address })
+    }
+
+    /// In order, without repeats, and no more than a menu can show.
+    private static func unique(_ values: [String]) -> [String] {
+        var seen = Set<String>()
+        return Array(values.filter { seen.insert($0).inserted }.prefix(12))
+    }
+}
+
+/// One of the busiest apps of the last five minutes: its icon, name and data. Deny for 5 Minutes shows while the pointer
+/// is over it, and in its context menu.
+private struct TopAppRow: View {
+    let identity: ProcessIdentity
+    let bytes: UInt64
+    let deny: () -> Void
+    @State private var hovering = false
+
+    var body: some View {
+        HStack(spacing: 8) {
+            Image(nsImage: AppIcons.icon(for: identity)).resizable().frame(width: 16, height: 16)
+            Text(identity.displayName).font(.gd(11.5)).foregroundStyle(Theme.textPrimary).lineLimit(1)
+            Spacer(minLength: 6)
+            if hovering, !identity.isUnknown {
+                Button("Deny for 5 Minutes", action: deny)
+                    .controlSize(.mini)
+                    .help("Deny every connection of \(identity.displayName) for five minutes")
+            }
+            Text(ByteText.string(bytes)).font(.gd(11).monospacedDigit()).foregroundStyle(Theme.textSecondary)
+        }
+        .frame(height: 18)
+        .contentShape(Rectangle())
+        .onHover { hovering = $0 }
+        .contextMenu {
+            Button("Deny for 5 Minutes", action: deny).disabled(identity.isUnknown)
+        }
+        // One element, with Deny for 5 Minutes as its action (the button shows only under the pointer).
+        .accessibilityElement(children: .ignore)
+        .accessibilityLabel("\(identity.displayName), \(ByteText.string(bytes))")
+        .accessibilityAction(named: "Deny for 5 Minutes") { if !identity.isUnknown { deny() } }
     }
 }
 
@@ -399,25 +554,61 @@ private struct PanelDot: View {
 
 #if DEBUG
 /// Launch arguments for checking GuardDog Helper by itself: `-GDSampleData YES` uses the sample traffic in place of the
-/// filter; `-GDShowPanel YES` opens the panel; `-GDSnapshot <file name>` writes a PNG of the panel to the temporary
-/// folder and quits.
+/// filter, and preferences of its own (`-GDHelperPreferences <JSON>` to start from); `-GDShowPanel YES` opens the panel;
+/// `-GDSnapshot <file name>` writes a PNG of the panel to the temporary folder and quits (`-GDDetached YES` draws it as
+/// its own window shows it; `-GDSnapshotIcons YES` draws the menu bar icon's styles instead); `-GDSelfCheck YES` checks
+/// the icon, the panel's actions and the shortcuts (`HelperSelfCheck`) and quits.
 @MainActor
 enum HelperDebug {
     static var defaults: UserDefaults { .standard }
-    static var usesSampleData: Bool { defaults.bool(forKey: "GDSampleData") || defaults.string(forKey: "GDSnapshot") != nil }
+    static var usesSampleData: Bool {
+        defaults.bool(forKey: "GDSampleData") || defaults.string(forKey: "GDSnapshot") != nil || defaults.bool(forKey: "GDSelfCheck")
+    }
+
+    /// Preferences for sample runs, emptied at launch so every run starts the same way, or as `-GDHelperPreferences` says.
+    static let sampleDefaults: UserDefaults = {
+        let name = "com.pugglesoft.GuardDog.helperSample"
+        let sample = UserDefaults(suiteName: name) ?? .standard
+        sample.removePersistentDomain(forName: name)
+        // Read from the arguments as given: the defaults drop a value that starts with a brace but isn't a property list.
+        let arguments = ProcessInfo.processInfo.arguments
+        if let index = arguments.firstIndex(of: "-GDHelperPreferences"), arguments.indices.contains(index + 1),
+           let preferences = try? JSONDecoder().decode(HelperPreferences.self, from: Data(arguments[index + 1].utf8)) {
+            preferences.save(to: sample)
+        }
+        return sample
+    }()
 
     static func runIfRequested(_ helper: HelperDelegate) {
+        if defaults.bool(forKey: "GDSelfCheck") {
+            helper.alerts.isEnabled = false
+            helper.chimes.chimes.isSilent = true
+            Task { await HelperSelfCheck.run(helper) }
+            return
+        }
         if defaults.string(forKey: "GDSnapshot") != nil, defaults.object(forKey: "GDAlerts") == nil { helper.alerts.isEnabled = false }
         if defaults.bool(forKey: "GDShowPanel") {
             DispatchQueue.main.asyncAfter(deadline: .now() + 1.5) { helper.showPanel() }
         }
         guard let name = defaults.string(forKey: "GDSnapshot") else { return }
+        if defaults.bool(forKey: "GDTall") { HelperPanelView.scrollHeight = 2_000 }
         DispatchQueue.main.asyncAfter(deadline: .now() + 2.0) { helper.traffic.refresh(helper.currentLink) }
-        DispatchQueue.main.asyncAfter(deadline: .now() + 2.8) { snapshot(name, helper: helper) }
+        DispatchQueue.main.asyncAfter(deadline: .now() + 2.0) { PanelWidgetsModel.shared.refresh(helper.currentLink) }
+        DispatchQueue.main.asyncAfter(deadline: .now() + 2.8) {
+            if defaults.bool(forKey: "GDSnapshotIcons") {
+                write(HelperSelfCheck.iconSheet(dark: defaults.bool(forKey: "GDDark")), to: name)
+            } else {
+                snapshot(name, helper: helper)
+            }
+        }
     }
 
     /// The panel drawn in a window of its own, so it needs nothing from the window server.
     private static func snapshot(_ name: String, helper: HelperDelegate) {
+        if defaults.bool(forKey: "GDDetached") {
+            snapshotDetached(name, helper: helper)
+            return
+        }
         let host = NSHostingView(rootView: HelperPanelView(state: helper.state, model: helper.model, traffic: helper.traffic, helper: helper))
         host.frame.size = host.fittingSize
         let window = NSWindow(contentRect: host.frame, styleMask: [.borderless], backing: .buffered, defer: false)
@@ -427,8 +618,29 @@ enum HelperDebug {
             host.appearance = NSAppearance(named: .darkAqua)
         }
         host.layoutSubtreeIfNeeded()
-        guard let rep = host.bitmapImageRepForCachingDisplay(in: host.bounds) else { exit(1) }
-        host.cacheDisplay(in: host.bounds, to: rep)
+        write(host, to: name)
+    }
+
+    /// The detached panel's window as it shows, with its close button: drawn from the window's frame view.
+    private static func snapshotDetached(_ name: String, helper: HelperDelegate) {
+        let window = helper.detached.prepare()
+        if defaults.bool(forKey: "GDDark") { window.appearance = NSAppearance(named: .darkAqua) }
+        window.contentView?.layoutSubtreeIfNeeded()
+        guard let frame = window.contentView?.superview else {
+            print("GDSnapshot: the detached panel has no frame view (\(window.frame), \(String(describing: window.contentView)))")
+            exit(1)
+        }
+        frame.layoutSubtreeIfNeeded()
+        write(frame, to: name)
+    }
+
+    /// Writes a view's drawing as a PNG to the temporary folder (and prints it, with `-GDSnapshotPrint YES`), and quits.
+    static func write(_ view: NSView, to name: String) {
+        guard let rep = view.bitmapImageRepForCachingDisplay(in: view.bounds) else {
+            print("GDSnapshot: nothing to draw (\(view.bounds))")
+            exit(1)
+        }
+        view.cacheDisplay(in: view.bounds, to: rep)
         let url = FileManager.default.temporaryDirectory.appendingPathComponent(name)
         let png = rep.representation(using: .png, properties: [:])
         try? png?.write(to: url)

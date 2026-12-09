@@ -61,11 +61,12 @@ public enum FallbackAction: String, Codable, Sendable, CaseIterable {
 
 /// How long the answer to an alert lasts.
 public enum AlertLifetime: String, Codable, Sendable, CaseIterable {
-    case once, fiveMinutes, oneHour, oneDay, untilQuit, untilLogout, untilRestart, forever
+    case once, oneMinute, fiveMinutes, oneHour, oneDay, untilQuit, untilLogout, untilRestart, forever
 
     public func title(appName: String) -> String {
         switch self {
         case .once: "Once"
+        case .oneMinute: "For 1 Minute"
         case .fiveMinutes: "For 5 Minutes"
         case .oneHour: "For 1 Hour"
         case .oneDay: "For 24 Hours"
@@ -79,6 +80,7 @@ public enum AlertLifetime: String, Codable, Sendable, CaseIterable {
     /// The time it lasts, for the ones that last a time.
     public var duration: TimeInterval? {
         switch self {
+        case .oneMinute: 60
         case .fiveMinutes: 5 * 60
         case .oneHour: 60 * 60
         case .oneDay: 24 * 60 * 60
@@ -114,6 +116,34 @@ public struct AutoAnswer: Codable, Hashable, Sendable {
     }
 }
 
+/// Settings ▸ Advanced: rules to review, and the networks that count as the local network.
+public struct AdvancedSettings: Codable, Hashable, Sendable {
+    /// Rules made by answering alerts are listed under To Review, to look at again later.
+    public var marksNewRulesForReview: Bool
+    /// Rules a subscribed group adds when it's updated are listed under To Review.
+    public var marksSubscribedRulesForReview: Bool
+    /// Networks besides the private ranges that count as the local network (a VPN's, a company's own addresses):
+    /// addresses, ranges or networks, as rules write them.
+    public var extraLocalNetworks: [String]
+
+    public init(marksNewRulesForReview: Bool = false, marksSubscribedRulesForReview: Bool = false, extraLocalNetworks: [String] = []) {
+        self.marksNewRulesForReview = marksNewRulesForReview
+        self.marksSubscribedRulesForReview = marksSubscribedRulesForReview
+        self.extraLocalNetworks = extraLocalNetworks
+    }
+
+    private enum CodingKeys: String, CodingKey {
+        case marksNewRulesForReview, marksSubscribedRulesForReview, extraLocalNetworks
+    }
+
+    public init(from decoder: Decoder) throws {
+        let values = try decoder.container(keyedBy: CodingKeys.self)
+        marksNewRulesForReview = (try? values.decodeIfPresent(Bool.self, forKey: .marksNewRulesForReview)) ?? false
+        marksSubscribedRulesForReview = (try? values.decodeIfPresent(Bool.self, forKey: .marksSubscribedRulesForReview)) ?? false
+        extraLocalNetworks = (try? values.decodeIfPresent([String].self, forKey: .extraLocalNetworks)) ?? []
+    }
+}
+
 /// The filter's settings, kept by the filter and changed by GuardDog's app and its helper.
 public struct FilterSettings: Codable, Hashable, Sendable {
     public var mode: FilterMode
@@ -135,6 +165,12 @@ public struct FilterSettings: Codable, Hashable, Sendable {
     public var dns: DNSSettings
     /// Settings ▸ Security.
     public var security: SecuritySettings
+    /// Settings ▸ Advanced.
+    public var advanced = AdvancedSettings()
+    /// An alert starts with "Only <protocol> port <n>" chosen.
+    public var alertPreselectsPort = false
+    /// An alert starts with the rule going in the profile that's on (rather than every profile), when one is.
+    public var alertPreselectsActiveProfile = true
 
     public init(mode: FilterMode = .allowSilently, filterSwitch: FilterSwitch = .on, fallback: FallbackAction = .allow,
                 defaultLifetime: AlertLifetime = .forever, defaultRemote: AlertRemoteDefault = .domain, autoAnswer: AutoAnswer? = nil,
@@ -157,7 +193,7 @@ public struct FilterSettings: Codable, Hashable, Sendable {
 
     private enum CodingKeys: String, CodingKey {
         case mode, filterSwitch, fallback, defaultLifetime, defaultRemote, autoAnswer, hasChosenMode, historyRetention, activeProfileID,
-             unknownNetwork, dns, security
+             unknownNetwork, dns, security, advanced, alertPreselectsPort, alertPreselectsActiveProfile
     }
 
     /// Reads settings kept by an earlier version too: what it didn't keep takes its default.
@@ -176,5 +212,9 @@ public struct FilterSettings: Codable, Hashable, Sendable {
         unknownNetwork = (try? values.decodeIfPresent(UnknownNetworkAction.self, forKey: .unknownNetwork)) ?? defaults.unknownNetwork
         dns = (try? values.decodeIfPresent(DNSSettings.self, forKey: .dns)) ?? defaults.dns
         security = (try? values.decodeIfPresent(SecuritySettings.self, forKey: .security)) ?? defaults.security
+        advanced = (try? values.decodeIfPresent(AdvancedSettings.self, forKey: .advanced)) ?? defaults.advanced
+        alertPreselectsPort = (try? values.decodeIfPresent(Bool.self, forKey: .alertPreselectsPort)) ?? defaults.alertPreselectsPort
+        alertPreselectsActiveProfile = (try? values.decodeIfPresent(Bool.self, forKey: .alertPreselectsActiveProfile))
+            ?? defaults.alertPreselectsActiveProfile
     }
 }

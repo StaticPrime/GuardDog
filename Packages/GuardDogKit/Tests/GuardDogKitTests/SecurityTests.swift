@@ -51,9 +51,10 @@ struct SecurityTests {
         #expect(AdminLock.kinds(of: .status, current: current).isEmpty)
         #expect(AdminLock.kinds(of: .snapshot, current: current).isEmpty)
         #expect(AdminLock.kinds(of: .access, current: current).isEmpty)
-        #expect(AdminLock.kinds(of: .addRules([rule]), current: current) == [.rules])
-        #expect(AdminLock.kinds(of: .deleteRules([rule.id]), current: current) == [.rules])
-        #expect(AdminLock.kinds(of: .saveProfile(Profile(name: "Work")), current: current) == [.rules])
+        // A rule for everyone's programs is a global rule too; so are profiles, groups and blocklists.
+        #expect(AdminLock.kinds(of: .addRules([rule]), current: current) == [.rules, .globalRules])
+        #expect(AdminLock.kinds(of: .deleteRules([rule.id]), current: current) == [.rules, .globalRules])
+        #expect(AdminLock.kinds(of: .saveProfile(Profile(name: "Work")), current: current) == [.rules, .globalRules])
         #expect(AdminLock.kinds(of: .answer(AlertAnswer(alertID: UUID(), action: .allow, remote: .any, lifetime: .once)), current: current).isEmpty)
         #expect(AdminLock.kinds(of: .answer(AlertAnswer(alertID: UUID(), action: .allow, remote: .any)), current: current) == [.rules])
         #expect(AdminLock.kinds(of: .activateProfile(nil), current: current) == [.switching])
@@ -71,6 +72,39 @@ struct SecurityTests {
         new = current
         new.hasChosenMode = false
         #expect(AdminLock.kinds(of: .setSettings(new), current: current).isEmpty, "saying the mode was chosen goes with choosing it")
+    }
+
+    @Test("rules for everyone: a person's own rules stay theirs to change; everyone's, macOS's and other people's need an administrator: catches a lock that stops people changing their own rules, or lets them change everyone's")
+    func globalRules() {
+        let security = SecuritySettings(locksGlobalRules: true)
+        let current = FilterSettings(mode: .ask, hasChosenMode: true, security: security)
+        var mine = F.rule()
+        mine.owner = .user(501)
+        var theirs = F.rule()
+        theirs.owner = .user(502)
+        var system = F.rule()
+        system.owner = .system
+        let everyone = F.rule()
+        let known = [mine.id: mine, theirs.id: theirs, system.id: system, everyone.id: everyone]
+        let kinds = { (request: FilterRequest) in AdminLock.kinds(of: request, current: current, by: 501) { known[$0] } }
+
+        #expect(kinds(.addRules([mine])) == [.rules])
+        #expect(!AdminLock.needsAdministrator(kinds(.addRules([mine])), security: security))
+        #expect(kinds(.deleteRules([mine.id])) == [.rules])
+        #expect(kinds(.addRules([theirs])) == [.rules, .globalRules])
+        #expect(kinds(.addRules([system])) == [.rules, .globalRules])
+        #expect(kinds(.deleteRules([everyone.id])) == [.rules, .globalRules])
+        #expect(kinds(.deleteRules([UUID()])) == [.rules, .globalRules], "a rule the lock can't find counts as everyone's")
+        #expect(AdminLock.needsAdministrator(kinds(.addRules([system])), security: security))
+
+        // Making one of everyone's rules one's own is a change to everyone's rules.
+        var taken = everyone
+        taken.owner = .user(501)
+        #expect(kinds(.updateRules([taken])) == [.rules, .globalRules])
+        #expect(kinds(.changeRules(RuleChanges(update: [mine]))) == [.rules])
+        #expect(kinds(.changeRules(RuleChanges(groups: [RuleGroup(name: "Mine")], add: [mine]))) == [.rules, .globalRules])
+        #expect(AdminLock.prompt(for: kinds(.addRules([system])), security: security) == ChangeKind.globalRules.prompt)
+        #expect(AdminLock.prompt(for: [.rules, .globalRules]) == ChangeKind.rules.prompt)
     }
 
     @Test("only what's locked needs an administrator, except Security itself and deleting everything, which always do")

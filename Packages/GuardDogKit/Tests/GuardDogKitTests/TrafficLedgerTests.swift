@@ -156,7 +156,7 @@ struct SampleTrafficTests {
         var ledger = TrafficLedger()
         ledger.load(sample.start(now: now))
         let apps = ledger.summaries()
-        #expect(apps.count == Set(SampleTraffic.patterns.map(\.app.key)).count)
+        #expect(apps.count == SampleTraffic.apps.count)
         #expect(ledger.totals.open > 0)
         let before = ledger.totals
         for second in 1...30 { ledger.apply(sample.tick(now: now + Double(second))) }

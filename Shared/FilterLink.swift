@@ -194,6 +194,12 @@ final class SampleFilterLink: FilterLink {
     private var dns: DNSActivity
     /// Until when locked changes go through, as the filter keeps it for each client.
     private var unlockedUntil: Date?
+    /// Captures of the sample's traffic (Capture Traffic…), made up as the filter would send them.
+    private var captures = SampleCaptures()
+    /// The DNS proxy's day of lookups, and those it blocked, as the filter tallies them for the widgets: the hours before
+    /// the sample started made up.
+    private var dnsLookups = RollingTally.sample(perHour: 420, before: Date())
+    private var dnsBlocked = RollingTally.sample(perHour: 26, before: Date())
 
     init(mode: FilterMode = .ask, presenter: ClientRole? = .app, hasChosenMode: Bool = true, rules: [Rule]? = nil) {
         self.presenter = presenter
@@ -307,6 +313,7 @@ final class SampleFilterLink: FilterLink {
         core.tick()
         events += drained()
         writeHistory()
+        events += captures.batches(for: events, person: getuid(), now: Date()).map(FilterEvent.capture)
         onEvents?(events)
     }
 
@@ -324,7 +331,7 @@ final class SampleFilterLink: FilterLink {
             recorder.decided(resolution.flowID, verdict: resolution.verdict, at: Date())
             events.append(.verdict(resolution.flowID, resolution.verdict))
         }
-        return events + coreEvents
+        return events + coreEvents.map(\.withholdingDNSPasswords)
     }
 
     /// A change was made: what it did is sent at once, not with the next batch.
@@ -343,11 +350,14 @@ final class SampleFilterLink: FilterLink {
 
     func send(_ request: FilterRequest) async throws -> FilterResponse {
         defer { flushSoon() }
+        // As the filter does: DNS servers' passwords stay here, and a server sent back without one keeps it.
+        let request = request.keepingDNSPasswords(from: core.currentSettings)
         // Settings ▸ Security's lock, as the filter applies it.
         let current = core.currentSettings
-        let kinds = AdminLock.kinds(of: request, current: current)
+        let rules = Dictionary(core.currentRules.map { ($0.id, $0) }, uniquingKeysWith: { first, _ in first })
+        let kinds = AdminLock.kinds(of: request, current: current, by: getuid()) { rules[$0] }
         if AdminLock.needsAdministrator(kinds, security: current.security) {
-            guard let until = unlockedUntil, until > Date() else { return .locked(AdminLock.prompt(for: kinds)) }
+            guard let until = unlockedUntil, until > Date() else { return .locked(AdminLock.prompt(for: kinds, security: current.security)) }
             unlockedUntil = max(until, Date().addingTimeInterval(AdminLock.unlockedFor))
         }
         do {
@@ -356,7 +366,7 @@ final class SampleFilterLink: FilterLink {
             case .snapshot: return .snapshot(records)
             case .setReportRate, .subscribe: return .ok
             case .rules: return .rules(core.currentRules)
-            case .settings: return .settings(core.currentSettings)
+            case .settings: return .settings(core.currentSettings.withholdingDNSPasswords)
             case .alerts: return .alerts(core.currentAlerts)
             case let .addRules(rules): try core.addRules(rules)
             case let .updateRules(rules): try core.updateRules(rules)
@@ -371,7 +381,11 @@ final class SampleFilterLink: FilterLink {
             case let .testDNS(server):
                 try await Task.sleep(for: .milliseconds(150))
                 return .dnsTest(SampleTraffic.dnsTest(server))
+            case let .testDNSName(server, name):
+                try await Task.sleep(for: .milliseconds(150))
+                return .dnsTest(SampleTraffic.dnsTest(server, name: name))
             case let .answer(answer): try core.answer(answer, userID: getuid())
+            case let .passAlert(id): core.passAlert(id)
             case let .history(query): return .history(try store().hosts(query))
             case let .chart(query):
                 writeHistory()
@@ -380,6 +394,9 @@ final class SampleFilterLink: FilterLink {
             case let .log(query):
                 writeHistory()
                 return .log(try store().log(query))
+            case .summary:
+                writeHistory()
+                return .summary(try summary(at: Date()))
             case let .forgetHistory(scope): try store().forget(scope)
             case .library: return .library(core.currentLibrary)
             case let .saveProfile(profile): try core.saveProfile(profile)
@@ -399,7 +416,7 @@ final class SampleFilterLink: FilterLink {
             case .endedRules: return .endedRules(core.currentEnded)
             case let .restoreEnded(ids): try core.restoreEnded(ids)
             case let .forgetEnded(ids): core.forgetEnded(ids)
-            case .backup: return .backup(core.backup(appVersion: "1.0.0 (1)"))
+            case .backup: return .backup(core.backup(appVersion: "1.0.0 (1)").withholdingDNSPasswords)
             case .backups: return .backups(sampleBackups.keys.sorted { $0.name > $1.name })
             case let .unlock(authorization):
                 guard !authorization.isEmpty else { return .failure("macOS didn’t confirm an administrator’s authorization.") }
@@ -414,6 +431,15 @@ final class SampleFilterLink: FilterLink {
             case let .restoreBackup(name, _):
                 guard let backup = sampleBackups.first(where: { $0.key.name == name })?.value else { throw BackupError.noSuchBackup }
                 core.restore(backup)
+            case let .startCapture(request):
+                if CapturePolicy.needsAdministrator(request, requester: getuid()), (unlockedUntil ?? .distantPast) <= Date() {
+                    return .locked(CapturePolicy.prompt)
+                }
+                captures.start(request, at: Date())
+            case let .stopCapture(id):
+                guard let ended = captures.stop(id) else { return .failure("That capture isn’t running.") }
+                // The last batch comes after the answer, as the filter's does.
+                DispatchQueue.main.async { [weak self] in MainActor.assumeIsolated { self?.onEvents?([.capture(ended)]) } }
             }
             downloadDue()
             return .ok
@@ -425,6 +451,19 @@ final class SampleFilterLink: FilterLink {
     private func store() throws -> HistoryStore {
         guard let history else { throw CocoaError(.fileNoSuchFile) }
         return history
+    }
+
+    /// The widgets' figures, made as the filter makes them: from the history, the last ten seconds and the DNS proxy's
+    /// counts.
+    private func summary(at now: Date) throws -> ActivitySummary {
+        let report = dns.report()
+        dnsLookups.note(total: report.lookups, at: now)
+        dnsBlocked.note(total: report.blocked, at: now)
+        let end = Date(timeIntervalSince1970: now.timeIntervalSince1970.rounded(.down))
+        let counts = recorder.recentCounts(from: end.addingTimeInterval(-10), to: end)
+        return ActivitySummary(glance: try store().glance(at: now), sendRate: Double(counts.sent) / 10, receiveRate: Double(counts.received) / 10,
+                               dns: report.isRunning ? (dnsLookups.count(at: now), dnsBlocked.count(at: now)) : nil,
+                               settings: core.currentSettings, library: core.currentLibrary)
     }
 
     /// Who shows the alerts changed (the helper started, say).

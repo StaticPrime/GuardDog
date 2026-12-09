@@ -52,20 +52,54 @@ struct RuleEditorView: View {
         Form {
             Section {
                 Picker("Action", selection: $draft.action) {
-                    ForEach(RuleAction.allCases, id: \.self) { Text($0.title).tag($0) }
+                    ForEach([RuleAction.allow, .deny, .ask], id: \.self) { Text($0.title).tag($0) }
+                    Divider()
+                    ForEach([RuleAction.notify, .playSound], id: \.self) { Text($0.title).tag($0) }
+                    Divider()
+                    Text(RuleAction.hide.title).tag(RuleAction.hide)
                 }
-                .pickerStyle(.segmented)
                 if draft.action == .hide {
-                    Text("Hidden connections are still allowed or denied by the other rules, but the Monitor doesn’t list them and their history isn’t kept.")
-                        .font(.gd(11.5))
-                        .foregroundStyle(Theme.textSecondary)
-                        .fixedSize(horizontal: false, vertical: true)
+                    explanation("Hidden connections are still allowed or denied by the other rules, but the Monitor doesn’t list them and their history isn’t kept.")
+                }
+                if draft.action.tells {
+                    Picker("For", selection: $draft.noticeScope) {
+                        ForEach(NoticeScope.allCases, id: \.self) { Text($0.title).tag($0) }
+                    }
+                    if draft.action == .playSound {
+                        LabeledContent("Sound") {
+                            HStack(spacing: 6) {
+                                Picker("Sound", selection: $draft.sound) {
+                                    Text("\(RuleSound.standard.title) (standard)").tag(String?.none)
+                                    Section("GuardDog") {
+                                        ForEach(RuleSound.tones.dropFirst()) { Text(soundTitle($0)).tag(String?.some($0.id)) }
+                                    }
+                                    Section("macOS") {
+                                        ForEach(RuleSound.system) { Text($0.title).tag(String?.some($0.id)) }
+                                    }
+                                }
+                                .labelsHidden()
+                                .fixedSize()
+                                Button {
+                                    Chimes.shared.preview(RuleSound.named(draft.sound))
+                                } label: {
+                                    Image(systemName: "play.circle")
+                                }
+                                .buttonStyle(.borderless)
+                                .help("Play the sound")
+                                .accessibilityLabel("Play the sound")
+                            }
+                        }
+                    }
+                    explanation(draft.action == .playSound
+                                ? "Decides nothing: once the other rules have allowed or denied a connection, GuardDog Helper plays the sound. Turn sounds on or off in Settings ▸ Notifications."
+                                : "Decides nothing: once the other rules have allowed or denied a connection, GuardDog Helper shows a notification. Turn these on or off in Settings ▸ Notifications.")
                 }
                 Picker("Process", selection: $draft.process) {
                     Text("Any process").tag(RuleDraft.ProcessChoice.any)
                     Text("Any validly signed process").tag(RuleDraft.ProcessChoice.anySigned)
                     Text("Any macOS process").tag(RuleDraft.ProcessChoice.macOS)
                     Text("macOS services").tag(RuleDraft.ProcessChoice.macOSServices)
+                    Text("Any Simulator process").tag(RuleDraft.ProcessChoice.simulator)
                     if !draft.programs.isEmpty {
                         Divider()
                         ForEach(draft.programs, id: \.key) { program in
@@ -85,6 +119,9 @@ struct RuleEditorView: View {
                          ? "The rule applies while the app is signed as it is now. If its code changes, GuardDog asks again."
                          : "The rule applies to whatever program is at the app’s path, however it’s signed.")
                         .font(.gd(11.5)).foregroundStyle(.secondary)
+                }
+                Picker("Run by", selection: $draft.owner) {
+                    ForEach(draft.owners, id: \.self) { Text(ownerTitle($0)).tag($0) }
                 }
             }
             Section {
@@ -131,7 +168,7 @@ struct RuleEditorView: View {
                     if let original = draft.original, original.lifetime.isTemporary {
                         Text(RuleText.lifetime(original.lifetime)).tag(RuleDraft.LifetimeChoice.unchanged)
                     }
-                    ForEach([RuleDraft.LifetimeChoice.fiveMinutes, .oneHour, .oneDay], id: \.self) { Text($0.title).tag($0) }
+                    ForEach([RuleDraft.LifetimeChoice.oneMinute, .fiveMinutes, .oneHour, .oneDay], id: \.self) { Text($0.title).tag($0) }
                 }
                 Toggle("Rule is on", isOn: $draft.isEnabled)
                 Toggle("To review", isOn: $draft.needsReview)
@@ -158,6 +195,25 @@ struct RuleEditorView: View {
         }
         .formStyle(.grouped)
         .frame(height: 520)
+    }
+
+    private func explanation(_ text: String) -> some View {
+        Text(text)
+            .font(.gd(11.5))
+            .foregroundStyle(Theme.textSecondary)
+            .fixedSize(horizontal: false, vertical: true)
+    }
+
+    private func soundTitle(_ sound: RuleSound) -> String {
+        sound.followsTraffic ? "\(sound.title) (follows the traffic)" : sound.title
+    }
+
+    private func ownerTitle(_ owner: RuleOwner) -> String {
+        switch owner {
+        case .anyone: "Anyone"
+        case .system: "macOS (root and system accounts)"
+        case let .user(userID): userID == getuid() ? "Me (\(owner.title))" : owner.title
+        }
     }
 
     private var footer: some View {
@@ -196,23 +252,46 @@ struct RuleEditorView: View {
 struct ActionCapsule: View {
     let action: RuleAction
     var needsReview = false
+    /// In a list's narrow column: "Notify" and "Sound" for the longer titles.
+    var isCompact = false
 
     var body: some View {
-        Text(action.title)
-            .font(.gd(11, .semibold))
-            .foregroundStyle(color)
-            .padding(.horizontal, 7)
-            .padding(.vertical, 2)
-            .background(Capsule().fill(color.opacity(Theme.badgeTint)))
-            .overlay(alignment: .topTrailing) {
-                if needsReview {
-                    Circle().fill(Theme.shield).frame(width: 7, height: 7).offset(x: 2, y: -2)
-                }
+        HStack(spacing: 3) {
+            if let symbol { Image(systemName: symbol).font(.system(size: 9, weight: .semibold)) }
+            Text(isCompact ? shortTitle : action.title)
+        }
+        .font(.gd(11, .semibold))
+        .foregroundStyle(color)
+        .padding(.horizontal, 7)
+        .padding(.vertical, 2)
+        .background(Capsule().fill(color.opacity(Theme.badgeTint)))
+        .overlay(alignment: .topTrailing) {
+            if needsReview {
+                Circle().fill(Theme.shield).frame(width: 7, height: 7).offset(x: 2, y: -2)
             }
-            .fixedSize()
-            // One label for the capsule: an overlay's own label may not be read with the text it sits on.
-            .accessibilityElement(children: .ignore)
-            .accessibilityLabel(needsReview ? "\(action.title), to review" : action.title)
+        }
+        .fixedSize()
+        // One label for the capsule: an overlay's own label may not be read with the text it sits on.
+        .accessibilityElement(children: .ignore)
+        .accessibilityLabel(needsReview ? "\(action.title), to review" : action.title)
+    }
+
+    /// The rules that only watch carry a symbol of what they do.
+    private var symbol: String? {
+        switch action {
+        case .allow, .deny, .ask: nil
+        case .hide: "eye.slash"
+        case .notify: "bell"
+        case .playSound: "speaker.wave.2"
+        }
+    }
+
+    private var shortTitle: String {
+        switch action {
+        case .notify: "Notify"
+        case .playSound: "Sound"
+        default: action.title
+        }
     }
 
     private var color: Color {
@@ -220,7 +299,8 @@ struct ActionCapsule: View {
         case .allow: Theme.allowed
         case .deny: Theme.denied
         case .ask: Theme.accentText
-        case .hide: Theme.textSecondary
+        // Watchers: they decide nothing, so they take no verdict's color.
+        case .hide, .notify, .playSound: Theme.textSecondary
         }
     }
 }
@@ -257,6 +337,7 @@ enum RuleText {
         case .identityChange: "Made when the app’s code changed"
         case .imported: "Imported from a rule file"
         case .subscription: "From a subscribed rule group"
+        case .installedApps: "Made for the apps already on the Mac"
         }
     }
 

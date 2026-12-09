@@ -29,6 +29,20 @@ public enum ProcessNotes {
     /// How many programs GuardDog has a note for.
     public static var count: Int { pathNotes.count + signingIDNotes.count + appStoreNotes.count }
 
+    /// Whether a program is one macOS updates itself with: denying it can stop an update from downloading or
+    /// installing, which GuardDog points out when it happens. Apple's signature is needed, as for the notes.
+    public static func isMacOSUpdater(_ identity: ProcessIdentity) -> Bool {
+        guard identity.signer == .apple else { return false }
+        if updaterPaths.contains(identity.path) { return true }
+        return identity.signingID.map(updaterSigningIDs.contains) ?? false
+    }
+
+    private static let updaterPaths: Set<String> = ["/usr/sbin/softwareupdate"]
+    private static let updaterSigningIDs: Set<String> = [
+        "com.apple.softwareupdated", "com.apple.SoftwareUpdate", "com.apple.MobileSoftwareUpdate.UpdateBrainService",
+        "com.apple.osinstallersetupd", "com.apple.installd", "com.apple.SoftwareUpdateNotificationManager",
+    ]
+
     private static let pathNotes = Dictionary(byPath.map { ($0.key, $0.value) }, uniquingKeysWith: { first, _ in first })
     private static let signingIDNotes = Dictionary(bySigningID.map { ($0.key, $0.value) }, uniquingKeysWith: { first, _ in first })
     private static let appStoreNotes = Dictionary(byAppStoreApp.map { ($0.key, $0.value) }, uniquingKeysWith: { first, _ in first })

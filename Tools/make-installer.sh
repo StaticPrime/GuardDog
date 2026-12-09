@@ -59,14 +59,16 @@ fi
 APP="$WORK/GuardDog.xcarchive/Products/Applications/GuardDog.app"
 codesign --verify --strict --deep "$APP"
 
-# What must be inside: the network filter, the helper and the launch agent that starts it, the update installer, and
-# the command-line tool.
+# What must be inside: the network filter, the helper and the launch agent that starts it, the update installer, the
+# command-line tool, and the widgets.
 FILTER="$APP/Contents/Library/SystemExtensions/com.pugglesoft.GuardDog.Filter.systemextension"
 HELPER="$APP/Contents/Library/LoginItems/GuardDog Helper.app"
 AGENT="$APP/Contents/Library/LaunchAgents/com.pugglesoft.GuardDog.Helper.plist"
 INSTALLER_SERVICE="$APP/Contents/XPCServices/UpdateInstaller.xpc"
 TOOL="$APP/Contents/Helpers/guarddog"
 TOOL_IDENTIFIER=com.pugglesoft.GuardDog.cli
+WIDGETS="$APP/Contents/PlugIns/GuardDogWidgets.appex"
+WIDGETS_IDENTIFIER=com.pugglesoft.GuardDog.Widgets
 [ -d "$FILTER" ] || fail "the app has no network filter ($FILTER)"
 [ -d "$HELPER" ] || fail "the app has no helper ($HELPER)"
 [ -f "$AGENT" ] || fail "the app has no launch agent for its helper ($AGENT)"
@@ -87,6 +89,12 @@ signed_identifier() { codesign -d "$1" 2>&1 | sed -n 's/^Identifier=//p'; }
 [ -x "$TOOL" ] || fail "the app has no command-line tool ($TOOL)"
 [ "$(signed_identifier "$TOOL")" = "$TOOL_IDENTIFIER" ] \
     || fail "the command-line tool isn't signed as $TOOL_IDENTIFIER, so the filter wouldn't let it in"
+# The widgets: macOS loads an app extension only when it's sandboxed, and the filter lets them in by their identifier.
+[ -d "$WIDGETS" ] || fail "the app has no widgets ($WIDGETS)"
+codesign -d --entitlements - --xml "$WIDGETS" 2>/dev/null | grep -q "com.apple.security.app-sandbox" \
+    || fail "the widgets aren't sandboxed, so macOS wouldn't load them"
+[ "$(signed_identifier "$WIDGETS")" = "$WIDGETS_IDENTIFIER" ] \
+    || fail "the widgets aren't signed as $WIDGETS_IDENTIFIER, so the filter wouldn't let them in"
 
 # The debug symbols of the app and the filter, zipped beside the installer. Release builds are stripped, so a crash
 # report from an installed copy shows only addresses; these name them. They fit this build alone, matched by the UUIDs
@@ -174,7 +182,8 @@ sign() {
 # 2. With a Developer ID, sign everything again for distribution: the hardened runtime, a secure timestamp, and the
 #    entitlements the build gave each part, with the provisioning profiles the filter and the app need. Nested code is
 #    signed first, so each signature seals the ones inside it: the filter, the helper, the update installer service,
-#    the command-line tool, and then the app. Every part's entitlements are read before anything is signed again.
+#    the command-line tool, the widgets, and then the app. Every part's entitlements are read before anything is
+#    signed again.
 if [ -n "${DEVELOPER_ID_APPLICATION:-}" ]; then
     embed_profile "$DEVELOPER_ID_PROFILE_FILTER" "$FILTER" com.pugglesoft.GuardDog.Filter
     FILTER_TEAM=$PROFILE_TEAM
@@ -187,16 +196,19 @@ if [ -n "${DEVELOPER_ID_APPLICATION:-}" ]; then
     entitlements_for "$FILTER" "$WORK/filter.entitlements" com.pugglesoft.GuardDog.Filter filter
     entitlements_for "$HELPER" "$WORK/helper.entitlements"
     entitlements_for "$INSTALLER_SERVICE" "$WORK/service.entitlements"
+    entitlements_for "$WIDGETS" "$WORK/widgets.entitlements"
     entitlements_for "$APP" "$WORK/app.entitlements" "$IDENTIFIER" app
     # The command-line tool asks for nothing: it isn't sandboxed, and a lone executable can't carry a provisioning
     # profile to back the identifier entitlement the build gives it. It's signed with none, under its own identifier.
     plutil -create xml1 "$WORK/tool.entitlements"
-    echo "Signing the network filter, the helper, the update installer service and the command-line tool with the Developer ID…"
+    echo "Signing the network filter, the helper, the update installer service, the command-line tool and the widgets with the Developer ID…"
     sign "$FILTER" "$WORK/filter.entitlements"
     sign "$HELPER" "$WORK/helper.entitlements"
     sign "$INSTALLER_SERVICE" "$WORK/service.entitlements"
     sign "$TOOL" "$WORK/tool.entitlements" "$TOOL_IDENTIFIER"
     [ "$(signed_identifier "$TOOL")" = "$TOOL_IDENTIFIER" ] || fail "the command-line tool wasn't signed as $TOOL_IDENTIFIER"
+    sign "$WIDGETS" "$WORK/widgets.entitlements"
+    [ "$(signed_identifier "$WIDGETS")" = "$WIDGETS_IDENTIFIER" ] || fail "the widgets weren't signed as $WIDGETS_IDENTIFIER"
     echo "Signing GuardDog.app with the Developer ID…"
     sign "$APP" "$WORK/app.entitlements"
     codesign --verify --strict --deep "$APP"

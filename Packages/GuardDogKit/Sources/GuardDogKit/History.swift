@@ -313,6 +313,17 @@ public struct HistoryRecorder: Sendable {
         return taken
     }
 
+    /// Everything recorded in the seconds from `start` up to (not including) `end`, within the last 15 minutes, for the
+    /// hosts `including` takes: for the rate the widgets show.
+    public func recentCounts(from start: Date, to end: Date, including: (HostKey) -> Bool = { _ in true }) -> HistoryCounts {
+        let first = Int(start.timeIntervalSince1970.rounded(.down)), last = Int(end.timeIntervalSince1970.rounded(.down))
+        var total = HistoryCounts()
+        for second in first..<max(first, last) {
+            for (key, counts) in seconds[second] ?? [:] where including(key) { total += counts }
+        }
+        return total
+    }
+
     /// The chart's steps from the last 15 minutes, second by second.
     public func recentChart(_ query: ChartQuery) -> [ChartBucket] {
         let starts = query.starts

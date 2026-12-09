@@ -187,8 +187,8 @@ struct DNSRoutingTests {
                                          DNSServer(name: "Example DoT", transport: .tls, host: "dot.example.org")],
                                exceptions: ["fritz.box", "*.Corp.Example.com.", " "])
 
-    func route(_ name: String, _ settings: DNSSettings? = nil, system: [SystemResolver]? = nil) -> DNSRoute {
-        DNSRouting.route(name, settings: settings ?? self.settings, system: system ?? [network])
+    func route(_ name: String, _ settings: DNSSettings? = nil, system: [SystemResolver]? = nil, profile: UUID? = nil) -> DNSRoute {
+        DNSRouting.route(name, settings: settings ?? self.settings, system: system ?? [network], profile: profile)
     }
 
     @Test("local names stay on the network: single labels, .local, home.arpa, and private addresses' reverse lookups")
@@ -258,6 +258,76 @@ struct DNSRoutingTests {
             #expect(route("dns.example.net", system: system) == .nowhere)
         }
         #expect(route("x.corp.example.com", DNSSettings(), system: vpnOnly) == .network(["10.0.0.53"], .splitDNS))
+    }
+
+    @Test("an exception with a server of its own sends its domain there, unencrypted, with no servers chosen or none of the network's; the longest exception wins")
+    func exceptionServers() {
+        var settings = self.settings
+        settings.exceptions = [DNSException(domain: "corp.example.com", server: "192.0.2.53"),
+                               DNSException(domain: "EU.Corp.Example.com.", server: " 2001:db8::53 "),
+                               "lab.corp.example.com",
+                               DNSException(domain: "bad.example.com", server: "dns.example.com")]
+        #expect(route("wiki.corp.example.com", settings) == .network(["192.0.2.53"], .exceptionServer))
+        #expect(route("corp.example.com", settings) == .network(["192.0.2.53"], .exceptionServer))
+        #expect(route("x.eu.corp.example.com", settings) == .network(["2001:db8::53"], .exceptionServer))
+        #expect(route("x.lab.corp.example.com", settings) == .network(["192.168.1.1"], .exception), "the longer exception, to the network's servers")
+        #expect(route("www.bad.example.com", settings) == .network(["192.168.1.1"], .exception), "a server that isn't an address: the network's")
+        #expect(route("www.example.com", settings) == .chosen)
+        #expect(route("wiki.corp.example.com", settings, system: []) == .network(["192.0.2.53"], .exceptionServer), "with no network servers")
+        var noServers = settings
+        noServers.servers = []
+        #expect(route("wiki.corp.example.com", noServers) == .network(["192.0.2.53"], .exceptionServer), "with no servers chosen")
+        #expect(route("x.lab.corp.example.com", noServers) == .network(["192.168.1.1"], .networkServers))
+    }
+
+    @Test("an exception's server and a VPN's domain: the longer domain wins; as long, the exception, which the person set")
+    func exceptionServersAndVPNs() {
+        var settings = self.settings
+        settings.exceptions = [DNSException(domain: "corp.example.com", server: "192.0.2.53")]
+        let vpn = SystemResolver(servers: ["10.0.0.53"], matchDomains: ["corp.example.com"])
+        let office = SystemResolver(servers: ["10.9.0.53"], matchDomains: ["eu.corp.example.com"])
+        #expect(route("wiki.corp.example.com", settings, system: [network, vpn]) == .network(["192.0.2.53"], .exceptionServer))
+        #expect(route("x.eu.corp.example.com", settings, system: [network, vpn, office]) == .network(["10.9.0.53"], .splitDNS))
+        settings.exceptions.append("wiki.corp.example.com")
+        #expect(route("wiki.corp.example.com", settings, system: [network, vpn]) == .network(["10.0.0.53"], .splitDNS),
+                "an exception to the network's servers leaves a VPN's domain to the VPN")
+    }
+
+    @Test("an exception for one profile applies only while that profile is on; the others in every profile, and with none on")
+    func exceptionProfiles() {
+        let office = UUID(), cafe = UUID()
+        var settings = self.settings
+        settings.exceptions = [DNSException(domain: "corp.example.com", server: "192.0.2.53", profileID: office),
+                               DNSException(domain: "hotspot.example.net", profileID: cafe), "fritz.box"]
+        #expect(route("wiki.corp.example.com", settings, profile: office) == .network(["192.0.2.53"], .exceptionServer))
+        #expect(route("wiki.corp.example.com", settings, profile: cafe) == .chosen)
+        #expect(route("wiki.corp.example.com", settings) == .chosen, "with no profile on")
+        #expect(route("hotspot.example.net", settings, profile: cafe) == .network(["192.168.1.1"], .exception))
+        #expect(route("hotspot.example.net", settings, profile: office) == .chosen)
+        for profile in [office, cafe, nil] {
+            #expect(route("fritz.box", settings, profile: profile) == .network(["192.168.1.1"], .exception))
+        }
+        #expect(settings.exceptions[0].applies(in: office) && !settings.exceptions[0].applies(in: nil) && settings.exceptions[2].applies(in: nil))
+    }
+
+    @Test("while a profile with encryption off is on, lookups go to the network's servers; exceptions, local names and VPNs as ever; in other profiles, and with none on, encrypted")
+    func unencryptedProfiles() {
+        let office = UUID(), home = UUID()
+        var settings = self.settings
+        settings.unencryptedProfiles = [office]
+        settings.exceptions = [DNSException(domain: "corp.example.com", server: "192.0.2.53"), "fritz.box"]
+        #expect(route("www.example.com", settings, profile: office) == .network(["192.168.1.1"], .unencryptedProfile))
+        #expect(route("www.example.com", settings, profile: home) == .chosen)
+        #expect(route("www.example.com", settings) == .chosen)
+        #expect(route("wiki.corp.example.com", settings, profile: office) == .network(["192.0.2.53"], .exceptionServer))
+        #expect(route("printer.local", settings, profile: office) == .network(["192.168.1.1"], .localName))
+        #expect(route("fritz.box", settings, profile: office) == .network(["192.168.1.1"], .exception))
+        let vpn = SystemResolver(servers: ["10.0.0.53"], matchDomains: ["vpn.example.com"])
+        #expect(route("x.vpn.example.com", settings, system: [network, vpn], profile: office) == .network(["10.0.0.53"], .splitDNS))
+        #expect(route("www.example.com", settings, system: [], profile: office) == .nowhere, "no network servers to send them to")
+        #expect(settings.encrypts(in: home) && settings.encrypts(in: nil) && !settings.encrypts(in: office))
+        #expect(DNSRouteReason.unencryptedProfile.title == "Network’s DNS (profile unencrypted)")
+        #expect(DNSRouteReason.exceptionServer.title == "Exception’s server")
     }
 
     @Test("a domain covers itself and the names under it, nothing that merely ends the same way")
@@ -349,6 +419,106 @@ struct DNSSettingsTests {
         let withDNS = try JSONDecoder().decode(FilterSettings.self, from: Data(#"{"dns": {"isOn": true}}"#.utf8))
         #expect(withDNS.dns.isOn && withDNS.mode == FilterSettings().mode)
     }
+
+    @Test("exceptions kept as bare domains, as earlier versions did, read as exceptions to the network's servers in every profile, the same each time; one that can't be read is skipped")
+    func legacyExceptions() throws {
+        let office = UUID()
+        let json = #"{"isOn": true, "exceptions": ["fritz.box", {"domain": "corp.example.com", "server": "192.0.2.53", "profileID": ""#
+            + office.uuidString + #""}, 5, {"server": "192.0.2.53"}, {"id": "not an id", "domain": "lab.example.com"}]}"#
+        let settings = try JSONDecoder().decode(DNSSettings.self, from: Data(json.utf8))
+        #expect(settings.exceptions.map(\.domain) == ["fritz.box", "corp.example.com", "lab.example.com"])
+        #expect(settings.exceptions[0] == "fritz.box" && settings.exceptions[0].server == nil && settings.exceptions[0].profileID == nil)
+        #expect(settings.exceptions[1].server == "192.0.2.53" && settings.exceptions[1].profileID == office)
+        #expect(try JSONDecoder().decode(DNSSettings.self, from: Data(json.utf8)) == settings, "the same identifiers each time")
+        #expect(try JSONDecoder().decode(DNSSettings.self, from: JSONEncoder().encode(settings)) == settings)
+        #expect(DNSException(stringLiteral: "Fritz.Box.").id == DNSException(stringLiteral: "fritz.box").id)
+        #expect(DNSException(stringLiteral: "fritz.box").id != DNSException(stringLiteral: "fritz.boxx").id)
+        #expect(settings.exceptions.contains("FRITZ.box.") && !settings.exceptions.contains("corp.example.com"),
+                "contains: to the network's servers, in every profile")
+        var list: [DNSException] = []
+        list.append("Corp.Example.com.")
+        #expect(list.contains("corp.example.com") && list[0].domain == "corp.example.com")
+    }
+
+    @Test("an exception says what's wrong with it: no domain, or a server that isn't an IP address")
+    func exceptionProblems() {
+        #expect(DNSException(domain: "fritz.box").problem == nil)
+        #expect(DNSException(domain: "corp.example.com", server: "192.0.2.53").problem == nil)
+        #expect(DNSException(domain: "*.corp.example.com", server: "2001:db8::53").problem == nil)
+        for domain in ["", " ", "corp", "corp..example.com"] {
+            #expect(DNSException(domain: domain).problem == "Give a domain, such as fritz.box or corp.example.com.", "\(domain)")
+        }
+        #expect(DNSException(domain: "corp.example.com", server: "dns.example.com").problem == "Give the DNS server by its IP address, such as 192.168.1.53.")
+        #expect(DNSException(domain: "corp.example.com", server: " 192.0.2.53 ").hasServer && !DNSException(domain: "corp.example.com").hasServer)
+    }
+
+    @Test("a server's password stays in the filter: left out of what clients get, kept when the server comes back as it was, dropped when its address or user name changed, replaced when a new one is typed")
+    func passwords() throws {
+        let server = DNSServer(name: "Home", transport: .https, url: URL(string: "https://dns.example.net/dns-query"), username: "me", password: "secret")
+        let withheld = server.withholdingPassword
+        #expect(withheld.password == nil && withheld.passwordWithheld && withheld.hasPassword && withheld.signsIn && withheld.problem == nil)
+        #expect(withheld.keepingPassword(from: [server]) == server)
+        #expect(server.keepingPassword(from: []) == server, "a password sent along is kept as it is")
+        var moved = withheld
+        moved.url = URL(string: "https://other.example.net/dns-query")
+        #expect(moved.keepingPassword(from: [server]).password == nil && !moved.keepingPassword(from: [server]).passwordWithheld)
+        var renamed = withheld
+        renamed.username = "you"
+        #expect(renamed.keepingPassword(from: [server]).password == nil)
+        var retyped = withheld
+        retyped.password = "new"
+        retyped.passwordWithheld = false
+        #expect(retyped.keepingPassword(from: [server]).password == "new")
+        var cleared = withheld
+        cleared.passwordWithheld = false
+        #expect(cleared.keepingPassword(from: [server]).password == nil, "taken out")
+        let open = DNSServer(name: "A", transport: .https, url: URL(string: "https://dns.example.net/dns-query"))
+        #expect(!open.withholdingPassword.passwordWithheld && !open.hasPassword && !open.signsIn && open.basicAuthorization == nil)
+        let json = try #require(String(data: JSONEncoder().encode(withheld), encoding: .utf8))
+        #expect(!json.contains("secret") && json.contains("passwordWithheld"))
+        #expect(try JSONDecoder().decode(DNSServer.self, from: JSONEncoder().encode(server)) == server, "the filter's own copy keeps it")
+    }
+
+    @Test("signing in: HTTP Basic, with a user name, on DNS over HTTPS only")
+    func signingIn() {
+        let server = DNSServer(name: "Home", transport: .https, url: URL(string: "https://dns.example.net/dns-query"), username: "me", password: "pä ss:1")
+        #expect(server.basicAuthorization == "Basic " + Data("me:pä ss:1".utf8).base64EncodedString())
+        var noPassword = server
+        noPassword.password = nil
+        #expect(noPassword.basicAuthorization == "Basic " + Data("me:".utf8).base64EncodedString() && noPassword.problem == nil)
+        var colon = server
+        colon.username = "me:you"
+        #expect(colon.problem == "A user name can’t have a colon in it.")
+        var nameless = server
+        nameless.username = ""
+        #expect(nameless.problem == "Give the user name that goes with the password." && nameless.basicAuthorization == nil)
+        let tls = DNSServer(name: "B", transport: .tls, host: "dot.example.net", username: "me")
+        #expect(tls.problem == "Only a DNS-over-HTTPS server signs in with a name and password." && tls.basicAuthorization == nil)
+    }
+
+    @Test("what the filter sends never carries a password (its settings, a backup, a settings event); what it's sent gets the password back, so unchanged settings aren't a change")
+    func passwordsInMessages() throws {
+        let server = DNSServer(name: "Home", transport: .https, url: URL(string: "https://dns.example.net/dns-query"), username: "me", password: "secret")
+        let settings = FilterSettings(mode: .ask, dns: DNSSettings(isOn: true, servers: [server, SampleTraffic.dnsSettings.servers[1]]))
+        let secret = Data("secret".utf8)
+        let backup = FilterBackup(created: RuleFixtures.t0, appVersion: "1", rules: [], library: RuleLibrary(), settings: settings)
+        for response in [FilterResponse.settings(settings), .backup(backup)] {
+            #expect(XPCCodec.encode(response).range(of: secret) != nil)
+            #expect(XPCCodec.encode(response.withholdingDNSPasswords).range(of: secret) == nil, "\(response)")
+        }
+        #expect(XPCCodec.encode(FilterEvent.settings(settings).withholdingDNSPasswords).range(of: secret) == nil)
+        #expect(FilterResponse.ok.withholdingDNSPasswords == .ok && FilterEvent.settings(FilterSettings()).withholdingDNSPasswords == .settings(FilterSettings()))
+
+        let sent = settings.withholdingDNSPasswords
+        let shown = sent.dns.servers[0]
+        #expect(FilterRequest.setSettings(sent).keepingDNSPasswords(from: settings) == .setSettings(settings))
+        #expect(AdminLock.changes(from: settings, to: sent.keepingDNSPasswords(from: settings)).isEmpty, "settings sent back unchanged change nothing")
+        #expect(FilterRequest.testDNS(shown).keepingDNSPasswords(from: settings) == .testDNS(server))
+        #expect(FilterRequest.testDNSName(shown, name: "abc.example.com").keepingDNSPasswords(from: settings) == .testDNSName(server, name: "abc.example.com"))
+        let restoring = FilterRequest.restore(backup.withholdingDNSPasswords, authorization: Data([1]))
+        #expect(restoring.keepingDNSPasswords(from: settings) == .restore(backup, authorization: Data([1])))
+        #expect(FilterRequest.status.keepingDNSPasswords(from: settings) == .status)
+    }
 }
 
 struct DNSCatalogTests {
@@ -375,6 +545,18 @@ struct DNSCatalogTests {
         }
         let quad9 = try #require(entries.first { $0.id == "quad9" })
         #expect(quad9.transports == [.https, .tls, .quic] && quad9.filtering == .malware && quad9.jurisdiction.code == "CH")
+    }
+
+    @Test("the catalog's German and Austrian resolvers, as their operators publish them: Digitalcourage over TLS only, Applied Privacy over HTTPS and TLS")
+    func europeanResolvers() throws {
+        let entries = try DNSCatalog.load(from: Self.catalogURL)
+        let courage = try #require(entries.first { $0.id == "digitalcourage" })
+        #expect(courage.transports == [.tls] && courage.dot == "dns3.digitalcourage.de" && courage.jurisdiction.code == "DE")
+        #expect(courage.addresses == ["5.9.164.112", "2a01:4f8:251:554::2"] && courage.filtering == .none)
+        let applied = try #require(entries.first { $0.id == "applied-privacy" })
+        #expect(applied.transports == [.https, .tls] && applied.doh?.absoluteString == "https://doh.applied-privacy.net/query")
+        #expect(applied.dot == "dot1.applied-privacy.net" && applied.jurisdiction.code == "AT" && applied.filtering == .none)
+        #expect(applied.addresses == ["146.255.56.98", "2a02:1b8:10:234::2"])
     }
 
     @Test("no resolver in the DNS catalog comes from the one company GuardDog leaves out")
@@ -581,7 +763,7 @@ struct DNSActivityTests {
         #expect(small.entries(DNSLogQuery()).map(\.name) == ["m2.example.com", "m1.example.com"])
     }
 
-    @Test("the log's search covers names, apps and types; its filters show blocked, failed or unencrypted lookups")
+    @Test("the log's search covers names, apps and types; its filters show blocked lookups, errors (no answer, or the server's error) or unencrypted lookups")
     func query() {
         let activity = activity()
         activity.record(entry("www.example.com"))
@@ -589,17 +771,23 @@ struct DNSActivityTests {
         activity.record(entry("ads.example.net", .blocked("example.net"), encrypted: false))
         activity.record(entry("sync.example.org", app: F.syncTool, .failed("timed out"), encrypted: false))
         activity.record(entry("printer.local", app: nil, encrypted: false))
+        var servfail = entry("status.example.org", app: F.curl, .answered([]))
+        servfail.responseCode = 2
+        activity.record(servfail)
+        var missing = entry("old-mirror.example", app: F.curl, .noSuchName)
+        missing.responseCode = 3
+        activity.record(missing)
         func names(_ search: String = "", _ show: DNSLogQuery.Show = .all) -> [String] {
             activity.entries(DNSLogQuery(search: search, show: show)).map(\.name)
         }
-        #expect(names().count == 5)
+        #expect(names().count == 7)
+        #expect(names("", .errors) == ["status.example.org", "sync.example.org"], "no such domain is an answer, not an error")
         #expect(names("  EXAMPLE.net ") == ["ads.example.net", "imap.mail.example.net"])
         #expect(names("mail") == ["imap.mail.example.net"], "by name and by app")
         #expect(names("safari") == ["ads.example.net", "www.example.com"])
         #expect(names("aaaa") == ["imap.mail.example.net"])
         #expect(names("aa").isEmpty, "a type is matched whole")
         #expect(names("", .blocked) == ["ads.example.net"])
-        #expect(names("", .failed) == ["sync.example.org"])
         #expect(names("", .unencrypted) == ["printer.local", "sync.example.org"], "a blocked name never left the Mac")
         #expect(names("sync", .blocked).isEmpty)
     }
@@ -788,7 +976,9 @@ struct SampleDNSTests {
 
         settings.whenUnreachable = .fail
         let failing = SampleTraffic.dnsActivity(settings: settings, now: RuleFixtures.t0, blocked: Self.blocked)
-        let failed = failing.entries(DNSLogQuery(show: .failed, limit: 10_000))
+        let errors = failing.entries(DNSLogQuery(show: .errors, limit: 10_000))
+        let failed = errors.filter(\.outcome.isFailure)
+        #expect(errors.contains { $0.status == .serverError }, "the server's errors too")
         #expect(!failed.isEmpty && failing.report().fellBack == 0 && failing.report().failed == failed.count)
         #expect(failed.allSatisfy { $0.name == "sync.example.org" && $0.answeredBy == "Nobody" && $0.encrypted })
         #expect(!failing.entries(DNSLogQuery(show: .unencrypted, limit: 10_000)).contains { $0.outcome.isFailure })
@@ -797,11 +987,93 @@ struct SampleDNSTests {
     @Test("testing a server in the sample: one from the catalog answers, another can't be found, a bad one says why")
     func serverTest() {
         let quad9 = SampleTraffic.dnsSettings.servers[0]
-        #expect(SampleTraffic.dnsTest(quad9).succeeded)
+        #expect(SampleTraffic.dnsTest(quad9).succeeded && SampleTraffic.dnsTest(quad9).name == DNSTestName.wellKnown)
         var other = quad9
         other.catalogID = nil
         #expect(!SampleTraffic.dnsTest(other).succeeded)
         other.url = URL(string: "http://dns.example.net/dns-query")
         #expect(SampleTraffic.dnsTest(other).message == other.problem)
+    }
+
+    @Test("testing with a name in the sample: a made-up one doesn't exist, as it shouldn't; a typed one has an address, the same each time")
+    func serverTestNames() {
+        let quad9 = SampleTraffic.dnsSettings.servers[0]
+        let random = SampleTraffic.dnsTest(quad9, name: "k3j9x0q2m7ab.example.com")
+        #expect(random.succeeded && random.noSuchName && random.addresses.isEmpty && random.name == "k3j9x0q2m7ab.example.com")
+        let typed = SampleTraffic.dnsTest(quad9, name: "www.pugglesoft.com")
+        #expect(typed.succeeded && typed.addresses == ["198.51.100.40"])
+        let other = SampleTraffic.dnsTest(quad9, name: "news.example.org")
+        #expect(other.succeeded && other.addresses.count == 1 && other.addresses == SampleTraffic.dnsTest(quad9, name: "news.example.org").addresses)
+    }
+
+    @Test("the sample shows every figure: each server's connection, reuse and last failure, the second server's share, the servers asked unencrypted, a server's error in the log")
+    func figures() {
+        // Made up until now: the servers asked unencrypted are listed for an hour after their last lookup.
+        let now = Date()
+        let activity = SampleTraffic.dnsActivity(settings: SampleTraffic.dnsSettings, now: now, blocked: Self.blocked)
+        let report = activity.report()
+        #expect(report.successRate.map { $0 > 0.9 && $0 <= 1 } == true && report.answeredMilliseconds != nil && report.lastLookupAt != nil)
+        #expect(report.secondaryShare.map { $0 > 0 && $0 < 0.5 } == true)
+        for server in report.servers {
+            let connection = server.health.connection
+            #expect(connection?.tlsVersion == "TLS 1.3" && connection?.local?.hasPrefix("192.168.1.20:") == true && connection?.connectedAt != nil)
+            #expect(server.health.reuseRate.map { $0 > 0 && $0 < 1 } == true && server.health.lastLookupAt != nil)
+            #expect(server.health.status(at: now) == .answering)
+        }
+        #expect(report.servers[0].health.connection?.httpVersion == "HTTP/2" && report.servers[0].health.connection?.remote == "9.9.9.9:443")
+        #expect(report.servers[1].health.connection?.httpVersion == nil && report.servers[1].health.connection?.remote == "1.1.1.1:853")
+        #expect(report.servers.contains { $0.health.lastFailure != nil && $0.health.lastFailureAt != nil })
+        #expect(Set(report.plainServers.map(\.title)) == ["Network’s DNS · 192.168.1.1", "Exception’s server · 192.168.1.53"])
+        #expect(report.plainServers.allSatisfy { $0.health.connection?.remote?.hasSuffix(":53") == true && $0.health.reuseRate == 0 })
+        let entries = activity.entries(DNSLogQuery(limit: 10_000))
+        #expect(entries.contains { $0.status == .serverError } && entries.contains { $0.status == .noSuchName })
+        #expect(entries.contains { $0.answeredByTitle == "Exception’s server · 192.168.1.53" })
+        #expect(entries.filter { !$0.encrypted && !$0.outcome.isBlocked }.allSatisfy { $0.server != nil })
+        #expect(entries.allSatisfy { $0.milliseconds != nil })
+        #expect(SampleTraffic.dnsSettings.exceptions.contains { $0.hasServer } && SampleTraffic.dnsSettings.exceptions.contains { $0.profileID != nil })
+    }
+}
+
+// MARK: - Testing a server
+
+struct DNSTestNameTests {
+    @Test("a made-up name is new each time, twelve letters and digits under the example domain")
+    func random() {
+        let one = DNSTestName.random(), two = DNSTestName.random()
+        #expect(one != two && HostName.isPlausible(one) && DNSRouting.covers(DNSTestName.randomDomain, one))
+        let label = one.split(separator: ".")[0]
+        #expect(label.count == 12 && label.allSatisfy { ($0.isLowercase && $0.isASCII) || $0.isNumber })
+        #expect(DNSRouting.route(one, settings: SampleTraffic.dnsSettings, system: [SystemResolver(servers: ["192.168.1.1"])]) == .chosen,
+                "it goes where any lookup goes")
+    }
+
+    @Test("a typed name is trimmed, lowercased and written in Punycode; one that can't be a name is refused")
+    func typed() {
+        #expect(DNSTestName.ascii("  WWW.Example.COM. ") == "www.example.com")
+        #expect(DNSTestName.ascii("bücher.example") == "xn--bcher-kva.example")
+        for text in ["", "  ", "not a name", "localhost", "a..example.com", "-a.example.com", "http://example.com"] {
+            #expect(DNSTestName.ascii(text) == nil, "\(text)")
+        }
+    }
+
+    @Test("what a test's answer says: addresses, the name doesn't exist (as it should for a made-up name, not the well-known one), no address, or the server's error")
+    func reading() throws {
+        let found = DNSTestResult.reading(Data(DNSBytes.answer()), name: "www.example.com", milliseconds: 20, expectsName: true)
+        #expect(found.succeeded && found.addresses == ["192.0.2.7", "2001:db8::7"] && found.message == "The server answered." && !found.noSuchName)
+        #expect(found.milliseconds == 20 && found.name == "www.example.com")
+        let missing = Data(DNSBytes.answer(code: .nameError))
+        let madeUp = DNSTestResult.reading(missing, name: "k3j9x0q2m7ab.example.com", milliseconds: 30, expectsName: false)
+        #expect(madeUp.succeeded && madeUp.noSuchName && madeUp.message == "The server says k3j9x0q2m7ab.example.com doesn’t exist.")
+        let wellKnown = DNSTestResult.reading(missing, name: "example.com", milliseconds: 30, expectsName: true)
+        #expect(!wellKnown.succeeded && wellKnown.noSuchName)
+        let servfail = DNSTestResult.reading(Data(DNSBytes.answer(code: .serverFailure)), name: "example.com", milliseconds: 30, expectsName: true)
+        #expect(!servfail.succeeded && servfail.message == "The server couldn’t find an answer (SERVFAIL).")
+        let empty = try #require(DNSQuery(DNSQuery.make(name: "example.com", id: 7))).reply(.noError)
+        #expect(!DNSTestResult.reading(empty, name: "example.com", milliseconds: 5, expectsName: true).succeeded)
+        #expect(DNSTestResult.reading(empty, name: "example.com", milliseconds: 5, expectsName: true).message
+            == "The server answered, but gave no address for example.com.")
+        #expect(DNSTestResult.reading(empty, name: "x.example.com", milliseconds: 5, expectsName: false).succeeded)
+        let nonsense = DNSTestResult.reading(Data("nonsense".utf8), name: "example.com", milliseconds: 5, expectsName: true)
+        #expect(!nonsense.succeeded && nonsense.message == "The server’s answer isn’t a DNS message." && nonsense.milliseconds == nil)
     }
 }

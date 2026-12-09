@@ -18,6 +18,11 @@ final class AppModel {
     let isSample: Bool
     private(set) lazy var alerts = AlertPresenter(state: state, role: .app) { [weak self] destination in self?.show(destination) }
     private(set) lazy var actions = RuleActions(app: self)
+    /// How the rules list is searched and filtered.
+    let ruleList = RuleListOptions()
+    /// Sound and notification rules' cues, which the filter sends the app only while GuardDog Helper isn't running.
+    let chimes = TrafficChimes()
+    private(set) lazy var notifier = Notifier(records: isSample)
     private(set) var mainWindow: MainWindowController?
     /// Whether the Monitor is on screen: its traffic is then reported every second rather than every five.
     private var monitorVisible = false
@@ -47,7 +52,12 @@ final class AppModel {
             self?.monitor.clear()
             self?.state.detach()
         }
-        _ = alerts
+        alerts.onNewAlert = { [weak self] in self?.playAlertSound() }
+        alerts.passesAlerts = { [weak self] in (self?.settings.helper.skipsAlertsInFullScreen ?? false) && FullScreen.isAppInFront() }
+        #if DEBUG
+        // The self-test and snapshots play no sounds.
+        if isSample, DebugLaunchOptions.isAutomated { Chimes.shared.isSilent = true }
+        #endif
     }
 
     /// The real filter, installed from this app bundle.
@@ -109,6 +119,7 @@ final class AppModel {
             guard let self else { return }
             monitor.apply(events)
             state.apply(events)
+            cues(events)
             for case let .status(status) in events { setup.update(status) }
         }
         Task {
@@ -128,6 +139,32 @@ final class AppModel {
             if settings.helperAtLogin { helper.register() }
             if state.isLoaded, !state.settings.hasChosenMode { mainWindow?.chooseStartingMode() }
         }
+    }
+
+    /// "Play Sound" and "Show Notification" rules, while GuardDog Helper isn't running: played and shown as the
+    /// person's preferences (Settings ▸ Notifications) ask.
+    private func cues(_ events: [FilterEvent]) {
+        let preferences = settings.helper
+        // Tones that follow traffic go on only while sounds are on.
+        if preferences.playsSoundRules { chimes.apply(events) } else { chimes.stopAll() }
+        let cues = events.compactMap { event -> ConnectionCue? in if case let .cue(cue) = event { cue } else { nil } }
+        guard !cues.isEmpty else { return }
+        chimes.chimes.volume = Float(preferences.soundVolume)
+        for cue in cues {
+            switch cue.kind {
+            case .notification:
+                notifier.cue(cue, preferences: preferences)
+            case let .sound(id):
+                guard preferences.playsSoundRules else { continue }
+                chimes.cue(RuleSound.named(id), for: cue.facts.id, allowed: cue.allowed)
+            }
+        }
+    }
+
+    private func playAlertSound() {
+        let preferences = settings.helper
+        guard let id = preferences.alertSound else { return }
+        chimes.chimes.play(RuleSound.named(id), volume: Float(preferences.soundVolume), limited: false)
     }
 
     func monitorVisibilityChanged(_ visible: Bool) {

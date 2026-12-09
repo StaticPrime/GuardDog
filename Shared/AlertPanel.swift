@@ -33,6 +33,12 @@ final class AlertPresenter {
         didSet { update() }
     }
     private var controller: AlertPanelController?
+    /// Called as a new alert appears (the alert sound, Settings ▸ Notifications).
+    var onNewAlert: (() -> Void)?
+    /// Whether new alerts are passed to the fallback rather than shown (a full-screen app is in front, and the person
+    /// asked not to be interrupted then).
+    var passesAlerts: (() -> Bool)?
+    private var passed: Set<UUID> = []
 
     init(state: FilterState, role: ClientRole, show: @escaping (AppDestination) -> Void) {
         self.state = state
@@ -45,7 +51,17 @@ final class AlertPresenter {
     var panel: NSPanel? { controller?.isShowing == true ? controller?.panel : nil }
 
     func update() {
-        let mine = isEnabled ? state.alerts(for: role) : []
+        var mine = isEnabled ? state.alerts(for: role) : []
+        // Alerts not shown yet, passed while the person can't be interrupted.
+        let shown = model.alert.map { current in mine.contains { $0.id == current.id } } ?? false
+        if !shown, let passes = passesAlerts, mine.contains(where: { !passed.contains($0.id) }), passes() {
+            for alert in mine where passed.insert(alert.id).inserted {
+                let state = state
+                Task { try? await state.passAlert(alert.id) }
+            }
+            mine = []
+        }
+        passed.formIntersection(state.alerts.map(\.id))
         model.queue = mine
         guard let first = mine.first else {
             model.alert = nil
@@ -62,7 +78,10 @@ final class AlertPresenter {
         let controller = controller ?? AlertPanelController(model: model)
         self.controller = controller
         controller.show()
-        if isNew { controller.announce(first) }
+        if isNew {
+            controller.announce(first)
+            onNewAlert?()
+        }
     }
 }
 
@@ -71,7 +90,7 @@ final class AlertPresenter {
 @MainActor
 final class AlertModel {
     enum Section: String, CaseIterable {
-        case details = "Details", warnings = "Warnings", notes = "Notes"
+        case details = "Details", warnings = "Warnings", developer = "Developer", notes = "Notes"
     }
 
     let state: FilterState
@@ -91,6 +110,20 @@ final class AlertModel {
     var isMinimized = false
     var isBusy = false
     var problem: String?
+    /// What the app's developer says about its connections, read from the app; and the entry about this connection.
+    var policy: InternetAccessPolicy?
+    var policyEntry: InternetAccessPolicy.Connection?
+    /// Deny was chosen for a connection the developer says the app needs: the alert asks again, saying what stops
+    /// working.
+    var confirmingDenial = false
+    /// Don't warn about this app's connections again (Settings ▸ Alerts can reset it).
+    var silencesWarning = false
+    /// A click or key another program made up was ignored (Settings ▸ Security allows GUI scripting).
+    var ignoredInput = false
+    /// Shift answers Once and ⌥ answers Forever, while held.
+    var modifiers: NSEvent.ModifierFlags = []
+    /// The person's preferences, as the alert appeared.
+    @ObservationIgnored var preferences = HelperPreferences()
     @ObservationIgnored private var armTask: Task<Void, Never>?
 
     init(state: FilterState, show: @escaping (AppDestination) -> Void) {
@@ -102,11 +135,17 @@ final class AlertModel {
     func begin(_ alert: PendingAlert, settings: FilterSettings) {
         self.alert = alert
         remote = alert.defaultRemote(settings.defaultRemote)
-        onlyPort = false
+        onlyPort = settings.alertPreselectsPort && alert.facts.servicePort != nil && alert.facts.transport != .other
         lifetime = settings.defaultLifetime
-        inActiveProfile = true
+        inActiveProfile = settings.alertPreselectsActiveProfile
         notes = ""
+        preferences = HelperPreferences.load()
+        policy = alert.facts.app.appPath.flatMap { InternetAccessPolicy.load(appAt: URL(fileURLWithPath: $0)) }
+        policyEntry = policy?.connection(for: alert.facts)
         section = alert.warnings.isEmpty ? nil : .warnings
+        confirmingDenial = false
+        silencesWarning = false
+        ignoredInput = false
         problem = nil
         isArmed = false
         armTask?.cancel()
@@ -119,12 +158,57 @@ final class AlertModel {
 
     var waitingElsewhere: Int { max(0, queue.count - 1) }
 
-    /// Allow or Deny, as chosen.
+    /// The lifetime an answer has now: Once while Shift is held, Forever while ⌥ is, else as chosen.
+    var effectiveLifetime: AlertLifetime {
+        if modifiers.contains(.shift) { return .once }
+        if modifiers.contains(.option) { return .forever }
+        return lifetime
+    }
+
+    /// The warning the developer gave for denying this connection, unless the person turned this app's off.
+    var denyWarning: String? {
+        guard let warning = policyEntry?.denyConsequences, let alert, !preferences.silencedDenyWarnings.contains(alert.facts.app.key) else {
+            return nil
+        }
+        return warning
+    }
+
+    /// Allow or Deny, as chosen. Denying a connection its developer says the app needs asks once more.
     func answer(_ action: RuleAction) {
         guard let alert, isArmed, !isBusy else { return }
+        if action == .deny, !confirmingDenial, denyWarning != nil {
+            confirmingDenial = true
+            return
+        }
+        if action == .deny, confirmingDenial, silencesWarning {
+            var preferences = HelperPreferences.load()
+            if !preferences.silencedDenyWarnings.contains(alert.facts.app.key) { preferences.silencedDenyWarnings.append(alert.facts.app.key) }
+            preferences.save()
+            self.preferences = preferences
+        }
         let profile = inActiveProfile ? state.activeProfile?.id : nil
-        submit(AlertAnswer(alertID: alert.id, action: action, remote: remote, onlyPort: onlyPort, lifetime: lifetime, notes: notes,
+        submit(AlertAnswer(alertID: alert.id, action: action, remote: remote, onlyPort: onlyPort, lifetime: effectiveLifetime, notes: notes,
                            profileID: profile))
+    }
+
+    /// A click or key another program made up reached the alert: it's ignored, and the alert says so.
+    func ignoreSimulatedInput() {
+        ignoredInput = true
+    }
+
+    /// Whether made-up input may answer: Settings ▸ Security allows GUI scripting, or VoiceOver or Switch Control,
+    /// which answer through the same accessibility actions scripts use, is on.
+    var takesScriptedInput: Bool {
+        state.settings.security.allowsGUIScripting || NSWorkspace.shared.isVoiceOverEnabled || NSWorkspace.shared.isSwitchControlEnabled
+    }
+
+    /// An accessibility action pressed Allow or Deny: VoiceOver's, or a script's.
+    func accessibilityAnswer(_ action: RuleAction) {
+        guard takesScriptedInput else {
+            ignoreSimulatedInput()
+            return
+        }
+        answer(action)
     }
 
     /// What to do about a program whose code changed.
@@ -154,12 +238,23 @@ final class AlertModel {
         remote = choices[max(0, min(choices.count - 1, index + step))]
     }
 
-    /// A letter chose a lifetime or a scope: whether it meant anything.
+    /// Moves through how long the answer lasts (← →), in the menu's order.
+    func moveLifetime(by step: Int) {
+        let choices = AlertLifetime.allCases
+        guard let index = choices.firstIndex(of: lifetime) else { return }
+        lifetime = choices[max(0, min(choices.count - 1, index + step))]
+    }
+
+    /// A key chose a lifetime, a scope, a section or the profile: whether it meant anything.
     func handleKey(_ key: String) -> Bool {
         guard isArmed, let alert else { return false }
         switch key {
         case "1", "f": lifetime = .forever
         case "o": lifetime = .once
+        case "0": lifetime = .oneMinute
+        case "5": lifetime = .fiveMinutes
+        case "h": lifetime = .oneHour
+        case "t": lifetime = .oneDay
         case "q": lifetime = .untilQuit
         case "l": lifetime = .untilLogout
         case "r": lifetime = .untilRestart
@@ -168,9 +263,24 @@ final class AlertModel {
             if let domain = alert.remoteChoices.first(where: { if case .domain = $0 { true } else { false } }) { remote = domain }
         case "s":
             if let last = alert.remoteChoices.last { remote = last }
+        case "p":
+            guard state.activeProfile != nil else { return false }
+            inActiveProfile.toggle()
+        case "d": toggle(.details)
+        case "w":
+            guard !alert.warnings.isEmpty else { return false }
+            toggle(.warnings)
+        case "i":
+            guard policy != nil else { return false }
+            toggle(.developer)
+        case "c": toggle(.notes)
         default: return false
         }
         return true
+    }
+
+    private func toggle(_ shown: Section) {
+        section = section == shown ? nil : shown
     }
 }
 
@@ -181,6 +291,7 @@ final class AlertPanelController: NSWindowController {
     let panel: KeyablePanel
     private(set) var isShowing = false
     private var keyMonitor: Any?
+    private var flagsMonitor: Any?
 
     static let width: CGFloat = 460
     static let margin: CGFloat = 16
@@ -204,6 +315,8 @@ final class AlertPanelController: NSWindowController {
         // A borderless panel is otherwise just a window to VoiceOver: a dialog is something waiting for an answer.
         panel.setAccessibilitySubrole(.dialog)
         super.init(window: panel)
+        panel.acceptsSimulatedInput = { [weak model] in model?.takesScriptedInput ?? false }
+        panel.onSimulatedInput = { [weak model] in model?.ignoreSimulatedInput() }
         let host = NSHostingView(rootView: AlertPanelView(model: model))
         host.sizingOptions = [.intrinsicContentSize]
         panel.contentView = host
@@ -246,6 +359,9 @@ final class AlertPanelController: NSWindowController {
         panel.orderOut(nil)
         if let keyMonitor { NSEvent.removeMonitor(keyMonitor) }
         keyMonitor = nil
+        if let flagsMonitor { NSEvent.removeMonitor(flagsMonitor) }
+        flagsMonitor = nil
+        model.modifiers = []
     }
 
     /// The panel as tall as what it shows, in the top right corner of the screen (where notifications appear).
@@ -258,31 +374,52 @@ final class AlertPanelController: NSWindowController {
         if panel.frame != frame { panel.setFrame(frame, display: true) }
     }
 
-    /// ⌘. to deny; the letters that choose a lifetime or a scope, and ↑ ↓, never while the notes are being written.
+    /// ⌘. to deny; Shift-Return and Shift-Esc for once, ⌥-Return and ⌥-Esc for ever; the keys that choose a lifetime,
+    /// a scope, a section or the profile, and the arrows (with or without ⌘), never while the notes are being written.
     private func startKeys() {
         keyMonitor = NSEvent.addLocalMonitorForEvents(matching: .keyDown) { [weak self] event in
             let handled = MainActor.assumeIsolated { () -> Bool in
                 guard let self, event.window === self.panel else { return false }
+                let flags = event.modifierFlags.intersection([.command, .control, .option, .shift])
                 // ⌘. denies, as Esc does, even while the notes are being written.
-                if event.modifierFlags.contains(.command), event.charactersIgnoringModifiers == ".", !self.model.isMinimized {
+                if flags == .command, event.charactersIgnoringModifiers == ".", !self.model.isMinimized {
                     self.model.answer(.deny)
                     return true
                 }
+                // Return and Esc with Shift (once) or ⌥ (for ever): plain ones are the buttons' own.
+                if !self.model.isMinimized, flags == .shift || flags == .option,
+                   [36, 76, 53].contains(event.keyCode), self.model.preferences.confirmsWithReturnAndEscape {
+                    self.model.modifiers = flags
+                    self.model.answer(event.keyCode == 53 ? .deny : .allow)
+                    return true
+                }
                 guard !(self.panel.firstResponder is NSTextView) else { return false }
-                if event.modifierFlags.contains(.command), event.charactersIgnoringModifiers == "m" {
+                if flags == .command, event.charactersIgnoringModifiers == "m" {
                     self.model.isMinimized.toggle()
                     return true
                 }
-                guard event.modifierFlags.intersection([.command, .control, .option]).isEmpty else { return false }
+                guard flags.isEmpty || flags == .command else { return false }
                 switch event.keyCode {
                 case 126: self.model.moveRemote(by: -1); return true
                 case 125: self.model.moveRemote(by: 1); return true
+                case 123: self.model.moveLifetime(by: -1); return true
+                case 124: self.model.moveLifetime(by: 1); return true
                 default: break
                 }
+                guard flags.isEmpty else { return false }
                 if let key = event.charactersIgnoringModifiers?.lowercased(), self.model.handleKey(key) { return true }
                 return false
             }
             return handled ? nil : event
+        }
+        // The buttons say what Shift and ⌥ do while they're held.
+        flagsMonitor = NSEvent.addLocalMonitorForEvents(matching: .flagsChanged) { [weak self] event in
+            MainActor.assumeIsolated {
+                guard let self, event.window === self.panel else { return }
+                let flags = event.modifierFlags.intersection([.shift, .option])
+                if self.model.modifiers != flags { self.model.modifiers = flags }
+            }
+            return event
         }
     }
 }
@@ -301,6 +438,34 @@ final class KeyablePanel: NSPanel {
 
     override var canBecomeKey: Bool { !Self.isAutomated }
     override var canBecomeMain: Bool { false }
+
+    /// Whether clicks and keys another program made up may answer (Settings ▸ Security's GUI scripting).
+    var acceptsSimulatedInput: () -> Bool = { false }
+    /// Told when one was ignored.
+    var onSimulatedInput: () -> Void = {}
+
+    /// Clicks and keys another program posted (GUI scripting, remote control) are dropped unless allowed: a program
+    /// mustn't answer an alert for the person. Events from the keyboard, mouse or trackpad carry no posting process.
+    override func sendEvent(_ event: NSEvent) {
+        if Self.answers(event), Self.isSimulated(event), !acceptsSimulatedInput() {
+            onSimulatedInput()
+            return
+        }
+        super.sendEvent(event)
+    }
+
+    private static func answers(_ event: NSEvent) -> Bool {
+        switch event.type {
+        case .keyDown, .leftMouseDown, .leftMouseUp, .rightMouseDown, .otherMouseDown: true
+        default: false
+        }
+    }
+
+    static func isSimulated(_ event: NSEvent) -> Bool {
+        guard let cgEvent = event.cgEvent else { return false }
+        let poster = cgEvent.getIntegerValueField(.eventSourceUnixProcessID)
+        return poster != 0 && poster != Int64(getpid())
+    }
 }
 
 // MARK: - The alert
@@ -426,11 +591,52 @@ private struct AlertContent: View {
         }
         let name = appName
         menu.addItem(closureMenuItem("Copy Name") { copy(name) })
+        menu.addItem(closureMenuItem("Search the Web for “\(name)”") { WebSearch.search(name) })
         menu.addItem(.separator())
         let model = model
         menu.addItem(closureMenuItem("Show in GuardDog") { model.show(.monitor) })
         menu.addItem(closureMenuItem("Show Rules") { model.show(.rules) })
+        let running = runningApp
+        if running != nil || facts.app.appPath != nil {
+            menu.addItem(.separator())
+            if let running {
+                menu.addItem(closureMenuItem("Bring \(name) to the Front") { running.activate() })
+                menu.addItem(closureMenuItem("Quit \(name)…") { Self.quit(running, name: name, force: false) })
+                menu.addItem(closureMenuItem("Force Quit \(name)…") { Self.quit(running, name: name, force: true) })
+            } else if let path = facts.app.appPath {
+                menu.addItem(closureMenuItem("Open \(name)") { NSWorkspace.shared.openApplication(at: URL(fileURLWithPath: path), configuration: .init()) })
+            }
+        }
         menu.popUp(positioning: nil, at: NSEvent.mouseLocation, in: nil)
+    }
+
+    /// The app, if it's running: the one at the app's path, else the process that connected.
+    private var runningApp: NSRunningApplication? {
+        if let path = facts.app.appPath {
+            return NSWorkspace.shared.runningApplications.first { $0.bundleURL?.standardizedFileURL.path == path }
+        }
+        return NSRunningApplication(processIdentifier: pid_t(facts.pid))
+    }
+
+    /// Asks first: quitting loses what the app hasn't saved, force quitting even more so.
+    private static func quit(_ app: NSRunningApplication, name: String, force: Bool) {
+        let alert = NSAlert()
+        alert.messageText = force ? "Force quit \(name)?" : "Quit \(name)?"
+        alert.informativeText = force
+            ? "\(name) stops at once, without saving what it hasn’t saved."
+            : "\(name) is asked to quit, as if you chose Quit in it. It may ask to save first."
+        alert.addButton(withTitle: force ? "Force Quit" : "Quit")
+        alert.addButton(withTitle: "Cancel")
+        if force { alert.buttons.first?.hasDestructiveAction = true }
+        NSApp.activate()
+        guard alert.runModal() == .alertFirstButtonReturn else { return }
+        let done = force ? app.forceTerminate() : app.terminate()
+        if !done {
+            let failed = NSAlert()
+            failed.messageText = "\(name) couldn’t be quit."
+            failed.informativeText = "macOS didn’t let GuardDog quit it. Quit it in the app itself, or with Activity Monitor."
+            failed.runModal()
+        }
     }
 
     private var detailLine: String {
@@ -501,7 +707,7 @@ private struct AlertContent: View {
             HStack(spacing: 4) {
                 ForEach(AlertModel.Section.allCases, id: \.self) { section in
                     let count = section == .warnings ? alert.warnings.count : 0
-                    if section != .warnings || count > 0 {
+                    if (section != .warnings || count > 0) && (section != .developer || model.policy != nil) {
                         BarButton(title: count > 0 ? "\(section.rawValue) (\(count))" : section.rawValue, symbol: Self.symbol(section),
                                   help: model.section == section ? "Hide \(section.rawValue)" : "Show \(section.rawValue)",
                                   isOn: model.section == section) {
@@ -516,6 +722,7 @@ private struct AlertContent: View {
             switch model.section {
             case .details?: details.padding(.horizontal, 16).padding(.bottom, 12)
             case .warnings?: warnings.padding(.horizontal, 16).padding(.bottom, 12)
+            case .developer?: developer.padding(.horizontal, 16).padding(.bottom, 12)
             case .notes?: notesField.padding(.horizontal, 16).padding(.bottom, 12)
             case nil: EmptyView()
             }
@@ -526,12 +733,18 @@ private struct AlertContent: View {
         switch section {
         case .details: "info.circle"
         case .warnings: "exclamationmark.triangle"
+        case .developer: "person.text.rectangle"
         case .notes: "note.text"
         }
     }
 
     private var details: some View {
         VStack(alignment: .leading, spacing: 4) {
+            // What a well-known server is, from the notes inside GuardDog (nothing is looked up online).
+            if let host = facts.remoteHostname, let note = ServerNotes.note(for: host) {
+                PropertyRow(label: "The server", value: note.about)
+                if let denied = note.ifDenied { PropertyRow(label: "If denied", value: denied) }
+            }
             PropertyRow(label: alert.addresses.count > 1 ? "Addresses" : "Address", value: alert.addresses.joined(separator: "\n"), monospaced: true)
             if let host = facts.remoteHostname, DomainName.isInternational(host) { PropertyRow(label: "Written as", value: host, monospaced: true) }
             identityRows(facts.app)
@@ -542,7 +755,18 @@ private struct AlertContent: View {
                 PropertyRow(label: "Via", value: via.displayName)
                 identityRows(via)
             }
+            if let words = searchWords {
+                Button("Search the Web for “\(words)”") { WebSearch.search(words) }
+                    .controlSize(.small)
+                    .help("Searches with the search engine chosen in Safari’s settings")
+                    .padding(.top, 4)
+            }
         }
+    }
+
+    /// What Search the Web looks for: the server's name, else its address.
+    private var searchWords: String? {
+        facts.remoteHostname ?? alert.addresses.first
     }
 
     @ViewBuilder private func identityRows(_ identity: ProcessIdentity) -> some View {
@@ -588,6 +812,35 @@ private struct AlertContent: View {
         }
     }
 
+    /// What the app's developer says about its connections (its Internet Access Policy), as plain text.
+    @ViewBuilder private var developer: some View {
+        if let policy = model.policy {
+            VStack(alignment: .leading, spacing: 6) {
+                if let entry = model.policyEntry {
+                    PropertyRow(label: "Why", value: entry.purpose.isEmpty ? "The developer doesn’t say." : entry.purpose)
+                    if let consequences = entry.denyConsequences {
+                        PropertyRow(label: "If denied", value: consequences, tint: Theme.warning)
+                    }
+                } else {
+                    Text("The developer’s policy doesn’t mention this connection.")
+                        .font(.gd(12))
+                        .foregroundStyle(Theme.warning)
+                }
+                if let about = policy.applicationDescription { PropertyRow(label: "About the app", value: about) }
+                if let name = policy.developerName { PropertyRow(label: "Developer", value: name) }
+                if let website = policy.website {
+                    LabeledContent("Website") {
+                        Link(website.host() ?? website.absoluteString, destination: website).font(.gd(12))
+                    }
+                    .font(.gd(12))
+                }
+                Text("Written by the app’s developer and kept inside the app. GuardDog shows it as it is.")
+                    .font(.gd(11))
+                    .foregroundStyle(Theme.textTertiary)
+            }
+        }
+    }
+
     private var notesField: some View {
         TextField("Notes, kept with the rule", text: $model.notes, axis: .vertical)
             .lineLimit(2...4)
@@ -597,24 +850,73 @@ private struct AlertContent: View {
 
     // MARK: Footer
 
-    private var footer: some View {
-        HStack(spacing: 8) {
-            if let problem = model.problem {
-                Text(problem).font(.gd(11.5)).foregroundStyle(Theme.danger).lineLimit(2)
-            } else if model.waitingElsewhere > 0 {
-                Label("\(model.waitingElsewhere) more waiting", systemImage: "tray.full")
+    @ViewBuilder private var footer: some View {
+        if model.confirmingDenial, let warning = model.denyWarning {
+            denialWarning(warning)
+        } else {
+            answerButtons
+        }
+    }
+
+    /// The buttons, saying "Once" while Shift is held and "Forever" while ⌥ is.
+    private var answerButtons: some View {
+        let keys = model.preferences.confirmsWithReturnAndEscape
+        let suffix = model.modifiers.contains(.shift) ? " Once" : (model.modifiers.contains(.option) ? " Forever" : "")
+        return VStack(alignment: .leading, spacing: 6) {
+            if model.ignoredInput {
+                Label("GuardDog ignored a click or key another program made. Settings ▸ Security can allow GUI scripting.",
+                      systemImage: "hand.raised")
                     .font(.gd(11.5))
-                    .foregroundStyle(Theme.textSecondary)
+                    .foregroundStyle(Theme.warning)
+                    .fixedSize(horizontal: false, vertical: true)
             }
-            Spacer()
-            Button("Deny") { model.answer(.deny) }
-                .keyboardShortcut(.cancelAction)
-                .controlSize(.large)
-                .help("Deny (Esc or ⌘.)")
-            Button("Allow") { model.answer(.allow) }
-                .keyboardShortcut(.defaultAction)
-                .controlSize(.large)
-                .help("Allow (Return)")
+            HStack(spacing: 8) {
+                if let problem = model.problem {
+                    Text(problem).font(.gd(11.5)).foregroundStyle(Theme.danger).lineLimit(2)
+                } else if model.waitingElsewhere > 0 {
+                    Label("\(model.waitingElsewhere) more waiting", systemImage: "tray.full")
+                        .font(.gd(11.5))
+                        .foregroundStyle(Theme.textSecondary)
+                }
+                Spacer()
+                Button("Deny" + suffix) { model.answer(.deny) }
+                    .keyboardShortcut(keys ? .cancelAction : nil)
+                    .controlSize(.large)
+                    .help(keys ? "Deny (Esc or ⌘.; with Shift, once; with ⌥, forever)" : "Deny (⌘.)")
+                    .accessibilityAction { model.accessibilityAnswer(.deny) }
+                Button("Allow" + suffix) { model.answer(.allow) }
+                    .keyboardShortcut(keys ? .defaultAction : nil)
+                    .controlSize(.large)
+                    .help(keys ? "Allow (Return; with Shift, once; with ⌥, forever)" : "Allow")
+                    .accessibilityAction { model.accessibilityAnswer(.allow) }
+            }
+        }
+        .disabled(!model.isArmed)
+    }
+
+    /// Deny was chosen for a connection the developer says the app needs: what stops working, and Deny Anyway.
+    private func denialWarning(_ warning: String) -> some View {
+        VStack(alignment: .leading, spacing: 8) {
+            Label {
+                VStack(alignment: .leading, spacing: 3) {
+                    Text("\(appName)’s developer says denying this connection means:").font(.gd(12, .semibold))
+                    Text(warning).font(.gd(12)).foregroundStyle(Theme.textSecondary).fixedSize(horizontal: false, vertical: true)
+                }
+            } icon: {
+                Image(systemName: "exclamationmark.triangle.fill").foregroundStyle(Theme.warning)
+            }
+            HStack(spacing: 8) {
+                Toggle("Don’t warn about \(appName) again", isOn: $model.silencesWarning)
+                    .font(.gd(11.5))
+                    .toggleStyle(.checkbox)
+                Spacer()
+                Button("Cancel") { model.confirmingDenial = false }
+                    .keyboardShortcut(.cancelAction)
+                Button("Deny Anyway") { model.answer(.deny) }
+                    .keyboardShortcut(.defaultAction)
+                    .accessibilityAction { model.accessibilityAnswer(.deny) }
+            }
+            .controlSize(.large)
         }
         .disabled(!model.isArmed)
     }

@@ -65,6 +65,10 @@ final class MainWindowController: NSWindowController, NSWindowDelegate, NSToolba
         window.toolbarStyle = .unified
         if !Self.remembersLayout || !window.setFrameUsingName(Self.frameAutosaveName) { window.center() }
         if Self.remembersLayout { window.setFrameAutosaveName(Self.frameAutosaveName) }
+        window.level = app.settings.floatsOnTop ? .floating : .normal
+        // What the Monitor's filter bar and chart need from the rules and settings.
+        app.monitor.currentRules = { [weak state = app.state] in state?.compiled }
+        app.monitor.historyDays = { [weak state = app.state] in state?.settings.historyRetention.days ?? 366 }
 
         follow(self, read: { controller in
             _ = controller.app.setup.state
@@ -334,6 +338,29 @@ final class MainWindowController: NSWindowController, NSWindowDelegate, NSToolba
         app.monitor.sidebar = .rules(.all)
     }
 
+    /// Connection ▸ Show Recently Used Rules (⌥⌘R, with Show Rules): the rules that decided what's chosen, chosen in the
+    /// rules list.
+    @objc func showRecentlyUsedRulesForSelection(_ sender: Any?) {
+        guard let node = selectedNode else { return }
+        actions.showRecentlyUsedRules(node.verdicts, app: node.scope.app.flatMap { app.monitor.identity($0) })
+    }
+
+    /// Connection ▸ Delete Rule…: the rules that decided what's chosen, after asking.
+    @objc func deleteRuleForSelection(_ sender: Any?) {
+        guard let node = selectedNode else { return }
+        let rules = actions.decidingRules(node.verdicts)
+        if !rules.isEmpty { actions.delete(rules.map(\.id)) }
+    }
+
+    /// Connection ▸ Reset…: the rules about nothing but what's chosen deleted, after asking, so GuardDog asks again.
+    @objc func resetSelection(_ sender: Any?) { actions.reset(monitorSelection) }
+
+    /// Connection ▸ Show in Blocklist: the list with the entry that denied what's chosen.
+    @objc func showSelectionInBlocklist(_ sender: Any?) {
+        guard let entry = selectedNode?.verdicts.entries.first else { return }
+        actions.showInBlocklist(entry)
+    }
+
     /// Connection ▸ Focus on This (⌥⌘F): the search, narrowed to what's chosen.
     @objc func focusOnSelection(_ sender: Any?) { content.list.focusOnSelection() }
 
@@ -381,6 +408,22 @@ final class MainWindowController: NSWindowController, NSWindowDelegate, NSToolba
         content.list.sort(by: order)
     }
 
+    /// View ▸ From Now (⌘K): only what happens from now on is listed; chosen again, everything.
+    @objc func toggleFromNow(_ sender: Any?) {
+        if app.monitor.sidebar.isRules { app.monitor.sidebar = .allConnections }
+        app.monitor.toggleFromNow()
+    }
+
+    /// View ▸ Zoom In (⌘+) and Zoom Out (⌘−): the chart's next shorter or longer page.
+    @objc func zoomIn(_ sender: Any?) { app.monitor.zoom(in: true) }
+    @objc func zoomOut(_ sender: Any?) { app.monitor.zoom(in: false) }
+
+    /// Window ▸ Float on Top: the window stays above other apps' windows, and does next time too.
+    @objc func toggleFloatOnTop(_ sender: Any?) {
+        app.settings.floatsOnTop.toggle()
+        window?.level = app.settings.floatsOnTop ? .floating : .normal
+    }
+
     /// View ▸ Monitor (⌘1), Rules (⌘2), To Review (⌘3).
     @objc func showMonitor(_ sender: Any?) { app.monitor.sidebar = .allConnections }
     @objc func showRules(_ sender: Any?) {
@@ -419,7 +462,7 @@ final class MainWindowController: NSWindowController, NSWindowDelegate, NSToolba
     /// The first time the filter runs: how GuardDog should start.
     func chooseStartingMode() {
         guard let window, window.attachedSheet == nil else { return }
-        ModeChoiceSheet.show(over: window, state: app.state, actions: actions)
+        ModeChoiceSheet.show(over: window, state: app.state, actions: actions, isSample: app.isSample)
     }
 
     /// View ▸ Show Inspector (⌃⌘I) and the toolbar's Inspector button.
@@ -475,6 +518,22 @@ final class MainWindowController: NSWindowController, NSWindowDelegate, NSToolba
             return actions.rule(for: selection, action: .hide, duration: nil) != nil
         case #selector(showRulesForSelection(_:)):
             return running && monitorSelection?.app != nil
+        case #selector(showRecentlyUsedRulesForSelection(_:)):
+            return running && selectedNode?.verdicts.ruleIDs.isEmpty == false
+        case #selector(deleteRuleForSelection(_:)):
+            return running && selectedNode.map { !actions.decidingRules($0.verdicts).isEmpty } == true
+        case #selector(resetSelection(_:)):
+            return running && monitorSelection.map { !actions.resetRules(for: $0).isEmpty } == true
+        case #selector(showSelectionInBlocklist(_:)):
+            return running && selectedNode?.verdicts.entries.isEmpty == false
+        case #selector(toggleFromNow(_:)):
+            return app.setup.state.isRunning
+        case #selector(zoomIn(_:)):
+            return app.setup.state.isRunning && !app.monitor.sidebar.isRules && app.monitor.canZoomIn
+        case #selector(zoomOut(_:)):
+            return app.setup.state.isRunning && !app.monitor.sidebar.isRules && app.monitor.canZoomOut
+        case #selector(toggleFloatOnTop(_:)):
+            return true
         case #selector(focusOnSelection(_:)):
             return monitorSelection != nil && monitorSelection?.group == nil
         case #selector(removeSelectionFromList(_:)):
@@ -534,6 +593,11 @@ final class MainWindowController: NSWindowController, NSWindowDelegate, NSToolba
         case #selector(groupByCountry(_:)): menuItem.state = app.monitor.grouping == .country ? .on : .off
         case #selector(sortConnections(_:)): menuItem.state = (menuItem.representedObject as? String) == app.monitor.order.rawValue ? .on : .off
         case #selector(copySelectionAddresses(_:)): menuItem.title = selectedAddresses.count > 1 ? "IP Addresses" : "IP Address"
+        case #selector(toggleFromNow(_:)): menuItem.state = app.monitor.fromNow != nil ? .on : .off
+        case #selector(toggleFloatOnTop(_:)): menuItem.state = app.settings.floatsOnTop ? .on : .off
+        case #selector(deleteRuleForSelection(_:)):
+            let count = selectedNode.map { actions.decidingRules($0.verdicts).count } ?? 0
+            menuItem.title = count > 1 ? "Delete \(count) Rules…" : "Delete Rule…"
         default: break
         }
         return canPerform(menuItem.action)

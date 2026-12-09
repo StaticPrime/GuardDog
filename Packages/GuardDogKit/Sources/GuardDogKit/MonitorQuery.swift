@@ -122,6 +122,8 @@ public struct SearchQuery: Hashable, Sendable {
 /// Which connections the Monitor's filter bar lets through, by what was decided about them.
 public enum VerdictFilter: String, CaseIterable, Sendable {
     case all, allowed, denied, toReview
+    /// Connections a rule plays a sound or shows a notification for.
+    case told
 
     public var title: String {
         switch self {
@@ -129,6 +131,7 @@ public enum VerdictFilter: String, CaseIterable, Sendable {
         case .allowed: "Allowed"
         case .denied: "Denied"
         case .toReview: "To Review"
+        case .told: "Sound or Notification"
         }
     }
 }
@@ -144,34 +147,44 @@ public struct MonitorFilter: Hashable, Sendable {
     public var showOtherUsers: Bool
     /// The user whose connections are this person's own.
     public var currentUser: UInt32?
+    /// Connections network extensions made (VPN, proxy and filter providers), which mostly carry other apps' traffic
+    /// again; `networkExtensions` are those apps' keys.
+    public var showNetworkExtensions: Bool
+    public var networkExtensions: Set<String>
 
     public init(search: SearchQuery = SearchQuery(""), direction: FlowDirection? = nil, verdict: VerdictFilter = .all,
-                showLocalNetwork: Bool = true, showOtherUsers: Bool = true, currentUser: UInt32? = nil) {
+                showLocalNetwork: Bool = true, showOtherUsers: Bool = true, currentUser: UInt32? = nil,
+                showNetworkExtensions: Bool = true, networkExtensions: Set<String> = []) {
         self.search = search
         self.direction = direction
         self.verdict = verdict
         self.showLocalNetwork = showLocalNetwork
         self.showOtherUsers = showOtherUsers
         self.currentUser = currentUser
+        self.showNetworkExtensions = showNetworkExtensions
+        self.networkExtensions = networkExtensions
     }
 
     /// Whether anything is filtered out besides the search.
     public var isNarrowed: Bool {
-        direction != nil || verdict != .all || !showLocalNetwork || !showOtherUsers
+        direction != nil || verdict != .all || !showLocalNetwork || !showOtherUsers || !showNetworkExtensions
     }
 
-    /// The hosts that pass. `needsReview` says whether a rule is listed under To Review.
+    /// The hosts that pass. `needsReview` says whether a rule is listed under To Review; `tells`, whether a rule plays a
+    /// sound or shows a notification for a host's connections.
     public func apply(_ hosts: [HostSummary], identities: [String: ProcessIdentity],
-                      needsReview: (UUID) -> Bool = { _ in false }) -> [HostSummary] {
+                      needsReview: (UUID) -> Bool = { _ in false }, tells: (HostSummary) -> Bool = { _ in false }) -> [HostSummary] {
         hosts.filter { host in
             if let direction, host.direction != direction { return false }
             if !showLocalNetwork, host.group == .localNetwork { return false }
             if !showOtherUsers, let currentUser, !host.userIDs.isEmpty, !host.userIDs.contains(currentUser) { return false }
+            if !showNetworkExtensions, networkExtensions.contains(host.app) { return false }
             switch verdict {
             case .all: break
             case .allowed: if host.verdicts.allowed == 0 { return false }
             case .denied: if host.verdicts.denied == 0 { return false }
             case .toReview: if !host.verdicts.ruleIDs.contains(where: needsReview) { return false }
+            case .told: if !tells(host) { return false }
             }
             return search.isEmpty || search.matches(host, app: identities[host.app])
         }
@@ -392,6 +405,7 @@ public enum TrafficTree {
             case .traffic where a.sent + a.received != b.sent + b.received: return a.sent + a.received > b.sent + b.received
             case .connections where a.totalConnections != b.totalConnections: return a.totalConnections > b.totalConnections
             case .lastActivity where a.lastActivity != b.lastActivity: return a.lastActivity > b.lastActivity
+            case .denials where a.verdicts.denied != b.verdicts.denied: return a.verdicts.denied > b.verdicts.denied
             default: return TrafficLedger.byName(sortName(a, names), sortName(b, names), a.id, b.id)
             }
         }

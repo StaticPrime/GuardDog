@@ -80,12 +80,17 @@ public struct BackupInfo: Codable, Hashable, Sendable, Identifiable {
     }
 
     public var id: String { name }
+
+    /// Whether it holds what was in place just before the last restore.
+    public var isBeforeRestore: Bool { name == BackupStore.beforeRestoreName }
 }
 
-/// The filter's own backups, one a day, the last seven kept.
+/// The filter's own backups, one a day, the last seven kept, and what was in place before the last restore.
 public struct BackupStore: Sendable {
     public let directory: URL
     public static let kept = 7
+    /// What was in place before the last restore, so a restore can be undone; the next restore replaces it.
+    public static let beforeRestoreName = "GuardDog Before Restore.\(FilterBackup.fileExtension)"
 
     public init(directory: URL) {
         self.directory = directory
@@ -119,9 +124,15 @@ public struct BackupStore: Sendable {
     public func write(_ backup: FilterBackup, now: Date) throws {
         try FileManager.default.createDirectory(at: directory, withIntermediateDirectories: true, attributes: [.posixPermissions: 0o700])
         try backup.encoded().write(to: directory.appendingPathComponent(name(for: now)), options: [.atomic])
-        for old in list().dropFirst(Self.kept) {
+        for old in list().filter({ !$0.isBeforeRestore }).dropFirst(Self.kept) {
             try? FileManager.default.removeItem(at: directory.appendingPathComponent(old.name))
         }
+    }
+
+    /// Keeps what's in place before a restore replaces it; it doesn't count among the seven.
+    public func writeBeforeRestore(_ backup: FilterBackup) throws {
+        try FileManager.default.createDirectory(at: directory, withIntermediateDirectories: true, attributes: [.posixPermissions: 0o700])
+        try backup.encoded().write(to: directory.appendingPathComponent(Self.beforeRestoreName), options: [.atomic])
     }
 
     public func read(_ name: String) throws -> FilterBackup {

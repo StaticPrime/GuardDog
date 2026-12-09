@@ -1,10 +1,13 @@
+import AppKit
 import GuardDogKit
 import SwiftUI
 
 /// The log: one line for each connection that started in the time shown, newest first, for what's chosen in the list
-/// and what passes the filter. While it shows now, it keeps up.
+/// and what passes the filter. While it shows now, it keeps up. Choosing a line shows that connection in the inspector;
+/// its menu decides about it, copies it or narrows the search to it.
 struct ConnectionLogView: View {
     let monitor: MonitorModel
+    let actions: RuleActions
 
     var body: some View {
         VStack(spacing: 0) {
@@ -21,7 +24,7 @@ struct ConnectionLogView: View {
                 EmptyStateView(symbol: "list.bullet.rectangle", title: "No Connections",
                                message: "Connections that start in the time shown are listed here.")
             } else {
-                Table(monitor.log) {
+                Table(monitor.log, selection: chosen) {
                     TableColumn("Time") { entry in
                         Text(entry.started.formatted(date: entry.started < Calendar.current.startOfDay(for: Date()) ? .abbreviated : .omitted,
                                                      time: .standard))
@@ -67,10 +70,64 @@ struct ConnectionLogView: View {
                 }
                 .tableStyle(.inset(alternatesRowBackgrounds: true))
                 .environment(\.defaultMinListRowHeight, 20)
+                .contextMenu(forSelectionType: LoggedConnection.ID.self) { ids in
+                    menu(for: monitor.log.filter { ids.contains($0.id) })
+                }
                 .accessibilityLabel("Connection log")
             }
         }
         .background(Theme.surface)
+    }
+
+    /// The line chosen, which the inspector shows.
+    private var chosen: Binding<LoggedConnection.ID?> {
+        Binding(get: { monitor.logChoice?.id },
+                set: { id in monitor.logChoice = id.flatMap { id in monitor.log.first { $0.id == id } } })
+    }
+
+    /// A line's menu: Allow and Deny like the list's, Copy Line, Copy Host Name, Copy IP Address, Focus on This, and Search
+    /// the Web for the host and for the app. Several lines: Copy Lines.
+    @ViewBuilder
+    private func menu(for entries: [LoggedConnection]) -> some View {
+        if entries.count == 1, let entry = entries.first {
+            if actions.rule(for: entry, action: .allow, duration: nil) != nil {
+                ForEach([RuleAction.allow, .deny], id: \.self) { action in
+                    Menu(action.title) {
+                        Button("Forever") { actions.decide(entry, action) }
+                        Button("For 5 Minutes") { actions.decide(entry, action, duration: 300) }
+                        Button("For 1 Hour") { actions.decide(entry, action, duration: 3_600) }
+                        Button("Until Logout") { actions.decide(entry, action, untilLogout: true) }
+                    }
+                }
+                Divider()
+            }
+            Button("Copy Line") { Self.copy(CommandLineTool.logLine(entry)) }
+            if IPAddress(entry.key.name) == nil {
+                Button("Copy Host Name") { Self.copy(entry.key.name) }
+            }
+            if let address = entry.remote?.address {
+                Button("Copy IP Address") { Self.copy(address) }
+            }
+            Divider()
+            Button("Focus on This") {
+                let name = entry.key.name
+                let token = IPAddress(name) == nil ? "host:\(name)" : "ip:\(name)"
+                NSApp.sendAction(#selector(MainWindowController.searchFor(_:)), to: nil, from: token as NSString)
+            }
+            Divider()
+            let host = DomainName.unicode(entry.key.name)
+            Button("Search the Web for “\(ConnectionListController.short(host, 40))”") { WebSearch.search(host) }
+            if !entry.app.isUnknown {
+                Button("Search the Web for “\(ConnectionListController.short(entry.app.displayName, 40))”") { WebSearch.search(entry.app.displayName) }
+            }
+        } else if !entries.isEmpty {
+            Button("Copy \(entries.count) Lines") { Self.copy(CommandLineTool.logText(entries)) }
+        }
+    }
+
+    private static func copy(_ text: String) {
+        NSPasteboard.general.clearContents()
+        NSPasteboard.general.setString(text, forType: .string)
     }
 
     private var title: String {
@@ -78,6 +135,7 @@ struct ConnectionLogView: View {
         let what = count == 1_000 ? "The newest 1,000 connections" : (count == 1 ? "1 connection" : "\(count) connections")
         if let range = monitor.chosenRange { return "\(what), \(MonitorChartPanel.describe(range))" }
         if monitor.showsHistory { return "\(what), \(MonitorChartPanel.describe(monitor.timeRange))" }
+        if let since = monitor.fromNow { return "\(what) since \(since.formatted(date: .omitted, time: .standard))" }
         return "\(what) in the last hour"
     }
 
@@ -102,12 +160,13 @@ struct ConnectionLogView: View {
 struct MonitorDrawer: View {
     let monitor: MonitorModel
     let settings: AppSettings
+    let actions: RuleActions
 
     var body: some View {
         VStack(spacing: 0) {
             switch settings.drawer {
             case .map?: WorldMapView(monitor: monitor, settings: settings)
-            case .log?: ConnectionLogView(monitor: monitor)
+            case .log?: ConnectionLogView(monitor: monitor, actions: actions)
             case nil: Color.clear
             }
         }

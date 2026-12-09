@@ -32,6 +32,9 @@ public enum FilterXPC {
 /// What kind of client is connecting.
 public enum ClientRole: String, Codable, Sendable {
     case app, helper, commandLine
+    /// GuardDog's widgets (on the desktop, in Notification Center and Control Center): they only read, and switch the
+    /// filter and its mode (`WidgetAccess`).
+    case widget
 }
 
 public struct ClientHello: Codable, Sendable, Equatable {
@@ -152,12 +155,17 @@ public enum FilterRequest: Codable, Sendable, Equatable {
     /// The connections waiting for an answer.
     case alerts
     case answer(AlertAnswer)
+    /// The person can't be interrupted now (a full-screen app is in front): the alert is decided as the fallback
+    /// decides when no one can answer, and listed for review.
+    case passAlert(UUID)
     /// The hosts that had connections or traffic in a time, for the Monitor's list and map.
     case history(HistoryQuery)
     /// Traffic step by step across a time, for the chart.
     case chart(ChartQuery)
     /// The connections that started in a time, newest first, for the log.
     case log(LogQuery)
+    /// GuardDog's figures at a glance, for its widgets (`ActivitySummary`).
+    case summary
     /// Deletes the history of some apps and hosts ("Remove from List").
     case forgetHistory(HistoryScope)
 
@@ -205,6 +213,8 @@ public enum FilterRequest: Codable, Sendable, Equatable {
     case dnsLog(DNSLogQuery)
     /// Looks a name up through a server, as the DNS proxy would.
     case testDNS(DNSServer)
+    /// Looks a given name up through a server: a made-up one (so no cache can answer it) or one the person typed.
+    case testDNSName(DNSServer, name: String)
     /// An administrator's authorization (`AuthorizationExternalForm` for `AdminLock.right`): this client may make
     /// locked changes for a while.
     case unlock(Data)
@@ -215,6 +225,12 @@ public enum FilterRequest: Codable, Sendable, Equatable {
     /// Uninstalling, with "delete rules and history": the filter deletes everything it keeps and writes nothing more.
     /// Always needs an administrator.
     case erase
+    /// Starts recording a program's traffic for this client (`guarddog capture`, the Monitor's Capture Traffic…): the
+    /// bytes of the connections the rules let through that open from now on, sent to this client alone as `capture`
+    /// events. Reaching beyond the asker's own programs needs an administrator (`CapturePolicy`).
+    case startCapture(CaptureRequest)
+    /// Stops one of this client's captures: its connections are let go, and a last batch says it ended.
+    case stopCapture(UUID)
 }
 
 /// The filter's answer.
@@ -227,6 +243,7 @@ public enum FilterResponse: Codable, Sendable, Equatable {
     case history([HistoryHost])
     case chart([ChartBucket])
     case log([LoggedConnection])
+    case summary(ActivitySummary)
     case library(RuleLibrary)
     case blocklistEntries(BlocklistEntryPage)
     case endedRules([EndedRule])
@@ -265,6 +282,10 @@ public enum FilterEvent: Codable, Sendable, Equatable {
     case library(RuleLibrary)
     /// Something to tell the person about.
     case notice(FilterNotice)
+    /// A notification or sound rule covered a connection.
+    case cue(ConnectionCue)
+    /// What one of this client's captures recorded: sent to the client that asked for it, and to no one else.
+    case capture(CaptureBatch)
 }
 
 /// Turns messages into Data and back: binary property lists, which are compact and quick to read.

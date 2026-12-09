@@ -2,31 +2,42 @@ import AppKit
 import GuardDogKit
 import SwiftUI
 
-/// Rules to tidy up: ones that change nothing, ones unused for months, temporary ones that ended, ones for apps whose
-/// code changed, and ones that don't check the app's code signature.
+/// Rules to tidy up: ones that change nothing, ones another rule always beats, priorities that change nothing, ones
+/// unused for a while, temporary ones that ended, ones for programs that are gone, ones for apps whose code changed, and
+/// ones that don't check the app's code signature.
 struct CleanUpView: View {
     let app: AppModel
     @State private var kind = Kind.redundant
+    @State private var unusedAge = UnusedAge.threeMonths
 
     enum Kind: String, CaseIterable, Hashable {
-        case redundant, unused, ended, codeChanged, noIdentityCheck
+        case redundant, neverDecides, priority, unused, ended, gone, codeChanged, noIdentityCheck
 
         var title: String {
             switch self {
             case .redundant: "Redundant"
+            case .neverDecides: "Never Decide"
+            case .priority: "Priority"
             case .unused: "Unused"
             case .ended: "Ended"
+            case .gone: "Gone"
             case .codeChanged: "Code Changed"
             case .noIdentityCheck: "Not Checked"
             }
         }
 
-        var explanation: String {
+        func explanation(unused age: UnusedAge) -> String {
             switch self {
             case .redundant:
                 "Each of these rules does nothing another rule doesn’t already do: deleting it changes no decision."
+            case .neverDecides:
+                "Another rule always comes first for every connection each of these would decide, with another action: these rules never decide anything."
+            case .priority:
+                "These rules have high priority, but no rule of lower priority, and no blocklist, decides otherwise about their connections: they’d decide the same at normal priority."
             case .unused:
-                "These rules haven’t decided a connection for three months or more. Rules that come with GuardDog or from a subscription aren’t listed."
+                "These rules haven’t decided a connection for \(age.phrase) or more. Rules that come with GuardDog or from a subscription aren’t listed."
+            case .gone:
+                "The programs these rules are about aren’t where the rules say any more: deleted, or moved. Programs in home folders and on other disks aren’t looked for."
             case .ended:
                 "Temporary rules that ended lately. Keep one to make it last forever."
             case .codeChanged:
@@ -40,18 +51,52 @@ struct CleanUpView: View {
     private var state: FilterState { app.state }
     private var monitor: MonitorModel { app.monitor }
 
+    /// How long a rule goes without deciding a connection before it's listed as unused.
+    enum UnusedAge: Double, CaseIterable, Hashable {
+        case oneMonth = 30, threeMonths = 90, sixMonths = 182, oneYear = 365
+
+        var seconds: TimeInterval { rawValue * 86_400 }
+
+        var title: String {
+            switch self {
+            case .oneMonth: "1 Month"
+            case .threeMonths: "3 Months"
+            case .sixMonths: "6 Months"
+            case .oneYear: "1 Year"
+            }
+        }
+
+        var phrase: String {
+            switch self {
+            case .oneMonth: "a month"
+            case .threeMonths: "three months"
+            case .sixMonths: "six months"
+            case .oneYear: "a year"
+            }
+        }
+    }
+
     /// Every rule, and what's found among them.
     struct Findings {
         var redundant: [(rule: Rule, coveredBy: Rule)] = []
+        var neverDecides: [(rule: Rule, beatenBy: Rule)] = []
+        var priority: [Rule] = []
         var unused: [Rule] = []
+        var gone: [Rule] = []
         var codeChanged: [(rule: Rule, current: ProcessIdentity)] = []
         var noIdentityCheck: [Rule] = []
     }
 
-    private var findings: Findings { Self.findings(state, seen: monitor.allApps.map(\.identity)) }
+    private var findings: Findings { Self.findings(state, seen: monitor.allApps.map(\.identity), unusedAge: unusedAge) }
+
+    /// Whether a program's place can be looked at from here: not in a home folder (GuardDog's sandbox can't see into
+    /// them), on another disk that may not be connected, or where macOS runs apps from for a while.
+    nonisolated static func canLook(_ path: String) -> Bool {
+        !["/Users/", "/Volumes/", "/private/var/folders/", "/var/folders/"].contains { path.hasPrefix($0) }
+    }
 
     /// What Clean Up finds among the rules, given the apps seen lately.
-    static func findings(_ state: FilterState, seen: [ProcessIdentity], now: Date = Date()) -> Findings {
+    static func findings(_ state: FilterState, seen: [ProcessIdentity], now: Date = Date(), unusedAge: UnusedAge = .threeMonths) -> Findings {
         let rules = state.rules
         var findings = Findings()
         // A list entry could come between an allow rule and a broader one: with lists on, only allow rules that one of
@@ -62,7 +107,14 @@ struct CleanUpView: View {
         findings.redundant = rules.compactMap { rule in
             (rule.action == .deny ? loose[rule.id] : strict[rule.id]).flatMap(state.rule).map { (rule, $0) }
         }
-        findings.unused = RuleMaintenance.unused(rules, now: now)
+        findings.neverDecides = RuleMaintenance.neverDeciding(rules, library: state.library).compactMap { id, above in
+            guard let rule = state.rule(id), let other = state.rule(above) else { return nil }
+            return (rule, other)
+        }.sorted { $0.rule.sentence < $1.rule.sentence }
+        findings.priority = RuleMaintenance.unnecessaryPriority(rules, library: state.library, isBlocklisted: { _ in hasLists })
+        findings.unused = RuleMaintenance.unused(rules, now: now, olderThan: unusedAge.seconds)
+        findings.gone = RuleMaintenance.programsGone(rules, exists: { FileManager.default.fileExists(atPath: $0) }, canLook: canLook)
+            .filter { !state.isSubscribed($0) }
         findings.codeChanged = RuleMaintenance.identityMismatches(rules, seen: seen)
         findings.noIdentityCheck = RuleMaintenance.withoutIdentityCheck(rules).filter { !state.isSubscribed($0) }
         return findings
@@ -71,8 +123,11 @@ struct CleanUpView: View {
     private func count(_ kind: Kind, _ findings: Findings) -> Int {
         switch kind {
         case .redundant: findings.redundant.count
+        case .neverDecides: findings.neverDecides.count
+        case .priority: findings.priority.count
         case .unused: findings.unused.count
         case .ended: state.ended.count
+        case .gone: findings.gone.count
         case .codeChanged: findings.codeChanged.count
         case .noIdentityCheck: findings.noIdentityCheck.count
         }
@@ -94,7 +149,19 @@ struct CleanUpView: View {
                 .pickerStyle(.segmented)
                 .labelsHidden()
                 .fixedSize()
-                Text(kind.explanation).font(.gd(11.5)).foregroundStyle(Theme.textSecondary).fixedSize(horizontal: false, vertical: true)
+                HStack(alignment: .firstTextBaseline, spacing: 10) {
+                    Text(kind.explanation(unused: unusedAge)).font(.gd(11.5)).foregroundStyle(Theme.textSecondary)
+                        .fixedSize(horizontal: false, vertical: true)
+                    if kind == .unused {
+                        Spacer(minLength: 0)
+                        Picker("Unused for", selection: $unusedAge) {
+                            ForEach(UnusedAge.allCases, id: \.self) { Text($0.title).tag($0) }
+                        }
+                        .pickerStyle(.menu)
+                        .fixedSize()
+                        .help("How long a rule goes without deciding a connection to be listed")
+                    }
+                }
             }
             .frame(maxWidth: .infinity, alignment: .leading)
             .padding(.horizontal, 14)
@@ -113,6 +180,23 @@ struct CleanUpView: View {
         case .redundant where !findings.redundant.isEmpty:
             BarButton(title: "Delete All Redundant…", symbol: "trash", help: "Delete every rule listed") {
                 app.actions.delete(findings.redundant.map(\.rule.id))
+            }
+        case .neverDecides where !findings.neverDecides.isEmpty:
+            let listed = findings.neverDecides.map(\.rule.id)
+            BarButton(title: "Turn Off", help: "Turn the chosen rules off (or all of them, with none chosen)") {
+                app.actions.setEnabled(chosen.isEmpty ? listed : chosen.filter(listed.contains), false)
+            }
+            BarButton(title: chosen.isEmpty ? "Delete All…" : "Delete…", symbol: "trash", help: "Delete the chosen rules (or all of them)") {
+                app.actions.delete(chosen.isEmpty ? listed : chosen.filter(listed.contains))
+            }
+        case .priority where !findings.priority.isEmpty:
+            BarButton(title: chosen.isEmpty ? "Use Normal Priority for All" : "Use Normal Priority", symbol: "arrow.down.circle",
+                      help: "The rules decide the same at normal priority") {
+                normalPriority(chosen.isEmpty ? findings.priority : findings.priority.filter { chosen.contains($0.id) })
+            }
+        case .gone where !findings.gone.isEmpty:
+            BarButton(title: chosen.isEmpty ? "Delete All…" : "Delete…", symbol: "trash", help: "Delete the chosen rules (or all of them)") {
+                app.actions.delete(chosen.isEmpty ? findings.gone.map(\.id) : chosen.filter { id in findings.gone.contains { $0.id == id } })
             }
         case .unused where !findings.unused.isEmpty:
             BarButton(title: "Turn Off", help: "Turn the chosen rules off (or all of them, with none chosen)") {
@@ -144,14 +228,32 @@ struct CleanUpView: View {
             } else {
                 RuleFindingTable(app: app, items: findings.redundant.map { ($0.rule, "Covered by: " + $0.coveredBy.sentence) })
             }
+        case .neverDecides:
+            if findings.neverDecides.isEmpty {
+                empty("Every rule can decide", "No rule is always beaten by another.")
+            } else {
+                RuleFindingTable(app: app, items: findings.neverDecides.map { ($0.rule, "Always beaten by: " + $0.beatenBy.sentence) })
+            }
+        case .priority:
+            if findings.priority.isEmpty {
+                empty("Every high priority counts", "Each rule with high priority beats a rule or blocklist that decides otherwise.")
+            } else {
+                RuleFindingTable(app: app, items: findings.priority.map { ($0, "Nothing of lower priority decides otherwise") })
+            }
         case .unused:
             if findings.unused.isEmpty {
-                empty("No unused rules", "Every rule has decided a connection in the last three months.")
+                empty("No unused rules", "Every rule has decided a connection in the last \(unusedAge.phrase).")
             } else {
                 RuleFindingTable(app: app, items: findings.unused.map { ($0, "Last used " + RuleText.lastUsed($0)) })
             }
         case .ended:
             EndedRulesTable(app: app)
+        case .gone:
+            if findings.gone.isEmpty {
+                empty("Every program is there", "Each rule’s program is where the rule says.")
+            } else {
+                RuleFindingTable(app: app, items: findings.gone.map { ($0, "Not at " + ($0.process.program?.identity.path ?? "")) })
+            }
         case .codeChanged:
             if findings.codeChanged.isEmpty {
                 empty("No changed code", "Every app’s rules match the app as it’s signed now.")
@@ -180,6 +282,16 @@ struct CleanUpView: View {
             return rule
         }
         app.actions.run("The changes couldn’t be accepted.") { try await self.state.update(rules) }
+    }
+
+    /// Use Normal Priority: the rules decide the same without it.
+    private func normalPriority(_ rules: [Rule]) {
+        let changed = rules.map { rule -> Rule in
+            var rule = rule
+            rule.priority = .normal
+            return rule
+        }
+        app.actions.run("The rules couldn’t be changed.") { try await self.state.update(changed) }
     }
 
     private func checkIdentity(_ rules: [Rule]) {

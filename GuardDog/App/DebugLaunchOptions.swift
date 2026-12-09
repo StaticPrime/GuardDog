@@ -50,13 +50,14 @@ enum DebugLaunchOptions {
         let setup = FilterSetup(installer: installer, requiresApplicationsFolder: false, bundledBuild: "1") {
             failing ? FailingFilterLink() as any FilterLink : SampleFilterLink(hasChosenMode: !modeChoice)
         }
+        HelperPreferences.sampleDefaults = sampleDefaults
         let app = AppModel(settings: AppSettings(defaults: sampleDefaults, helperDefaults: sampleDefaults), setup: setup, isSample: true)
         // The sample's alert shows in every sample run, except snapshots that are about something else.
         if defaults.object(forKey: "GDAlerts") != nil, !defaults.bool(forKey: "GDAlerts") { app.alerts.isEnabled = false }
         return app
     }
 
-    /// `-GDSidebar rules|review|temporary|cleanup|groups|blocklists|profiles|networks`, or `group:<name>`,
+    /// `-GDSidebar rules|review|temporary|recent|denied|cleanup|groups|blocklists|profiles|networks`, or `group:<name>`,
     /// `blocklist:<name>`, `profile:<name>`, chooses a page of the rules part.
     private static func rulesPage(_ name: String, library: RuleLibrary) -> SidebarItem? {
         let parts = name.split(separator: ":", maxSplits: 1).map(String.init)
@@ -72,6 +73,8 @@ enum DebugLaunchOptions {
         case "rules": return .rules(.all)
         case "review": return .rules(.toReview)
         case "temporary": return .rules(.temporary)
+        case "recent": return .rules(.recentChanges)
+        case "denied": return .rules(.denied)
         case "cleanup": return .cleanUp
         case "groups": return .groups
         case "blocklists": return .blocklists
@@ -127,6 +130,15 @@ enum DebugLaunchOptions {
         }
         // The page last: a history page lists nothing until the history comes, and the row is chosen by then.
         if let page = defaults.string(forKey: "GDPage").flatMap(ChartPage.init) { monitor.page = page }
+        // `-GDFromNow YES` lists only what happens from now on; `-GDLogLine YES` chooses the log's newest line once it's in,
+        // so the inspector shows it.
+        if defaults.bool(forKey: "GDFromNow") { monitor.startFromNow() }
+        if defaults.bool(forKey: "GDLogLine") {
+            Task {
+                for _ in 0..<60 where monitor.log.isEmpty { try? await Task.sleep(for: .milliseconds(50)) }
+                monitor.logChoice = monitor.log.first { $0.verdict.ruleID != nil } ?? monitor.log.first
+            }
+        }
         if defaults.object(forKey: "GDInspector") != nil, !defaults.bool(forKey: "GDInspector") { window.inspectorItem.isCollapsed = true }
         if defaults.bool(forKey: "GDShowAbout") { AboutWindowController.show() }
         if let pane = defaults.string(forKey: "GDSettings") {
@@ -136,6 +148,10 @@ enum DebugLaunchOptions {
         if defaults.bool(forKey: "GDNewRule") { app.actions.newRule() }
         if let text = defaults.string(forKey: "GDEditRule"), let rule = app.state.rules.first(where: { $0.sentence.localizedCaseInsensitiveContains(text) }) {
             app.actions.edit(rule)
+        }
+        // `-GDSelectRule <words>` chooses the first rule whose sentence has them, for the inspector.
+        if let text = defaults.string(forKey: "GDSelectRule"), let rule = app.state.rules.first(where: { $0.sentence.localizedCaseInsensitiveContains(text) }) {
+            app.monitor.ruleSelection = [rule.id]
         }
         // `-GDOpen catalog|subscribe|newGroup|newProfile|restore|import|multiEdit` opens that sheet.
         switch defaults.string(forKey: "GDOpen") {
@@ -153,17 +169,26 @@ enum DebugLaunchOptions {
             }
         default: break
         }
+        // `-GDCapture <app name>` captures the app's traffic into a temporary file (its window shows over the Monitor).
+        if let name = defaults.string(forKey: "GDCapture"),
+           let summary = monitor.allApps.first(where: { $0.identity.displayName == name }) {
+            let file = FileManager.default.temporaryDirectory.appendingPathComponent("\(name) Traffic.pcap")
+            CaptureController.shared.start(summary.identity, url: file, app: app)
+        }
     }
 
     private static func snapshot(_ name: String, delegate: AppDelegate) {
+        if WidgetGallery.isRequested { return WidgetGallery.snapshot(name, app: delegate.app) }
         let windows = NSApp.windows.filter { $0.isVisible && $0.frame.width > 1 }
         let main = delegate.app?.mainWindow?.window
         let about = windows.first { $0.windowController is AboutWindowController }
         let settings = windows.first { $0.identifier?.rawValue == "GuardDogSettings" }
         // `-GDSnapshotAlert YES`: the connection alert by itself.
         let alert = defaults.bool(forKey: "GDSnapshotAlert") ? windows.first { $0.identifier?.rawValue == "GuardDogAlert" } : nil
+        // `-GDSnapshotCapture YES`: a capture's window by itself.
+        let capture = defaults.bool(forKey: "GDSnapshotCapture") ? windows.first { $0.identifier?.rawValue == "GuardDogCapture" } : nil
         // A sheet over Settings (the DNS server catalog) by itself.
-        guard let base = alert ?? about ?? settings?.attachedSheet ?? settings ?? main else {
+        guard let base = alert ?? capture ?? about ?? settings?.attachedSheet ?? settings ?? main else {
             print("GDSnapshot: no window")
             exit(1)
         }

@@ -64,17 +64,85 @@ public struct ProcessIdentity: Codable, Hashable, Sendable {
 
     /// The program's key in rules: who signed it and what they called it, so an update signed the same way keeps its
     /// rules. Code whose signature proves nothing (ad-hoc, unsigned, broken) is known by its path and exact code
-    /// instead, so changing it loses its rules.
+    /// instead, so changing it loses its rules, except where a package manager or the Simulator keeps it (`stablePath`):
+    /// there it's known by the path that stays the same, so an update keeps its rules. A broken signature always counts.
     public var key: String {
+        // A program in the Simulator is never the Mac's own program of the same name.
+        isSimulator ? signedKey + "/simulator" : signedKey
+    }
+
+    private var signedKey: String {
         switch signer {
         case .apple:
             return "apple:" + (signingID ?? path)
         case .appStore, .developerID, .development:
             if let teamID, let signingID { return teamID + ":" + signingID }
-            return "path:" + path + "#" + (cdhash ?? "")
-        case .adHoc, .unsigned, .invalid:
+            return pathKey
+        case .adHoc, .unsigned:
+            return pathKey
+        case .invalid:
             return "path:" + path + "#" + (cdhash ?? "")
         }
+    }
+
+    private var pathKey: String {
+        if let stablePath { return "path:" + stablePath }
+        return "path:" + path + "#" + (cdhash ?? "")
+    }
+
+    /// Where the program is, as rules that go by path compare it: the path that survives updates when there is one.
+    public var location: String { stablePath ?? path }
+
+    /// The path that stays the same across versions, for a program a package manager or the Simulator keeps where each
+    /// version or install has a folder of its own; nil elsewhere.
+    ///
+    /// - Homebrew: `/opt/homebrew/Cellar/wget/1.24.5/bin/wget` → `/opt/homebrew/opt/wget/bin/wget`, the link Homebrew
+    ///   keeps to the version installed (`/usr/local` on Intel Macs alike); a cask's version folder becomes `*`.
+    /// - Nix: `/nix/store/<hash>-curl-8.9.1-bin/bin/curl` → `/nix/store/*-curl/bin/curl`.
+    /// - Apps in the Simulator: the device's and the install's folders become `*`.
+    public var stablePath: String? { Self.stablePath(for: path) }
+
+    public static func stablePath(for path: String) -> String? {
+        for root in ["/opt/homebrew/", "/usr/local/", "/home/linuxbrew/.linuxbrew/"] {
+            if path.hasPrefix(root + "Cellar/") {
+                let parts = path.dropFirst((root + "Cellar/").count).split(separator: "/", maxSplits: 2, omittingEmptySubsequences: false)
+                guard parts.count == 3, !parts[0].isEmpty, !parts[1].isEmpty, !parts[2].isEmpty else { return nil }
+                return root + "opt/" + parts[0] + "/" + parts[2]
+            }
+            if path.hasPrefix(root + "Caskroom/") {
+                let parts = path.dropFirst((root + "Caskroom/").count).split(separator: "/", maxSplits: 2, omittingEmptySubsequences: false)
+                guard parts.count == 3, !parts[0].isEmpty, !parts[1].isEmpty, !parts[2].isEmpty else { return nil }
+                return root + "Caskroom/" + parts[0] + "/*/" + parts[2]
+            }
+        }
+        if path.hasPrefix("/nix/store/") {
+            let parts = path.dropFirst("/nix/store/".count).split(separator: "/", maxSplits: 1, omittingEmptySubsequences: false)
+            guard parts.count == 2, !parts[1].isEmpty else { return nil }
+            let entry = parts[0]
+            // "<32-character hash>-<name>-<version>": the name ends where a dash is followed by a digit.
+            guard entry.count > 33, entry.dropFirst(32).first == "-" else { return nil }
+            let nameAndVersion = Array(entry.dropFirst(33))
+            var end = nameAndVersion.count
+            for index in nameAndVersion.indices.dropLast() where nameAndVersion[index] == "-" && nameAndVersion[index + 1].isNumber {
+                end = index
+                break
+            }
+            guard end > 0 else { return nil }
+            return "/nix/store/*-" + String(nameAndVersion[..<end]) + "/" + parts[1]
+        }
+        if let devices = path.range(of: "/Library/Developer/CoreSimulator/Devices/") {
+            // …/Devices/<device>/data/Containers/Bundle/Application/<install>/Example.app/Example
+            let parts = path[devices.upperBound...].split(separator: "/", omittingEmptySubsequences: false)
+            guard parts.count > 7, parts[1] == "data", parts[2] == "Containers", parts[3] == "Bundle", parts[4] == "Application"
+            else { return nil }
+            return String(path[..<devices.upperBound]) + "*/data/Containers/Bundle/Application/*/" + parts[6...].joined(separator: "/")
+        }
+        return nil
+    }
+
+    /// Whether the program runs in the Simulator: an app installed there, or part of a simulated device's system.
+    public var isSimulator: Bool {
+        path.contains("/Library/Developer/CoreSimulator/")
     }
 
     /// The app people know the program as: the outermost `.app` it sits in, else the program itself.

@@ -6,6 +6,8 @@ public enum GuardDogBundles {
     public static let filterIdentifier = "com.pugglesoft.GuardDog.Filter"
     public static let helperIdentifier = "com.pugglesoft.GuardDog.Helper"
     public static let commandLineIdentifier = "com.pugglesoft.GuardDog.cli"
+    /// GuardDog's widgets: an app extension inside the app (`Contents/PlugIns/GuardDogWidgets.appex`).
+    public static let widgetsIdentifier = "com.pugglesoft.GuardDog.Widgets"
 
     /// The key in the filter's Info.plist (in its `NetworkExtension` dictionary) that names its XPC service.
     public static let machServiceKey = "NEMachServiceName"
@@ -37,10 +39,11 @@ public enum GuardDogBundles {
         return (short, build)
     }
 
-    /// The code-signing requirement the filter holds its clients to: GuardDog's app, helper or command-line tool, signed
-    /// by Apple-issued certificates of `team`, the team that signed the filter itself.
+    /// The code-signing requirement the filter holds its clients to: GuardDog's app, helper, widgets or command-line tool,
+    /// signed by Apple-issued certificates of `team`, the team that signed the filter itself.
     public static func clientRequirement(team: String) -> String {
-        let identifiers = [appIdentifier, helperIdentifier, commandLineIdentifier].map { "identifier \"\($0)\"" }.joined(separator: " or ")
+        let identifiers = [appIdentifier, helperIdentifier, widgetsIdentifier, commandLineIdentifier].map { "identifier \"\($0)\"" }
+            .joined(separator: " or ")
         return "anchor apple generic and certificate leaf[subject.OU] = \"\(team)\" and (\(identifiers))"
     }
 

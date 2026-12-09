@@ -40,9 +40,22 @@ final class AppSettings {
     }
 
     /// Where the map's lines start: a place chosen on the map (longitude, latitude), else the country set in macOS's
-    /// Language & Region settings.
+    /// Language & Region settings. Choosing a place turns Use Location Services off.
     var myLocation: [Double]? {
-        didSet { defaults.set(myLocation, forKey: Keys.myLocation) }
+        didSet {
+            defaults.set(myLocation, forKey: Keys.myLocation)
+            if helper.usesLocationServices { helper.usesLocationServices = false }
+        }
+    }
+
+    /// Where Location Services says the Mac is, as GuardDog Helper last heard (Use Location Services).
+    private(set) var servicesLocation: ServicesLocation.Standing = .waiting
+
+    /// Where the map's lines start: where Location Services says the Mac is while Use Location Services is on and it
+    /// has said, else the place chosen on the map (nil: the country set in macOS).
+    var mapLocation: [Double]? {
+        if helper.usesLocationServices, case let .located(place) = servicesLocation { return place.pair }
+        return myLocation
     }
 
     /// Whether the drawer under the list (the map or the log) is open, and which it shows.
@@ -50,9 +63,18 @@ final class AppSettings {
         didSet { defaults.set(drawer?.rawValue, forKey: Keys.drawer) }
     }
 
+    /// Whether the main window floats above other apps' windows (Window ▸ Float on Top).
+    var floatsOnTop: Bool {
+        didSet { defaults.set(floatsOnTop, forKey: Keys.floatsOnTop) }
+    }
+
     /// How GuardDog Helper shows itself and what it tells people about: kept where the helper reads it.
     var helper: HelperPreferences {
-        didSet { if helper != oldValue { helper.save(to: helperDefaults) } }
+        didSet {
+            if helper != oldValue { helper.save(to: helperDefaults) }
+            // Turned off, where the Mac is is forgotten at once (GuardDog Helper forgets it too, if it's running).
+            if oldValue.usesLocationServices, !helper.usesLocationServices { ServicesLocation.save(.waiting, to: helperDefaults) }
+        }
     }
 
     private enum Keys {
@@ -64,6 +86,7 @@ final class AppSettings {
         static let rateUnit = "MonitorRateUnit"
         static let myLocation = "MonitorMyLocation"
         static let drawer = "MonitorDrawer"
+        static let floatsOnTop = "MainWindowFloatsOnTop"
     }
 
     /// `helperDefaults`: where GuardDog Helper's preferences are kept, if not the defaults the app and the helper share.
@@ -79,6 +102,23 @@ final class AppSettings {
         rateUnit = defaults.string(forKey: Keys.rateUnit).flatMap(RateUnit.init) ?? .bytes
         myLocation = (defaults.array(forKey: Keys.myLocation) as? [Double]).flatMap { $0.count == 2 ? $0 : nil }
         drawer = defaults.string(forKey: Keys.drawer).flatMap(DrawerTab.init)
+        floatsOnTop = defaults.bool(forKey: Keys.floatsOnTop)
+        servicesLocation = ServicesLocation.load(from: self.helperDefaults)
+        DistributedNotificationCenter.default().addObserver(forName: ServicesLocation.changedNotification, object: nil, queue: .main) { [weak self] _ in
+            MainActor.assumeIsolated {
+                guard let self else { return }
+                let stored = ServicesLocation.load(from: self.helperDefaults)
+                if stored != self.servicesLocation { self.servicesLocation = stored }
+            }
+        }
+        // GuardDog Helper changes them too (its panel's sound switch).
+        DistributedNotificationCenter.default().addObserver(forName: HelperPreferences.changedNotification, object: nil, queue: .main) { [weak self] _ in
+            MainActor.assumeIsolated {
+                guard let self else { return }
+                let stored = HelperPreferences.load(from: self.helperDefaults)
+                if stored != self.helper { self.helper = stored }
+            }
+        }
     }
 }
 

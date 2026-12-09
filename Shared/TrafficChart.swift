@@ -5,7 +5,8 @@ import SwiftUI
 
 /// Traffic over time as bars: sent above the line in orange, received below it in blue; or, for denied connections,
 /// how many were denied, in red. Hovering shows a bar's figures; dragging across the bars chooses a range, when
-/// `range` is given.
+/// `range` is given; with `focus`, a frame around the pointer that clicking opens. With `showsRates`, the bars are data
+/// per second rather than data; `marker` draws a line at a time (where From Now starts), the time before it dimmed.
 struct TrafficChart: View {
     let buckets: [ChartBucket]
     let interval: DateInterval
@@ -13,9 +14,14 @@ struct TrafficChart: View {
     var showsDenied = false
     var range: Binding<DateInterval?>?
     var compact = false
+    var focus: ChartFocus?
+    var showsRates = false
+    var marker: Date?
 
     @State private var hovered: ChartBucket?
     @State private var dragging: (start: Date, end: Date)?
+    /// Where the pointer is, for the focus frame.
+    @State private var pointer: Date?
 
     var body: some View {
         Chart {
@@ -30,21 +36,28 @@ struct TrafficChart: View {
                 } else {
                     if bucket.counts.sent > 0 {
                         RectangleMark(xStart: .value("Start", bucket.start), xEnd: .value("End", end), yStart: .value("Bytes", 0.0),
-                                yEnd: .value("Bytes", Double(bucket.counts.sent)))
+                                yEnd: .value("Bytes", amount(bucket.counts.sent)))
                             .foregroundStyle(Theme.sent)
                     }
                     if bucket.counts.received > 0 {
                         RectangleMark(xStart: .value("Start", bucket.start), xEnd: .value("End", end), yStart: .value("Bytes", 0.0),
-                                yEnd: .value("Bytes", -Double(bucket.counts.received)))
+                                yEnd: .value("Bytes", -amount(bucket.counts.received)))
                             .foregroundStyle(Theme.received)
                     }
                 }
+            }
+            if let marker, marker > interval.start, marker < interval.end {
+                RectangleMark(xStart: .value("From", interval.start), xEnd: .value("To", marker))
+                    .foregroundStyle(Theme.textTertiary.opacity(0.1))
+                RuleMark(x: .value("From Now", marker))
+                    .foregroundStyle(Theme.accent)
+                    .lineStyle(StrokeStyle(lineWidth: 1.5))
             }
             if let shown = shownRange {
                 RectangleMark(xStart: .value("From", shown.start), xEnd: .value("To", shown.end))
                     .foregroundStyle(Theme.accent.opacity(0.16))
             }
-            if let hovered {
+            if let hovered, focus == nil {
                 RuleMark(x: .value("Time", hovered.start.addingTimeInterval(step / 2)))
                     .foregroundStyle(Theme.textTertiary.opacity(0.6))
                     .lineStyle(StrokeStyle(lineWidth: 1, dash: [3, 3]))
@@ -64,7 +77,8 @@ struct TrafficChart: View {
                 if !compact {
                     AxisValueLabel {
                         if let number = value.as(Double.self) {
-                            Text(showsDenied ? "\(Int(number))" : ChartText.bytes(UInt64(abs(number)))).font(.gd(10))
+                            Text(showsDenied ? "\(Int(number))" : ChartText.bytes(UInt64(abs(number))) + (showsRates && number != 0 ? "/s" : ""))
+                                .font(.gd(10))
                         }
                     }
                     .foregroundStyle(Theme.textTertiary)
@@ -76,8 +90,12 @@ struct TrafficChart: View {
                 Rectangle().fill(.clear).contentShape(Rectangle())
                     .onContinuousHover { phase in
                         switch phase {
-                        case let .active(point): hovered = bucket(at: point, proxy, geometry)
-                        case .ended: hovered = nil
+                        case let .active(point):
+                            hovered = bucket(at: point, proxy, geometry)
+                            if focus != nil { pointer = date(at: point, proxy, geometry) }
+                        case .ended:
+                            hovered = nil
+                            pointer = nil
                         }
                     }
                     .gesture(range == nil ? nil : DragGesture(minimumDistance: 4)
@@ -92,17 +110,28 @@ struct TrafficChart: View {
                             dragging = nil
                         })
                     .simultaneousGesture(range == nil ? nil : TapGesture().onEnded { range?.wrappedValue = nil })
+                    .simultaneousGesture(focus == nil ? nil : SpatialTapGesture().onEnded { tap in
+                        guard let focus, let date = date(at: tap.location, proxy, geometry) else { return }
+                        focus.open(focus.frame(around: date, step: step, within: interval))
+                    })
+                if let focus, let pointer {
+                    // Looked at again ten times a second: the frame widens and narrows as ⌘ and ⌥ are pressed.
+                    TimelineView(.periodic(from: .now, by: 0.1)) { _ in
+                        focusFrame(focus.frame(around: pointer, step: step, within: interval), proxy, geometry)
+                    }
+                    .allowsHitTesting(false)
+                }
             }
         }
         .overlay(alignment: .topTrailing) {
-            if let hovered, !compact { HoverFigures(bucket: hovered, step: step, showsDenied: showsDenied) }
+            if let hovered, !compact { HoverFigures(bucket: hovered, step: step, showsDenied: showsDenied, showsRates: showsRates) }
         }
         // One element, not one for each bar; VoiceOver reads its series from the chart descriptor, step by step or as
         // an audio graph.
         .accessibilityElement(children: .ignore)
         .accessibilityLabel(accessibilitySummary)
         .accessibilityChartDescriptor(TrafficChartDescriptor(buckets: buckets, interval: interval, step: step, showsDenied: showsDenied,
-                                                             summary: accessibilitySummary))
+                                                             showsRates: showsRates, summary: accessibilitySummary))
     }
 
     private var shownRange: DateInterval? {
@@ -113,8 +142,13 @@ struct TrafficChart: View {
     /// Room above and below for the busiest bar, the same both ways so the line stays in the middle.
     private var yDomain: ClosedRange<Double> {
         if showsDenied { return 0...max(1, Double(buckets.map(\.counts.denied).max() ?? 0)) }
-        let most = max(1_024, Double(buckets.map { max($0.counts.sent, $0.counts.received) }.max() ?? 0))
+        let most = max(showsRates ? 64 : 1_024, buckets.map { amount(max($0.counts.sent, $0.counts.received)) }.max() ?? 0)
         return -most...most
+    }
+
+    /// A bar's height: its bytes, or its bytes a second.
+    private func amount(_ bytes: UInt64) -> Double {
+        showsRates && step > 0 ? Double(bytes) / step : Double(bytes)
     }
 
     private var xFormat: Date.FormatStyle {
@@ -143,10 +177,41 @@ struct TrafficChart: View {
         return DateInterval(start: Date(timeIntervalSince1970: start), end: Date(timeIntervalSince1970: max(end, start + step)))
     }
 
+    /// The focus frame: an orange outline over the bars it covers, the chart's full height.
+    @ViewBuilder
+    private func focusFrame(_ frame: DateInterval, _ proxy: ChartProxy, _ geometry: GeometryProxy) -> some View {
+        if let plot = proxy.plotFrame, let start = proxy.position(forX: frame.start), let end = proxy.position(forX: frame.end) {
+            let area = geometry[plot]
+            let shape = RoundedRectangle(cornerRadius: 3, style: .continuous)
+            shape.fill(Theme.accent.opacity(0.12))
+                .overlay(shape.strokeBorder(Theme.accent, lineWidth: 1.5))
+                .frame(width: max(3, end - start), height: area.height)
+                .position(x: area.minX + (start + end) / 2, y: area.midY)
+        }
+    }
+
     private var accessibilitySummary: String {
         let sent = buckets.reduce(0) { $0 + $1.counts.sent }, received = buckets.reduce(0) { $0 + $1.counts.received }
         if showsDenied { return "Traffic chart: \(buckets.reduce(0) { $0 + $1.counts.denied }) connections denied" }
+        if showsRates {
+            let most = (sent: buckets.map(\.counts.sent).max() ?? 0, received: buckets.map(\.counts.received).max() ?? 0)
+            return "Traffic chart, per second: up to \(ChartText.bytes(UInt64(amount(most.sent))))/s sent, "
+                + "\(ChartText.bytes(UInt64(amount(most.received))))/s received"
+        }
         return "Traffic chart: \(ChartText.bytes(sent)) sent, \(ChartText.bytes(received)) received"
+    }
+}
+
+/// The frame a chart draws around the pointer (GuardDog Helper's panel), and what clicking it does: how long it is
+/// depends on the modifier keys held as the pointer moves or clicks (see `FocusFrame`).
+struct ChartFocus {
+    /// How much time the frame covers now.
+    let duration: () -> TimeInterval
+    /// Opens the time framed.
+    let open: (DateInterval) -> Void
+
+    func frame(around date: Date, step: TimeInterval, within interval: DateInterval) -> DateInterval {
+        FocusFrame.interval(around: date, duration: duration(), step: step, within: interval)
     }
 }
 
@@ -156,6 +221,7 @@ private nonisolated struct TrafficChartDescriptor: AXChartDescriptorRepresentabl
     let interval: DateInterval
     let step: TimeInterval
     let showsDenied: Bool
+    var showsRates = false
     let summary: String
 
     func makeChartDescriptor() -> AXChartDescriptor {
@@ -165,8 +231,9 @@ private nonisolated struct TrafficChartDescriptor: AXChartDescriptorRepresentabl
             let date = Date(timeIntervalSince1970: seconds)
             return step < 86_400 ? date.formatted(date: .omitted, time: step < 60 ? .standard : .shortened) : date.formatted(date: .abbreviated, time: .omitted)
         }
+        let divisor = showsRates && step > 0 ? step : 1
         let points = { (value: (HistoryCounts) -> UInt64) in
-            buckets.map { AXDataPoint(x: $0.start.addingTimeInterval(step / 2).timeIntervalSince1970, y: Double(value($0.counts))) }
+            buckets.map { AXDataPoint(x: $0.start.addingTimeInterval(step / 2).timeIntervalSince1970, y: Double(value($0.counts)) / divisor) }
         }
         if showsDenied {
             let most = Double(buckets.map(\.counts.denied).max() ?? 0)
@@ -174,9 +241,10 @@ private nonisolated struct TrafficChartDescriptor: AXChartDescriptorRepresentabl
             return AXChartDescriptor(title: "Denied connections", summary: summary, xAxis: xAxis, yAxis: yAxis,
                                      series: [AXDataSeriesDescriptor(name: "Denied", isContinuous: false, dataPoints: points { UInt64($0.denied) })])
         }
-        let most = Double(buckets.map { max($0.counts.sent, $0.counts.received) }.max() ?? 0)
-        let yAxis = AXNumericDataAxisDescriptor(title: "Data", range: 0...max(1, most), gridlinePositions: []) { bytes in
-            ByteCountFormatter.string(fromByteCount: Int64(bytes), countStyle: .file)
+        let most = Double(buckets.map { max($0.counts.sent, $0.counts.received) }.max() ?? 0) / divisor
+        let showsRates = showsRates
+        let yAxis = AXNumericDataAxisDescriptor(title: showsRates ? "Data per second" : "Data", range: 0...max(1, most), gridlinePositions: []) { bytes in
+            ByteCountFormatter.string(fromByteCount: Int64(bytes), countStyle: .file) + (showsRates ? "/s" : "")
         }
         return AXChartDescriptor(title: "Traffic", summary: summary, xAxis: xAxis, yAxis: yAxis, series: [
             AXDataSeriesDescriptor(name: "Sent", isContinuous: false, dataPoints: points(\.sent)),
@@ -200,6 +268,7 @@ private struct HoverFigures: View {
     let bucket: ChartBucket
     let step: TimeInterval
     let showsDenied: Bool
+    var showsRates = false
 
     var body: some View {
         VStack(alignment: .trailing, spacing: 1) {
@@ -207,8 +276,8 @@ private struct HoverFigures: View {
             if showsDenied {
                 Text("\(bucket.counts.denied) denied").font(.gd(11, .semibold)).foregroundStyle(Theme.denied)
             } else {
-                Text("↑ " + ChartText.bytes(bucket.counts.sent)).font(.gd(11, .semibold)).foregroundStyle(Theme.accentText)
-                Text("↓ " + ChartText.bytes(bucket.counts.received)).font(.gd(11, .semibold)).foregroundStyle(Theme.shieldText)
+                Text("↑ " + figure(bucket.counts.sent)).font(.gd(11, .semibold)).foregroundStyle(Theme.accentText)
+                Text("↓ " + figure(bucket.counts.received)).font(.gd(11, .semibold)).foregroundStyle(Theme.shieldText)
             }
             Text("\(bucket.counts.connections) connections").font(.gd(10.5)).foregroundStyle(Theme.textTertiary)
         }
@@ -219,6 +288,12 @@ private struct HoverFigures: View {
         .overlay(RoundedRectangle(cornerRadius: 6, style: .continuous).strokeBorder(Theme.divider))
         .padding(4)
         .allowsHitTesting(false)
+    }
+
+    /// Bytes, or bytes a second while ⌥ is held.
+    private func figure(_ bytes: UInt64) -> String {
+        guard showsRates, step > 0 else { return ChartText.bytes(bytes) }
+        return ChartText.bytes(UInt64(Double(bytes) / step)) + "/s"
     }
 
     private var time: String {

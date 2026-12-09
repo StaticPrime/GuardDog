@@ -178,6 +178,20 @@ public struct AppSummary: Sendable, Equatable, Identifiable {
 /// How the Monitor orders apps and hosts.
 public enum TrafficOrder: String, Sendable, CaseIterable {
     case name, traffic, connections, lastActivity
+    /// The most connections denied first.
+    case denials
+}
+
+/// A moment the Monitor counts from ("From Now"), with how much each connection had sent and received by then, so
+/// only what came after it is shown.
+public struct LedgerMark: Sendable, Equatable {
+    public let at: Date
+    let counted: [UUID: Counted]
+
+    struct Counted: Sendable, Equatable {
+        var sent: UInt64
+        var received: UInt64
+    }
 }
 
 /// The connections the Monitor shows, kept up to date from the filter's events, and summed up by app and host.
@@ -217,7 +231,7 @@ public struct TrafficLedger: Sendable {
             update(traffic, closing: false)
         case let .closed(traffic):
             update(traffic, closing: true)
-        case .status, .rules, .settings, .alerts, .library, .notice:
+        case .status, .rules, .settings, .alerts, .library, .notice, .cue, .capture:
             break
         }
     }
@@ -262,9 +276,49 @@ public struct TrafficLedger: Sendable {
 
     /// Every host the connections went to, summed up.
     public func hosts() -> [HostSummary] {
+        Self.hosts(flows.values)
+    }
+
+    // MARK: From a moment on
+
+    /// The moment to count from, with every connection's traffic so far.
+    public func mark(at date: Date = Date()) -> LedgerMark {
+        LedgerMark(at: date, counted: flows.mapValues { LedgerMark.Counted(sent: $0.sent, received: $0.received) })
+    }
+
+    /// The connections since a mark: those that started after it whole, and those already going then with only their
+    /// traffic since. One that did nothing since is left out. With no mark, every connection.
+    public func flows(since mark: LedgerMark?) -> [LiveFlow] {
+        guard let mark else { return Array(flows.values) }
+        return flows.values.compactMap { flow in
+            if flow.facts.started >= mark.at { return flow }
+            guard let before = mark.counted[flow.id] else {
+                // Already going, but only heard of after the mark (from a later snapshot): kept if it was busy since.
+                return flow.lastActivity >= mark.at ? flow : nil
+            }
+            guard flow.sent > before.sent || flow.received > before.received else { return nil }
+            var since = flow
+            since.sent -= min(before.sent, flow.sent)
+            since.received -= min(before.received, flow.received)
+            return since
+        }
+    }
+
+    /// The hosts the connections since a mark went to, summed up; with no mark, every host.
+    public func hosts(since mark: LedgerMark?) -> [HostSummary] {
+        mark == nil ? hosts() : Self.hosts(flows(since: mark))
+    }
+
+    /// `totals`, since a mark.
+    public func totals(since mark: LedgerMark?) -> (sent: UInt64, received: UInt64, open: Int) {
+        guard mark != nil else { return totals }
+        return flows(since: mark).reduce((0, 0, 0)) { ($0.0 + $1.sent, $0.1 + $1.received, $0.2 + ($1.isOpen ? 1 : 0)) }
+    }
+
+    private static func hosts(_ flows: some Sequence<LiveFlow>) -> [HostSummary] {
         var byHost: [String: [LiveFlow]] = [:]
-        for flow in flows.values { byHost[HostKey(flow.facts).id, default: []].append(flow) }
-        return byHost.map { id, flows in Self.host(id, flows) }
+        for flow in flows { byHost[HostKey(flow.facts).id, default: []].append(flow) }
+        return byHost.map { id, flows in host(id, flows) }
     }
 
     /// Each app's program, as its newest connection gave it.
@@ -304,6 +358,7 @@ public struct TrafficLedger: Sendable {
             case .traffic where a.sent + a.received != b.sent + b.received: a.sent + a.received > b.sent + b.received
             case .connections where a.totalConnections != b.totalConnections: a.totalConnections > b.totalConnections
             case .lastActivity where a.lastActivity != b.lastActivity: a.lastActivity > b.lastActivity
+            case .denials where a.verdicts.denied != b.verdicts.denied: a.verdicts.denied > b.verdicts.denied
             default: byName(a.identity.displayName, b.identity.displayName, a.id, b.id)
             }
         }
@@ -315,6 +370,7 @@ public struct TrafficLedger: Sendable {
             case .traffic where a.sent + a.received != b.sent + b.received: a.sent + a.received > b.sent + b.received
             case .connections where a.totalConnections != b.totalConnections: a.totalConnections > b.totalConnections
             case .lastActivity where a.lastActivity != b.lastActivity: a.lastActivity > b.lastActivity
+            case .denials where a.verdicts.denied != b.verdicts.denied: a.verdicts.denied > b.verdicts.denied
             default: byName(a.name, b.name, a.id, b.id)
             }
         }

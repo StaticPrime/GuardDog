@@ -320,7 +320,7 @@ extension FilterCore {
     /// A subscription's download was read: its entries (and a group's rules) take the place of the last ones.
     public func subscriptionUpdated(_ id: UUID, content: SubscriptionContent, at now: Date) {
         lock.withLock {
-            install(id, content: content)
+            install(id, content: content, marksNew: settings.advanced.marksSubscribedRulesForReview)
             var entries = 0, ruleCount = 0, name = ""
             if let index = library.blocklists.firstIndex(where: { $0.id == id }) {
                 library.blocklists[index].subscription.lastChecked = now
@@ -354,21 +354,30 @@ extension FilterCore {
         }
     }
 
-    private func install(_ id: UUID, content: SubscriptionContent) {
+    /// `marksNew`: rules the group didn't have before are listed under To Review (not on the first download, when
+    /// every rule is new).
+    private func install(_ id: UUID, content: SubscriptionContent, marksNew: Bool = false) {
         switch content {
         case let .blocklist(entries):
             listContents[id] = entries
         case let .group(file):
-            guard let group = library.group(id), group.isRemote else { return }
+            guard var group = library.group(id), group.isRemote,
+                  let index = library.groups.firstIndex(where: { $0.id == id }) else { return }
             listContents[id] = file.blocklistContent
-            if !file.description.isEmpty, let index = library.groups.firstIndex(where: { $0.id == id }) {
-                library.groups[index].summary = file.description
+            if !file.description.isEmpty { group.summary = file.description }
+            let before = Set(rules.filter { $0.groupID == id }.map(\.id))
+            var fresh = RuleFile.subscribedRules(file, group: group)
+            let ids = Set(fresh.map(\.id))
+            // Rules turned off, or waiting to be looked at, that the group no longer has are forgotten.
+            group.disabledRules.formIntersection(ids)
+            var toReview = (group.rulesToReview ?? []).intersection(ids)
+            if marksNew, !before.isEmpty {
+                let added = ids.subtracting(before)
+                toReview.formUnion(added)
+                for ruleIndex in fresh.indices where added.contains(fresh[ruleIndex].id) { fresh[ruleIndex].needsReview = true }
             }
-            let fresh = RuleFile.subscribedRules(file, group: group)
-            // Rules turned off that the group no longer has are forgotten.
-            if let index = library.groups.firstIndex(where: { $0.id == id }) {
-                library.groups[index].disabledRules.formIntersection(fresh.map(\.id))
-            }
+            group.rulesToReview = toReview.isEmpty ? nil : toReview
+            library.groups[index] = group
             rules.removeAll { $0.groupID == id }
             rules.append(contentsOf: fresh)
             rulesDidChange()
@@ -565,14 +574,15 @@ extension FilterCore {
             let now = clock()
             let mode = effectiveMode
             var restored = backup.library
-            restored.addFactoryGroups(now: now)
+            let hadFactoryGroups = restored.groups.contains { $0.kind == .factory }
+            let addedGroups = restored.addFactoryGroups(now: now)
             restored.currentNetworkID = library.currentNetworkID
             library = restored
             var newSettings = backup.settings
             if library.profile(newSettings.activeProfileID) == nil { newSettings.activeProfileID = nil }
             newSettings.hasChosenMode = true
             settings = newSettings
-            rules = backup.rules
+            rules = backup.rules + FactoryGroups.rulesJoining(backup.rules, added: addedGroups, hadFactoryGroups: hadFactoryGroups, now: now)
             listContents = listContents.filter { id, _ in library.blocklist(id) != nil }
             listGeneration += 1
             ended = []

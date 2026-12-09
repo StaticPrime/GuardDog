@@ -44,14 +44,15 @@ final class ConnectionListController: NSViewController, NSOutlineViewDataSource,
 
         var order: TrafficOrder {
             switch self {
-            case .name, .rule, .country: .name
+            case .name, .country: .name
+            case .rule: .denials
             case .connections: .connections
             case .sent, .received, .meter: .traffic
             case .last: .lastActivity
             }
         }
 
-        var sorts: Bool { self != .rule && self != .country }
+        var sorts: Bool { self != .country }
     }
 
     private var rows: [Row] = []
@@ -91,7 +92,7 @@ final class ConnectionListController: NSViewController, NSOutlineViewDataSource,
                 tableColumn.minWidth = 40
                 tableColumn.maxWidth = 48
                 tableColumn.resizingMask = []
-                tableColumn.headerToolTip = "What the rules did: allowed, denied, to review, or waiting for an answer"
+                tableColumn.headerToolTip = "What the rules did: allowed, denied, to review, or waiting for an answer. Click to put the most denied first."
             // The name takes what the others leave: they fit beside it in the narrowest window.
             case .name:
                 tableColumn.width = 200
@@ -139,6 +140,7 @@ final class ConnectionListController: NSViewController, NSOutlineViewDataSource,
         outlineView.dataSource = self
         outlineView.delegate = self
         outlineView.target = self
+        outlineView.action = #selector(rowClicked(_:))
         outlineView.doubleAction = #selector(toggleRow(_:))
         outlineView.menu = makeContextMenu()
         outlineView.setAccessibilityLabel("Connections")
@@ -241,6 +243,16 @@ final class ConnectionListController: NSViewController, NSOutlineViewDataSource,
     /// How many rows show.
     var visibleRowCount: Int { outlineView.numberOfRows }
 
+    /// What a row's badges say, as VoiceOver reads them ("App Extension", "Denied by a blocklist"); none for a row that
+    /// doesn't show.
+    func badges(for scope: MonitorSelection) -> [String] {
+        guard let row = rowsByID.values.first(where: { $0.node.scope == scope }) else { return [] }
+        let index = outlineView.row(forItem: row)
+        let column = outlineView.column(withIdentifier: NSUserInterfaceItemIdentifier(Column.name.rawValue))
+        guard index >= 0, column >= 0 else { return [] }
+        return (outlineView.view(atColumn: column, row: index, makeIfNecessary: true) as? NameCell)?.badgeTexts ?? []
+    }
+
     /// The row for a selection, opening the rows above it so it shows.
     private func select(_ selection: MonitorSelection?) {
         guard let selection else {
@@ -309,6 +321,7 @@ final class ConnectionListController: NSViewController, NSOutlineViewDataSource,
             let cell = outlineView.makeView(withIdentifier: NameCell.identifier, owner: self) as? NameCell ?? NameCell()
             let look = appearance(of: node)
             cell.configure(title: look.title, detail: look.detail, image: look.image, monospaced: look.monospaced)
+            configureBadges(cell, node: node)
             return cell
         case .rule:
             let cell = outlineView.makeView(withIdentifier: RuleStateCell.identifier, owner: self) as? RuleStateCell ?? RuleStateCell()
@@ -389,6 +402,33 @@ final class ConnectionListController: NSViewController, NSOutlineViewDataSource,
         }
     }
 
+    /// An app that's an extension says so; a host a blocklist denied says so, with what can be done about it.
+    private func configureBadges(_ cell: NameCell, node: TrafficNode) {
+        var badges: [NameCell.Badge] = []
+        if case let .app(key) = node.kind, let identity = monitor.identity(key), let kind = identity.extensionKind {
+            badges.append(NameCell.Badge(text: "Extension", symbol: "puzzlepiece.extension", tint: Theme.shieldTextNS,
+                                         help: monitor.extensions.help(for: identity) ?? kind.title, spoken: kind.title, menu: nil))
+        }
+        if let host = node.host, !host.verdicts.entries.isEmpty {
+            let entries = host.verdicts.entries
+            let identity = monitor.identity(host.app)
+            let help = entries.count == 1 ? "Denied by the blocklist entry “\(entries[0])”. Click for what to do about it."
+                : "Denied by the blocklist entries \(entries.map { "“\($0)”" }.joined(separator: ", ")). Click for what to do about them."
+            badges.append(NameCell.Badge(text: "Blocklist", symbol: SidebarSymbols.blocklist, tint: Theme.deniedNS, help: help,
+                                         spoken: "Denied by a blocklist", menu: { [weak self] in
+                guard let self else { return nil }
+                let menu = NSMenu()
+                let header = NSMenuItem(title: entries.count == 1 ? "Denied by “\(entries[0])”" : "Denied by \(entries.count) entries", action: nil,
+                                        keyEquivalent: "")
+                header.isEnabled = false
+                menu.addItem(header)
+                actions.blocklistItems(entries, identity: identity).forEach(menu.addItem)
+                return menu
+            }))
+        }
+        cell.show(badges)
+    }
+
     // MARK: Rules
 
     /// What the rules did with a row's connections.
@@ -460,6 +500,11 @@ final class ConnectionListController: NSViewController, NSOutlineViewDataSource,
         isReloading = false
     }
 
+    /// A click in the list: the inspector shows the row again, rather than a line of the log.
+    @objc func rowClicked(_ sender: Any?) {
+        if monitor.logChoice != nil { monitor.logChoice = nil }
+    }
+
     @objc func toggleRow(_ sender: Any?) {
         guard let row = outlineView.item(atRow: outlineView.clickedRow) as? Row, !row.children.isEmpty else { return }
         if outlineView.isItemExpanded(row) { outlineView.collapseItem(row) } else { outlineView.expandItem(row) }
@@ -498,11 +543,29 @@ final class ConnectionListController: NSViewController, NSOutlineViewDataSource,
                 self?.actions.newRule()
             })
         }
-        if let app = scope.app, monitor.identity(app) != nil {
-            menu.addItem(closureMenuItem("Show Rules") { [weak self] in
+        if let app = scope.app, let identity = monitor.identity(app) {
+            let show = closureMenuItem("Show Rules") { [weak self] in
                 self?.monitor.selection = scope
                 NSApp.sendAction(#selector(MainWindowController.showRulesForSelection(_:)), to: nil, from: nil)
-            })
+            }
+            show.keyEquivalentModifierMask = []
+            menu.addItem(show)
+            // Holding ⌥: the rules that decided the row's connections.
+            let recent = closureMenuItem("Show Recently Used Rules") { [weak self] in
+                self?.monitor.selection = scope
+                self?.actions.showRecentlyUsedRules(node.verdicts, app: identity)
+            }
+            recent.isAlternate = true
+            recent.keyEquivalentModifierMask = .option
+            menu.addItem(recent)
+        }
+        addRuleRemovals(to: menu, node: node)
+        if !node.verdicts.entries.isEmpty {
+            let item = NSMenuItem(title: "Blocklist", action: nil, keyEquivalent: "")
+            let sub = NSMenu(title: "Blocklist")
+            actions.blocklistItems(node.verdicts.entries, identity: scope.app.flatMap { monitor.identity($0) }).forEach(sub.addItem)
+            item.submenu = sub
+            menu.addItem(item)
         }
         menu.addItem(.separator())
         menu.addItem(closureMenuItem("Focus on This") { [weak self] in self?.focus(on: node) })
@@ -528,11 +591,57 @@ final class ConnectionListController: NSViewController, NSOutlineViewDataSource,
                 NSWorkspace.shared.activateFileViewerSelecting([URL(fileURLWithPath: identity.appPath ?? identity.path)])
             })
         }
+        if let words = webSearchWords(for: node) {
+            menu.addItem(closureMenuItem("Search the Web for “\(Self.short(words, 40))”") { WebSearch.search(words) })
+        }
+        // An app's row: its traffic into a pcap file.
+        if scope.isSingleApp, let identity, CaptureController.shared.canCapture(identity) {
+            menu.addItem(closureMenuItem(CaptureController.title) { CaptureController.shared.capture(identity) })
+        }
         menu.addItem(.separator())
         if actions.rule(for: scope, action: .hide, duration: nil) != nil {
             menu.addItem(closureMenuItem("Hide Connections…") { [weak self] in self?.actions.hide(scope) })
         }
         menu.addItem(closureMenuItem("Remove from List…") { [weak self] in self?.actions.removeFromList(scope) })
+    }
+
+    /// Delete Rule (the rule that decided the row, or a choice of them) and Reset (the rules about nothing but the row).
+    private func addRuleRemovals(to menu: NSMenu, node: TrafficNode) {
+        let deciding = actions.decidingRules(node.verdicts)
+        if deciding.count == 1, let rule = deciding.first {
+            let item = closureMenuItem("Delete Rule…") { [weak self] in self?.actions.deleteDecidingRule(rule) }
+            item.toolTip = rule.sentence
+            menu.addItem(item)
+        } else if deciding.count > 1 {
+            let item = NSMenuItem(title: "Delete Rule", action: nil, keyEquivalent: "")
+            let sub = NSMenu(title: "Delete Rule")
+            for rule in deciding.prefix(12) {
+                sub.addItem(closureMenuItem(Self.short(rule.sentence) + "…") { [weak self] in self?.actions.deleteDecidingRule(rule) })
+            }
+            item.submenu = sub
+            menu.addItem(item)
+        }
+        if !actions.resetRules(for: node.scope).isEmpty {
+            let scope = node.scope
+            let item = closureMenuItem("Reset…") { [weak self] in self?.actions.reset(scope) }
+            item.toolTip = "Delete the rules about nothing but these connections, so GuardDog asks about them again"
+            menu.addItem(item)
+        }
+    }
+
+    /// A rule's sentence (or a name), short enough for a menu.
+    static func short(_ sentence: String, _ limit: Int = 70) -> String {
+        sentence.count > limit ? String(sentence.prefix(limit - 1)) + "…" : sentence
+    }
+
+    /// What Search the Web looks up for a row: a host's or a domain's name, or an app's. Nothing for a country or a group.
+    private func webSearchWords(for node: TrafficNode) -> String? {
+        switch node.kind {
+        case let .app(key): monitor.identity(key).flatMap { $0.isUnknown ? nil : $0.displayName }
+        case let .domain(domain): DomainName.unicode(domain)
+        case let .host(host): DomainName.unicode(host.name)
+        case .country, .group: nil
+        }
     }
 
     /// What a row is called, for copying.
@@ -666,12 +775,26 @@ final class MeterCell: NSTableCellView {
     override var isFlipped: Bool { false }
 }
 
-/// The first column: an icon, a name, and a line about it beside the name.
+/// The first column: an icon, a name, its badges, and a line about it beside the name.
 final class NameCell: NSTableCellView {
     static let identifier = NSUserInterfaceItemIdentifier("NameCell")
     private let icon = NSImageView()
     private let title = NSTextField(labelWithString: "")
     private let detail = NSTextField(labelWithString: "")
+    private let badgeStack = NSStackView()
+    private var badgeViews: [RowBadge] = []
+    private var badgeGap: NSLayoutConstraint?
+    private var spoken = ""
+
+    /// A badge beside the name: what it says, and the menu clicking it opens, if any.
+    struct Badge {
+        var text: String
+        var symbol: String?
+        var tint: NSColor
+        var help: String
+        var spoken: String
+        var menu: (() -> NSMenu?)?
+    }
 
     init() {
         super.init(frame: .zero)
@@ -686,10 +809,17 @@ final class NameCell: NSTableCellView {
         detail.setContentCompressionResistancePriority(.defaultLow, for: .horizontal)
         // The cell's own label names the row: the icon would only add "image".
         icon.setAccessibilityElement(false)
-        for view in [icon, title, detail] {
+        badgeStack.orientation = .horizontal
+        badgeStack.spacing = 4
+        badgeStack.detachesHiddenViews = true
+        badgeStack.setContentCompressionResistancePriority(.required, for: .horizontal)
+        badgeStack.setHuggingPriority(.required, for: .horizontal)
+        for view in [icon, title, badgeStack, detail] {
             view.translatesAutoresizingMaskIntoConstraints = false
             addSubview(view)
         }
+        let gap = badgeStack.leadingAnchor.constraint(equalTo: title.trailingAnchor, constant: 0)
+        badgeGap = gap
         NSLayoutConstraint.activate([
             icon.leadingAnchor.constraint(equalTo: leadingAnchor, constant: 2),
             icon.centerYAnchor.constraint(equalTo: centerYAnchor),
@@ -697,7 +827,9 @@ final class NameCell: NSTableCellView {
             icon.heightAnchor.constraint(equalToConstant: 18),
             title.leadingAnchor.constraint(equalTo: icon.trailingAnchor, constant: 6),
             title.centerYAnchor.constraint(equalTo: centerYAnchor),
-            detail.leadingAnchor.constraint(equalTo: title.trailingAnchor, constant: 8),
+            gap,
+            badgeStack.centerYAnchor.constraint(equalTo: title.centerYAnchor),
+            detail.leadingAnchor.constraint(equalTo: badgeStack.trailingAnchor, constant: 8),
             detail.firstBaselineAnchor.constraint(equalTo: title.firstBaselineAnchor),
             detail.trailingAnchor.constraint(lessThanOrEqualTo: trailingAnchor, constant: -4),
         ])
@@ -711,7 +843,38 @@ final class NameCell: NSTableCellView {
         detail.stringValue = line
         icon.image = image
         icon.contentTintColor = image?.isTemplate == true ? .secondaryLabelColor : nil
-        setAccessibilityLabel("\(text), \(line)")
+        spoken = "\(text), \(line)"
+        setAccessibilityLabel(spoken)
+    }
+
+    /// The badges beside the name (none: no room taken).
+    func show(_ badges: [Badge]) {
+        while badgeViews.count < badges.count {
+            let view = RowBadge()
+            badgeViews.append(view)
+            badgeStack.addArrangedSubview(view)
+        }
+        for (index, view) in badgeViews.enumerated() {
+            guard index < badges.count else {
+                view.isHidden = true
+                view.menuProvider = nil
+                continue
+            }
+            let badge = badges[index]
+            view.isHidden = false
+            view.configure(badge.text, symbol: badge.symbol, tint: badge.tint, help: badge.help, spoken: badge.spoken)
+            view.menuProvider = badge.menu
+            view.isEmphasized = backgroundStyle == .emphasized
+        }
+        badgeGap?.constant = badges.isEmpty ? 0 : 6
+        if !badges.isEmpty { setAccessibilityLabel(([spoken] + badges.map(\.spoken)).joined(separator: ", ")) }
+    }
+
+    /// The words of the badges on screen, for the self-test.
+    var badgeTexts: [String] { badgeViews.filter { !$0.isHidden }.compactMap { $0.accessibilityLabel() } }
+
+    override var backgroundStyle: NSView.BackgroundStyle {
+        didSet { for view in badgeViews { view.isEmphasized = backgroundStyle == .emphasized } }
     }
 }
 

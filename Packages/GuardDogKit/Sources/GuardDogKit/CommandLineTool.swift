@@ -27,6 +27,22 @@ public enum GuardDogCommand: Equatable, Sendable {
     case restore(String)
     /// How the DNS proxy is doing, or its latest lookups.
     case dns(log: Bool)
+    /// Lists every setting, shows some, changes one, or puts some back as they start.
+    case settings(SettingsAction)
+    /// Lists the rule groups, or turns one on or off.
+    case groups(LibraryAction)
+    /// Lists the blocklists, turns one on or off, or downloads them now.
+    case blocklists(LibraryAction)
+    /// The connections waiting for an answer, numbered.
+    case alerts
+    /// Answers one of them.
+    case answer(AlertChoice)
+    /// GuardDog's messages in macOS's log.
+    case syslog(SystemLogRequest)
+    /// Each connection as it closes (or is denied), as CSV.
+    case trafficFollow
+    /// Records a program's traffic into a pcap file.
+    case capture(CaptureCommand)
 
     public enum SwitchChange: Equatable, Sendable {
         case on, off
@@ -48,6 +64,91 @@ public enum GuardDogCommand: Equatable, Sendable {
         /// To a file, or to standard output (nil).
         case export(String?)
         case `import`(String)
+        /// Gives the apps installed since rules in the groups for the apps on the Mac: in the kinds named (their groups
+        /// made when missing), or with none named, in each of the two groups there is.
+        case updateAppGroups([InstalledApps.Kind])
+    }
+
+    public enum SettingsAction: Equatable, Sendable {
+        /// Every setting.
+        case list
+        /// The settings these keys name.
+        case get([String])
+        /// Changes one: its key and the value typed.
+        case set(String, String)
+        /// Puts these back as they start.
+        case reset([String])
+    }
+
+    /// For rule groups and blocklists.
+    public enum LibraryAction: Equatable, Sendable {
+        case list
+        /// Turns the one with this name on (true) or off.
+        case setEnabled(String, Bool)
+        /// Downloads these (by name) now; every one, subscribed rule groups too, when none is named.
+        case update([String])
+    }
+
+    /// An answer to an alert, as `answer` is given it. What isn't given is chosen as Settings ▸ Alerts has an alert start.
+    public struct AlertChoice: Equatable, Sendable {
+        /// What covers the answer: any server, the server's domain, or the server itself.
+        public enum Scope: String, Equatable, Sendable {
+            case any, domain, host
+        }
+
+        /// The alert's number, as `alerts` lists it.
+        public var number: Int
+        /// Allow or Deny.
+        public var action: RuleAction
+        public var lifetime: AlertLifetime?
+        public var scope: Scope?
+        /// Only the connection's protocol and port (`--port`); nil for as Settings has it.
+        public var onlyPort: Bool?
+
+        public init(number: Int, action: RuleAction, lifetime: AlertLifetime? = nil, scope: Scope? = nil, onlyPort: Bool? = nil) {
+            self.number = number
+            self.action = action
+            self.lifetime = lifetime
+            self.scope = scope
+            self.onlyPort = onlyPort
+        }
+    }
+
+    /// What `syslog` shows: the messages of a past while (`--last 10m`), or new ones as they come (`--stream`).
+    public struct SystemLogRequest: Equatable, Sendable {
+        public var stream: Bool
+        /// How far back: "10m", "1h", "1d".
+        public var last: String
+
+        public init(stream: Bool = false, last: String = CommandLineTool.systemLogSpan) {
+            self.stream = stream
+            self.last = last
+        }
+    }
+
+    /// What `capture` records, and where to.
+    public struct CaptureCommand: Equatable, Sendable {
+        /// The app or program: its name, or its path.
+        public var program: String
+        /// Only the connections this process (a name or a path) makes for it.
+        public var via: String?
+        /// How long to capture for; nil until Ctrl-C.
+        public var duration: TimeInterval?
+        /// Other people's programs' connections too (asks for an administrator).
+        public var allUsers: Bool
+        /// The pcap file, or "-" for the output.
+        public var file: String
+
+        public init(program: String, via: String? = nil, duration: TimeInterval? = nil, allUsers: Bool = false, file: String) {
+            self.program = program
+            self.via = via
+            self.duration = duration
+            self.allUsers = allUsers
+            self.file = file
+        }
+
+        /// Whether the pcap goes to the output.
+        public var writesToOutput: Bool { file == "-" }
     }
 }
 
@@ -113,12 +214,39 @@ public enum CommandLineTool {
           rules export [<file>|-]      Write your rules in GuardDog’s rule file format (- or no file: to the output)
           rules import <file>          Add the rules of a GuardDog rule file or a JSON rule-group file (.lsrules),
                                        as new rules in a new group named after the file
+          rules update-app-groups [--apple-apps|-a] [--third-party-apps|-t]
+                                       Add rules for the apps installed since to the Apple Apps and Third Party Apps
+                                       groups: to those named (made if missing), or with none named, to each one there is
+          groups [list]                List the rule groups
+          groups enable|disable <name> Turn a rule group on or off
+          blocklists [list]            List the blocklists
+          blocklists enable|disable <name>
+                                       Turn a blocklist on or off
+          blocklists update [<name>…]  Download blocklists and subscribed rule groups now: the ones named, or every one
+          settings                     List every setting, as key = value
+          settings get <key>…          Show settings (a key such as dns shows every one under it)
+          settings set <key> <value>   Change a setting: true or false, a number, a word, or JSON for a list or structure
+          settings reset <key>…        Put settings back as they start
+          alerts                       The connections waiting for an answer, numbered
+          answer <number> allow|deny [--once|--forever|--for \(answerDurations)|--until-quit|--until-logout|--until-restart]
+                 [--any|--domain|--host] [--port]
+                                       Answer an alert as its window would: what isn’t given is chosen as Settings ▸ Alerts
+                                       starts an alert
           log [--follow]               The connections of the last day; with --follow, each new one as it starts,
                                        until Ctrl-C
           traffic --csv [--from <date>] [--to <date>]
                                        The hosts that had connections or traffic, as CSV: app, host, direction,
                                        connections, bytes sent and received. Dates are ISO 8601 (2026-12-01 or
                                        2026-12-01T09:30:00Z); the last day unless given
+          traffic --follow             Each connection as it closes (or is denied), as a line of CSV, until Ctrl-C
+          capture <app> [--via <process>] [--for <time>] [--all-users] <file.pcap>
+                                       Record the traffic of an app’s new connections (the app by name or path) into a
+                                       pcap file Wireshark opens, until Ctrl-C or for a time (30s, 10m, 1h); - writes it
+                                       to the output. --via: only what that process does for the app. Other people’s
+                                       programs and macOS’s own need an administrator (or sudo)
+          syslog [--last <time>] [--stream]
+                                       GuardDog’s messages in macOS’s log: those of the last 10 minutes (or 30s, 1h,
+                                       1d), or with --stream, new ones as they come, until Ctrl-C
           backup <file>                Save the rules, groups, blocklists, profiles and settings to a file
           restore <file>               Replace them with a backup’s (asks for an administrator)
           dns [log]                    How GuardDog’s DNS proxy is doing, or its latest lookups
@@ -171,6 +299,12 @@ public enum CommandLineTool {
             }
             return .log(follow: follow)
         case "traffic":
+            if rest.contains("--follow") || rest.contains("-f") {
+                for argument in rest where !["--follow", "-f", "--csv"].contains(argument) {
+                    throw misuse("“traffic --follow” doesn’t take “\(argument)”: it writes each connection as it closes, from now on.")
+                }
+                return .trafficFollow
+            }
             return .traffic(try trafficInterval(rest, now: now, timeZone: timeZone))
         case "backup", "restore":
             guard let file = rest.first else { throw misuse("Name the file: guarddog \(first) <file>.") }
@@ -187,6 +321,19 @@ public enum CommandLineTool {
             case let other?:
                 throw misuse("“dns” takes nothing, or log, not “\(other)”.")
             }
+        case "settings":
+            return .settings(try settingsAction(rest))
+        case "groups", "blocklists":
+            return try libraryCommand(first, rest)
+        case "alerts":
+            try noMore(rest, after: first)
+            return .alerts
+        case "answer":
+            return .answer(try alertChoice(rest))
+        case "syslog":
+            return .syslog(try systemLogRequest(rest))
+        case "capture":
+            return .capture(try captureCommand(rest))
         default:
             throw misuse("“\(first)” isn’t a guarddog command. Run “guarddog help” to see them.")
         }
@@ -223,9 +370,9 @@ public enum CommandLineTool {
         return nil
     }
 
-    private static func misuse(_ message: String) -> CommandLineError { CommandLineError(.misuse, message) }
+    static func misuse(_ message: String) -> CommandLineError { CommandLineError(.misuse, message) }
 
-    private static func noMore(_ rest: some Collection<String>, after words: String) throws {
+    static func noMore(_ rest: some Collection<String>, after words: String) throws {
         if let extra = rest.first { throw misuse("“\(words)” doesn’t take “\(extra)”.") }
     }
 
@@ -263,8 +410,22 @@ public enum CommandLineTool {
             guard rest.count >= 2 else { throw misuse("Name the rule file: guarddog rules import <file>.") }
             try noMore(rest.dropFirst(2), after: "rules import \(rest[1])")
             return .import(rest[1])
+        case "update-app-groups":
+            var kinds: [InstalledApps.Kind] = []
+            for argument in rest.dropFirst() {
+                let kind: InstalledApps.Kind
+                switch argument {
+                case "--apple-apps", "-a": kind = .apple
+                case "--third-party-apps", "-t": kind = .thirdParty
+                default:
+                    throw misuse("“rules update-app-groups” takes --apple-apps (-a) and --third-party-apps (-t), not “\(argument)”.")
+                }
+                if !kinds.contains(kind) { kinds.append(kind) }
+            }
+            return .updateAppGroups(kinds)
         case let other:
-            throw misuse("Rules are listed, exported or imported (rules list, rules export, rules import), not “\(other)”.")
+            throw misuse("Rules are listed, exported, imported or added for the apps installed since (rules list, rules export, "
+                + "rules import, rules update-app-groups), not “\(other)”.")
         }
     }
 
@@ -614,7 +775,10 @@ public enum CommandLineTool {
     }
 
     /// "1 rule", "3 rules".
-    public static func count(_ value: Int, _ noun: String) -> String { "\(number(value)) \(value == 1 ? noun : noun + "s")" }
+    public static func count(_ value: Int, _ noun: String) -> String { count(value, noun, noun + "s") }
+
+    /// "1 entry", "3 entries".
+    public static func count(_ value: Int, _ noun: String, _ plural: String) -> String { "\(number(value)) \(value == 1 ? noun : plural)" }
 
     /// "“a”", "“a” and “b”", "“a”, “b” and “c”".
     static func list(_ items: [String]) -> String {

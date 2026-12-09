@@ -12,6 +12,9 @@ enum KeyboardShortcutsSheet {
             ("Copy the chosen host’s or app’s name", "⌘C"), ("Allow the chosen app or host", "⌥⌘A"),
             ("Deny the chosen app or host", "⌥⌘D"), ("Show the rules for the chosen app", "⌘R"),
             ("Focus the list on the chosen row", "⌥⌘F"), ("Show or hide the map", "⇧⌘M"), ("Show or hide the log", "⌘L"),
+            ("Show the rules that decided the chosen row", "⌥⌘R"), ("List only what happens from now on, or everything again", "⌘K"),
+            ("Show a shorter or a longer time on the chart", "⌘+ / ⌘−"), ("Go to the first or the last page of the chart", "⌘-click ‹ or ›"),
+            ("Show the chart’s data per second", "Hold ⌥"), ("Zoom the map, then move it", "Pinch or ⌘-scroll, then drag"),
         ]),
         ("Rules", [
             ("New rule", "⌘N"), ("Edit the chosen rule", "Return or double-click"), ("Delete the chosen rules", "Delete"),
@@ -20,12 +23,19 @@ enum KeyboardShortcutsSheet {
             ("Import rules", "⇧⌘I"), ("Export rules", "⇧⌘E"),
         ]),
         ("Connection Alerts", [
-            ("Allow", "Return"), ("Deny", "Esc or ⌘."), ("Widen or narrow the connections it covers", "↑ / ↓"),
-            ("Any server, the domain, the narrowest choice", "A, N, S"), ("Once, until quit, until logout, until restart", "O, Q, L, R"),
-            ("Forever", "1 or F"), ("Minimize the alert", "⌘M"),
+            ("Allow", "Return"), ("Deny", "Esc or ⌘."), ("Allow or deny once", "⇧Return or ⇧Esc"),
+            ("Allow or deny for ever", "⌥Return or ⌥Esc"), ("Widen or narrow the connections it covers", "↑ / ↓"),
+            ("Any server, the domain, the narrowest choice", "A, N, S"), ("A shorter or a longer time", "← / →"),
+            ("Once, until quit, until logout, until restart", "O, Q, L, R"), ("1 minute, 5 minutes, an hour, 24 hours", "0, 5, H, T"),
+            ("Forever", "1 or F"), ("In the profile that’s on, or in every profile", "P"),
+            ("Details, warnings, the developer’s explanation, notes", "D, W, I, C"), ("Minimize the alert", "⌘M"),
         ]),
         ("Filter", [
             ("Ask", "⌥⌘1"), ("Allow Silently", "⌥⌘2"), ("Deny Silently", "⌥⌘3"),
+        ]),
+        ("Menu Bar Panel", [
+            ("Frame ten seconds of the panel’s chart", "Point at the chart"), ("Frame 30 seconds, 50 seconds or all five minutes", "Hold ⌘, ⌥ or ⌥⌘"),
+            ("Show the time framed in the Monitor", "Click"), ("Close the panel", "Esc"),
         ]),
         ("Windows", [
             ("Monitor", "⌘1"), ("Rules", "⌘2"), ("To Review", "⌘3"), ("Blocklists", "⌘4"), ("Networks", "⌘5"), ("Clean Up", "⌘6"),

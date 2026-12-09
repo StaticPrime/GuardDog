@@ -49,6 +49,8 @@ struct PageHeader<Trailing: View>: View {
 struct RulesView: View {
     let app: AppModel
     @State private var sortOrder = [KeyPathComparator(\RuleRow.process)]
+    /// The columns shown and their order, kept between launches.
+    @AppStorage("GDRulesColumns") private var columnData = Data()
 
     private var state: FilterState { app.state }
     private var monitor: MonitorModel { app.monitor }
@@ -79,12 +81,18 @@ struct RulesView: View {
         let process: String
         let connections: String
         let place: String
+        let owner: String
         let lasts: String
         let lastUsed: Date
         let uses: Int
+        let modified: Date
+        /// Where the rule comes in the order the rules are consulted: 1 first.
+        let precedence: Int
         let isSubscribed: Bool
+        /// Why the rule doesn't apply now, by itself; empty when it does.
+        let inactive: [String]
 
-        @MainActor init(_ rule: Rule, library: RuleLibrary) {
+        @MainActor init(_ rule: Rule, library: RuleLibrary, settings: FilterSettings, precedence: Int, now: Date) {
             self.rule = rule
             id = rule.id
             isOn = rule.isEnabled ? 1 : 0
@@ -93,10 +101,14 @@ struct RulesView: View {
             process = rule.name ?? rule.process.program?.identity.displayName ?? rule.process.title
             connections = RuleText.connections(rule)
             place = [library.group(rule.groupID)?.name, library.profile(rule.profileID)?.name].compactMap { $0 }.joined(separator: " · ")
+            owner = rule.owner == .user(getuid()) ? "Me" : rule.owner.title
             lasts = RuleText.lifetime(rule.lifetime)
             lastUsed = rule.lastUsed ?? .distantPast
             uses = rule.useCount
+            modified = rule.modified
+            self.precedence = precedence
             isSubscribed = library.group(rule.groupID)?.isRemote == true
+            inactive = RuleMaintenance.whyInactive(rule, library: library, settings: settings, now: now)
         }
     }
 
@@ -108,20 +120,26 @@ struct RulesView: View {
         }
     }
 
-    private var rows: [RuleRow] {
+    /// The rules listed, as filtered, searched and sorted, and how many the sidebar's choice has in all.
+    private var rows: (shown: [RuleRow], total: Int) {
         let term = monitor.search.trimmingCharacters(in: .whitespaces).lowercased()
         let focus = monitor.ruleFocus
         let library = state.library
-        return state.rules.filter(includes)
-            .filter { rule in focus.map { RuleText.isAbout(rule, $0) } ?? true }
-            .filter { term.isEmpty || $0.sentence.lowercased().contains(term) || $0.notes.lowercased().contains(term)
-                || ($0.process.program?.identity.path.lowercased().contains(term) ?? false) }
-            .map { RuleRow($0, library: library) }
+        // Whether the network filter is on is said in the toolbar: here a rule is in effect if it would be with it on.
+        var settings = state.settings
+        settings.filterSwitch = .on
+        let filter = app.ruleList.filter
+        let now = Date()
+        let listed = state.rules.filter(includes).filter { rule in focus.map { RuleText.isAbout(rule, $0) } ?? true }
+        let order = Dictionary(RuleMaintenance.precedence(state.rules).enumerated().map { ($1.id, $0 + 1) }) { first, _ in first }
+        let shown = listed.filter { filter.matches($0, term: term) && filter.includes($0, library: library, settings: settings, now: now) }
+            .map { RuleRow($0, library: library, settings: settings, precedence: order[$0.id] ?? 0, now: now) }
             .sorted(using: sortOrder)
+        return (shown, listed.count)
     }
 
     var body: some View {
-        let rows = rows
+        let (rows, total) = rows
         VStack(spacing: 0) {
             header(count: rows.count, rows: rows)
             switch scope {
@@ -130,7 +148,13 @@ struct RulesView: View {
             case .list: EmptyView()
             }
             if let focus = monitor.ruleFocus { focusBar(focus) }
-            if rows.isEmpty {
+            if total > 0 { RuleFilterBar(options: app.ruleList, shown: rows.count, total: total) }
+            if rows.isEmpty, total > 0 {
+                EmptyStateView(symbol: "line.3.horizontal.decrease.circle", title: "No rules match",
+                               message: app.ruleList.filter.isNarrowed ? "None of the rules here passes the filters and the search."
+                                   : "None of the rules here matches the search.",
+                               buttonTitle: app.ruleList.filter.isNarrowed ? "Clear Filters" : nil) { app.ruleList.filter.clear() }
+            } else if rows.isEmpty {
                 empty
             } else {
                 table(rows)
@@ -138,6 +162,14 @@ struct RulesView: View {
         }
         .background(Theme.surface)
         .task(id: monitor.sidebar) { await state.refreshRules() }
+        // Recent Changes lists the newest change first; the other lists go back to ordering by the process.
+        .onChange(of: monitor.sidebar, initial: true) { old, new in
+            if new == .rules(.recentChanges) {
+                sortOrder = [KeyPathComparator(\RuleRow.modified, order: .reverse)]
+            } else if old == .rules(.recentChanges) {
+                sortOrder = [KeyPathComparator(\RuleRow.process)]
+            }
+        }
     }
 
     private var title: String {
@@ -200,6 +232,12 @@ struct RulesView: View {
         case .list(.temporary):
             EmptyStateView(symbol: "timer", title: "No temporary rules",
                            message: "Rules that last for a while, or until an app quits, you log out or the Mac restarts, are listed here.")
+        case .list(.recentChanges):
+            EmptyStateView(symbol: RulesScope.recentChanges.symbol, title: "No recent changes",
+                           message: "Rules added or changed in the last seven days are listed here, the newest change first.")
+        case .list(.denied):
+            EmptyStateView(symbol: RulesScope.denied.symbol, title: "No deny rules",
+                           message: "Rules that deny connections are listed here. Blocklists deny too: their entries are under Blocklists.")
         case let .group(group):
             if group.isRemote {
                 EmptyStateView(symbol: SidebarSymbols.group(group), title: "No rules yet",
@@ -216,65 +254,17 @@ struct RulesView: View {
         }
     }
 
+    /// The columns shown and their order: the precedence column starts shown, who runs the program starts hidden.
+    private var columns: Binding<TableColumnCustomization<RuleRow>> {
+        Binding(get: { (try? JSONDecoder().decode(TableColumnCustomization<RuleRow>.self, from: columnData)) ?? TableColumnCustomization() },
+                set: { columnData = (try? JSONEncoder().encode($0)) ?? Data() })
+    }
+
     private func table(_ rows: [RuleRow]) -> some View {
-        Table(of: RuleRow.self, selection: Binding(get: { monitor.ruleSelection }, set: { monitor.ruleSelection = $0 }), sortOrder: $sortOrder) {
-            TableColumn("On", value: \.isOn) { row in
-                Toggle("Rule is on", isOn: Binding(get: { row.rule.isEnabled }, set: { actions.setEnabled([row.id], $0) }))
-                    .labelsHidden()
-                    .toggleStyle(.checkbox)
-            }
-            .width(30)
-            TableColumn("Action", value: \.action) { row in
-                ActionCapsule(action: row.rule.action, needsReview: row.rule.needsReview)
-            }
-            .width(min: 56, ideal: 64, max: 80)
-            TableColumn("Process", value: \.process) { row in
-                HStack(spacing: 6) {
-                    ProcessIcon(match: row.rule.process)
-                    Text(row.process).lineLimit(1)
-                    if let via = row.rule.process.program?.via {
-                        Text("via \(via.displayName)").font(.gd(11)).foregroundStyle(Theme.textSecondary).lineLimit(1)
-                    }
-                    if row.rule.priority == .high {
-                        Image(systemName: "arrow.up.circle.fill").font(.system(size: 10)).foregroundStyle(Theme.accent).help("High priority")
-                            .accessibilityLabel("High priority")
-                    }
-                }
-                .opacity(row.rule.isEnabled ? 1 : 0.5)
-            }
-            .width(min: 140, ideal: 200)
-            TableColumn("Connections", value: \.connections) { row in
-                HStack(spacing: 5) {
-                    Image(systemName: RuleText.direction(row.rule.direction)).font(.system(size: 10)).foregroundStyle(Theme.textSecondary)
-                        .help(row.rule.direction.title)
-                        .accessibilityLabel(row.rule.direction.title)
-                    Text(row.connections).lineLimit(1).truncationMode(.middle)
-                }
-                .opacity(row.rule.isEnabled ? 1 : 0.5)
-            }
-            .width(min: 140, ideal: 240)
-            TableColumn("Group · Profile", value: \.place) { row in
-                HStack(spacing: 4) {
-                    if row.isSubscribed {
-                        Image(systemName: "lock.fill").font(.system(size: 9)).foregroundStyle(Theme.textTertiary)
-                            .accessibilityLabel("Subscribed, can’t be changed")
-                    }
-                    Text(row.place).foregroundStyle(Theme.textSecondary).lineLimit(1)
-                }
-            }
-            .width(min: 60, ideal: 110)
-            TableColumn("Lasts", value: \.lasts) { row in
-                Text(row.lasts).foregroundStyle(row.rule.lifetime.isTemporary ? Theme.accentText : Theme.textSecondary).lineLimit(1)
-            }
-            .width(min: 70, ideal: 100)
-            TableColumn("Last Used", value: \.lastUsed) { row in
-                Text(RuleText.lastUsed(row.rule)).foregroundStyle(Theme.textSecondary).lineLimit(1)
-            }
-            .width(min: 70, ideal: 90)
-            TableColumn("Uses", value: \.uses) { row in
-                Text("\(row.uses)").monospacedDigit().foregroundStyle(Theme.textSecondary).frame(maxWidth: .infinity, alignment: .trailing)
-            }
-            .width(min: 40, ideal: 50)
+        Table(of: RuleRow.self, selection: Binding(get: { monitor.ruleSelection }, set: { monitor.ruleSelection = $0 }), sortOrder: $sortOrder,
+              columnCustomization: columns) {
+            leadingColumns
+            trailingColumns
         } rows: {
             ForEach(rows) { row in
                 TableRow(row)
@@ -288,6 +278,106 @@ struct RulesView: View {
         }
         .onDeleteCommand { actions.delete(actions.changeable(Array(monitor.ruleSelection)).map(\.id)) }
         .accessibilityLabel("Rules")
+    }
+
+    /// What the rule is: whether it's on, its action, its process and connections, and where it's filed.
+    @TableColumnBuilder<RuleRow, KeyPathComparator<RuleRow>>
+    private var leadingColumns: some TableColumnContent<RuleRow, KeyPathComparator<RuleRow>> {
+        TableColumn("On", value: \.isOn) { row in
+            Toggle("Rule is on", isOn: Binding(get: { row.rule.isEnabled }, set: { actions.setEnabled([row.id], $0) }))
+                .labelsHidden()
+                .toggleStyle(.checkbox)
+        }
+        .width(30)
+        .customizationID("on")
+        .disabledCustomizationBehavior(.visibility)
+        TableColumn("Action", value: \.action) { row in
+            ActionCapsule(action: row.rule.action, needsReview: row.rule.needsReview, isCompact: true)
+        }
+        .width(min: 56, ideal: 70, max: 90)
+        .customizationID("action")
+        TableColumn("Process", value: \.process) { row in
+            HStack(spacing: 6) {
+                ProcessIcon(match: row.rule.process)
+                Text(row.process).lineLimit(1)
+                if let via = row.rule.process.program?.via {
+                    Text("via \(via.displayName)").font(.gd(11)).foregroundStyle(Theme.textSecondary).lineLimit(1)
+                }
+                if row.rule.priority == .high {
+                    Image(systemName: "arrow.up.circle.fill").font(.system(size: 10)).foregroundStyle(Theme.accent).help("High priority")
+                        .accessibilityLabel("High priority")
+                }
+                if !row.inactive.isEmpty {
+                    Image(systemName: "pause.circle").font(.system(size: 10)).foregroundStyle(Theme.textSecondary)
+                        .help("Not in effect: " + row.inactive.joined(separator: " "))
+                        .accessibilityLabel("Not in effect")
+                }
+            }
+            .opacity(row.inactive.isEmpty ? 1 : 0.5)
+        }
+        .width(min: 140, ideal: 200)
+        .customizationID("process")
+        .disabledCustomizationBehavior(.visibility)
+        TableColumn("Connections", value: \.connections) { row in
+            HStack(spacing: 5) {
+                Image(systemName: RuleText.direction(row.rule.direction)).font(.system(size: 10)).foregroundStyle(Theme.textSecondary)
+                    .help(row.rule.direction.title)
+                    .accessibilityLabel(row.rule.direction.title)
+                Text(row.connections).lineLimit(1).truncationMode(.middle)
+            }
+            .opacity(row.inactive.isEmpty ? 1 : 0.5)
+        }
+        .width(min: 140, ideal: 240)
+        .customizationID("connections")
+        TableColumn("Group · Profile", value: \.place) { row in
+            HStack(spacing: 4) {
+                if row.isSubscribed {
+                    Image(systemName: "lock.fill").font(.system(size: 9)).foregroundStyle(Theme.textTertiary)
+                        .accessibilityLabel("Subscribed, can’t be changed")
+                }
+                Text(row.place).foregroundStyle(Theme.textSecondary).lineLimit(1)
+            }
+        }
+        .width(min: 60, ideal: 110)
+        .customizationID("place")
+    }
+
+    /// Its record: who runs the program, how long it lasts, its use, when it changed and where it comes in precedence.
+    @TableColumnBuilder<RuleRow, KeyPathComparator<RuleRow>>
+    private var trailingColumns: some TableColumnContent<RuleRow, KeyPathComparator<RuleRow>> {
+        TableColumn("Run By", value: \.owner) { row in
+            Text(row.owner).foregroundStyle(Theme.textSecondary).lineLimit(1)
+        }
+        .width(min: 50, ideal: 80)
+        .customizationID("owner")
+        .defaultVisibility(.hidden)
+        TableColumn("Lasts", value: \.lasts) { row in
+            Text(row.lasts).foregroundStyle(row.rule.lifetime.isTemporary ? Theme.accentText : Theme.textSecondary).lineLimit(1)
+        }
+        .width(min: 70, ideal: 100)
+        .customizationID("lasts")
+        TableColumn("Last Used", value: \.lastUsed) { row in
+            Text(RuleText.lastUsed(row.rule)).foregroundStyle(Theme.textSecondary).lineLimit(1)
+        }
+        .width(min: 70, ideal: 90)
+        .customizationID("lastUsed")
+        TableColumn("Uses", value: \.uses) { row in
+            Text("\(row.uses)").monospacedDigit().foregroundStyle(Theme.textSecondary).frame(maxWidth: .infinity, alignment: .trailing)
+        }
+        .width(min: 40, ideal: 50)
+        .customizationID("uses")
+        TableColumn("Changed", value: \.modified) { row in
+            Text(row.modified.formatted(.relative(presentation: .named))).foregroundStyle(Theme.textSecondary).lineLimit(1)
+                .help("Made or last changed \(row.modified.formatted(date: .abbreviated, time: .shortened))")
+        }
+        .width(min: 70, ideal: 100)
+        .customizationID("changed")
+        TableColumn("Precedence", value: \.precedence) { row in
+            Text("\(row.precedence)").monospacedDigit().foregroundStyle(Theme.textSecondary).frame(maxWidth: .infinity, alignment: .trailing)
+                .help("Where the rule comes in the order GuardDog consults the rules, 1 first: sort by this column to see that order")
+        }
+        .width(min: 44, ideal: 74)
+        .customizationID("precedence")
     }
 }
 
@@ -502,6 +592,7 @@ struct ProcessIcon: View {
         case .any: "square.stack.3d.up"
         case .anySigned: "checkmark.seal"
         case .macOS, .macOSServices: "gearshape.2"
+        case .simulator: "iphone"
         case .program: "app"
         }
     }

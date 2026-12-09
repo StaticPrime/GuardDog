@@ -1,10 +1,11 @@
 import AppKit
+import GuardDogKit
 import ServiceManagement
 
 final class AppDelegate: NSObject, NSApplicationDelegate {
     private(set) var app: AppModel!
     /// Where a `guarddog://` link asked to go before the window could open.
-    private var pendingDestination: AppDestination?
+    private var pendingLink: AppLink?
 
     func applicationWillFinishLaunching(_ notification: Notification) {
         UserDefaults.standard.register(defaults: ["NSFullScreenMenuItemEverywhere": false])
@@ -41,9 +42,9 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
     /// What opening GuardDog does once the splash screen is gone: its window, and where its network filter stands.
     private func finishOpening() {
         app.showMainWindow()
-        if let destination = pendingDestination {
-            pendingDestination = nil
-            app.show(destination)
+        if let link = pendingLink {
+            pendingLink = nil
+            app.open(link)
         }
         var reinstall = false
         #if DEBUG
@@ -73,11 +74,12 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
         app.showMainWindow()
     }
 
-    /// `guarddog://monitor`, `rules`, `review` or `settings`: GuardDog Helper's buttons and alerts open the window there.
+    /// `guarddog://monitor`, `rules`, `review` or `settings`: GuardDog Helper's buttons and alerts open the window there,
+    /// and its panel at a time, an app, a host or a blocklist entry (see `AppLink`).
     func application(_ application: NSApplication, open urls: [URL]) {
-        for url in urls where url.scheme?.lowercased() == "guarddog" {
-            guard let destination = AppDestination(rawValue: (url.host() ?? "").lowercased()) else { continue }
-            if UpdateController.shared.hasLaunched { app.show(destination) } else { pendingDestination = destination }
+        for url in urls {
+            guard let link = AppLink(url: url), link.appDestination != nil else { continue }
+            if UpdateController.shared.hasLaunched { app.open(link) } else { pendingLink = link }
         }
     }
 

@@ -13,7 +13,18 @@ final class FilterState {
         didSet { recompile() }
     }
     private(set) var settings = FilterSettings() {
-        didSet { if settings.activeProfileID != oldValue.activeProfileID { recompile() } }
+        didSet {
+            if settings.activeProfileID != oldValue.activeProfileID { recompile() }
+            // Addresses this app judges count the same networks as local as the filter does.
+            if settings.advanced.extraLocalNetworks != oldValue.advanced.extraLocalNetworks {
+                LocalNetworks.set(settings.advanced.extraLocalNetworks)
+            }
+            // GuardDog's widgets show the switch, the mode and the profile (never the sample's).
+            if link is FilterConnection, settings.filterSwitch != oldValue.filterSwitch || settings.mode != oldValue.mode
+                || settings.activeProfileID != oldValue.activeProfileID {
+                WidgetReloads.request()
+            }
+        }
     }
     private(set) var alerts: [PendingAlert] = []
     /// Profiles, networks, groups and blocklists.
@@ -24,6 +35,8 @@ final class FilterState {
     private(set) var ended: [EndedRule] = []
     /// Something the filter tells about (a profile switched, a new network, a subscription failing).
     @ObservationIgnored var onNotice: ((FilterNotice) -> Void)?
+    /// What one of this client's captures recorded (Capture Traffic…).
+    @ObservationIgnored var onCapture: ((CaptureBatch) -> Void)?
     /// Whether the rules and settings have come from the filter.
     private(set) var isLoaded = false
     /// Until when the filter lets this client make the changes Settings ▸ Security locks without asking an
@@ -76,6 +89,7 @@ final class FilterState {
             case let .alerts(alerts): self.alerts = alerts
             case let .library(library): self.library = library
             case let .notice(notice): onNotice?(notice)
+            case let .capture(batch): onCapture?(batch)
             default: break
             }
         }
@@ -113,7 +127,7 @@ final class FilterState {
     func rules(about identity: ProcessIdentity) -> [Rule] {
         rules.filter { rule in
             guard case let .program(program) = rule.process else { return false }
-            return program.checksIdentity ? program.identity.key == identity.key : program.identity.path == identity.path
+            return program.checksIdentity ? program.identity.key == identity.key : program.identity.location == identity.location
         }
     }
 
@@ -128,6 +142,8 @@ final class FilterState {
     func update(_ rules: [Rule]) async throws { try await perform(.updateRules(rules)) }
     func delete(_ ids: [UUID]) async throws { try await perform(.deleteRules(ids)) }
     func answer(_ answer: AlertAnswer) async throws { try await perform(.answer(answer)) }
+    /// The person can't be interrupted now: the fallback decides the alert, and lists it for review.
+    func passAlert(_ id: UUID) async throws { try await perform(.passAlert(id)) }
     func change(_ changes: RuleChanges) async throws {
         guard !changes.isEmpty else { return }
         try await perform(.changeRules(changes))
@@ -226,7 +242,8 @@ final class FilterState {
     /// Sends a request. When Settings ▸ Security locks what it changes, asks an administrator, then sends it again.
     private func send(_ request: FilterRequest) async throws -> FilterResponse {
         guard let link else { throw FilterLinkError.notConnected }
-        let kinds = AdminLock.kinds(of: request, current: settings)
+        let byID = settings.security.locksGlobalRules ? Dictionary(rules.map { ($0.id, $0) }, uniquingKeysWith: { first, _ in first }) : [:]
+        let kinds = AdminLock.kinds(of: request, current: settings, by: getuid()) { byID[$0] }
         var response = try await link.send(request)
         if case let .locked(prompt) = response {
             try await unlock(prompt: prompt)

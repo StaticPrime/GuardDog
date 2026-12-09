@@ -16,6 +16,8 @@ struct InspectorView: View {
                     RulesInspector(app: app)
                 } else if monitor.sidebar.isRules {
                     OrganizeInspector(app: app)
+                } else if let entry = monitor.logChoice {
+                    LogLineCards(app: app, entry: monitor.log.first { $0.id == entry.id } ?? entry)
                 } else if let selection = monitor.selection, let node = monitor.node(for: selection) {
                     SelectionCards(app: app, node: node)
                 } else {
@@ -43,26 +45,37 @@ private struct MonitorSummary: View {
         let countries = Self.top(hosts.filter { $0.geo?.country != nil }) { $0.geo?.country ?? "" }
         VStack(alignment: .leading, spacing: 12) {
             InspectorCard(title: monitor.showsHistory ? "Everything shown" : "Everything now") {
-                PropertyRow(label: "Time", value: monitor.showsHistory ? MonitorChartPanel.describe(monitor.timeRange) : "The last hour, live")
+                PropertyRow(label: "Time", value: monitor.showsHistory ? MonitorChartPanel.describe(monitor.timeRange)
+                                : monitor.fromNow.map { "Since \($0.formatted(date: .omitted, time: .standard)), live" } ?? "The last hour, live")
                 PropertyRow(label: "Apps", value: "\(monitor.apps.count)")
                 PropertyRow(label: "Connections", value: monitor.showsHistory ? "\(monitor.connectionCount)"
                                                                                : "\(monitor.connectionCount) (\(monitor.totals.open) open)")
                 PropertyRow(label: "Sent", value: ByteText.string(monitor.totals.sent), tint: Theme.textPrimary)
                 PropertyRow(label: "Received", value: ByteText.string(monitor.totals.received))
-                if denied > 0 { PropertyRow(label: "Denied", value: denied == 1 ? "1 connection" : "\(denied) connections", tint: Theme.denied) }
-                if incoming > 0 { PropertyRow(label: "Incoming", value: incoming == 1 ? "1 connection" : "\(incoming) connections") }
+                if denied > 0 {
+                    SummaryLink(label: "Denied", value: denied == 1 ? "1 connection" : "\(denied) connections", tint: Theme.denied,
+                                help: "List only denied connections") { monitor.verdict = .denied }
+                }
+                if incoming > 0 {
+                    SummaryLink(label: "Incoming", value: incoming == 1 ? "1 connection" : "\(incoming) connections",
+                                help: "List only incoming connections") { monitor.direction = .incoming }
+                }
                 if !app.state.alerts.isEmpty {
                     PropertyRow(label: "Waiting", value: "\(app.state.alerts.count) to answer", tint: Theme.accentText)
                 }
                 if app.state.reviewCount > 0 {
-                    PropertyRow(label: "To review", value: app.state.reviewCount == 1 ? "1 rule" : "\(app.state.reviewCount) rules", tint: Theme.toReview)
+                    SummaryLink(label: "To review", value: app.state.reviewCount == 1 ? "1 rule" : "\(app.state.reviewCount) rules", tint: Theme.toReview,
+                                help: "List only connections decided by rules to review") { monitor.verdict = .toReview }
                 }
             }
             if !busiest.isEmpty {
                 InspectorCard(title: "Most traffic: apps") {
-                    ForEach(Array(busiest), id: \.id) { app in
-                        TopLine(title: app.identity.displayName, bytes: app.sent + app.received) {
-                            Image(nsImage: AppIcons.icon(for: app.identity)).resizable().frame(width: 16, height: 16)
+                    ForEach(Array(busiest), id: \.id) { summary in
+                        TopLine(title: summary.identity.displayName, bytes: summary.sent + summary.received,
+                                help: "List only \(summary.identity.displayName)’s connections") {
+                            monitor.sidebar = .app(summary.id)
+                        } icon: {
+                            Image(nsImage: AppIcons.icon(for: summary.identity)).resizable().frame(width: 16, height: 16)
                         }
                     }
                 }
@@ -70,7 +83,9 @@ private struct MonitorSummary: View {
             if !domains.isEmpty {
                 InspectorCard(title: "Most traffic: domains") {
                     ForEach(domains, id: \.0) { domain, bytes in
-                        TopLine(title: DomainName.unicode(domain), bytes: bytes) {
+                        TopLine(title: DomainName.unicode(domain), bytes: bytes, help: "List only the connections to \(DomainName.unicode(domain))") {
+                            monitor.search = "host:\(domain)"
+                        } icon: {
                             Image(systemName: "globe").foregroundStyle(Theme.icon).frame(width: 16, height: 16)
                         }
                     }
@@ -79,13 +94,15 @@ private struct MonitorSummary: View {
             if !countries.isEmpty {
                 InspectorCard(title: "Most traffic: countries") {
                     ForEach(countries, id: \.0) { code, bytes in
-                        TopLine(title: Countries.name(code), bytes: bytes) {
+                        TopLine(title: Countries.name(code), bytes: bytes, help: "List only the connections to \(Countries.name(code))") {
+                            if monitor.countryFilter != code { monitor.toggleCountryFilter(code) }
+                        } icon: {
                             Text(Countries.flag(code)).frame(width: 16, height: 16)
                         }
                     }
                 }
             }
-            Text("Choose an app, a domain or a host to see more about it.")
+            Text("Choose an app, a domain or a host to see more about it. Click a line here to list only what it counts.")
                 .font(.gd(11.5))
                 .foregroundStyle(Theme.textTertiary)
                 .padding(.horizontal, 4)
@@ -102,20 +119,61 @@ private struct MonitorSummary: View {
     }
 }
 
-/// A line of a "most traffic" card: an icon, a name and its bytes.
+/// A line of a "most traffic" card: an icon, a name and its bytes. Clicking it lists only what it names.
 private struct TopLine<Icon: View>: View {
     let title: String
     let bytes: UInt64
+    let help: String
+    let action: () -> Void
     @ViewBuilder let icon: () -> Icon
+    @State private var hovering = false
 
     var body: some View {
-        HStack(spacing: 8) {
-            icon().accessibilityHidden(true)
-            Text(title).font(.gd(12)).lineLimit(1).truncationMode(.middle)
-            Spacer()
-            Text(ByteText.string(bytes)).font(.gd(11.5)).foregroundStyle(Theme.textSecondary).monospacedDigit()
+        Button(action: action) {
+            HStack(spacing: 8) {
+                icon().accessibilityHidden(true)
+                Text(title).font(.gd(12)).lineLimit(1).truncationMode(.middle).underline(hovering)
+                Spacer()
+                Text(ByteText.string(bytes)).font(.gd(11.5)).foregroundStyle(Theme.textSecondary).monospacedDigit()
+            }
+            .contentShape(Rectangle())
         }
+        .buttonStyle(.plain)
+        .onHover { hovering = $0 }
+        .pointingHand()
+        .help(help)
         .accessibilityElement(children: .combine)
+        .accessibilityHint(help)
+    }
+}
+
+/// A line of the summary that, clicked, lists only the connections it counts.
+private struct SummaryLink: View {
+    let label: String
+    let value: String
+    var tint: Color = Theme.textPrimary
+    let help: String
+    let action: () -> Void
+    @State private var hovering = false
+
+    var body: some View {
+        Button(action: action) {
+            HStack(alignment: .firstTextBaseline, spacing: 10) {
+                Text(label).font(.gd(11.5)).foregroundStyle(Theme.textSecondary).frame(width: 84, alignment: .trailing)
+                Text(value).font(.gd(11.5)).foregroundStyle(tint).underline(hovering)
+                    .frame(maxWidth: .infinity, alignment: .leading)
+                Image(systemName: "line.3.horizontal.decrease.circle").font(.system(size: 11)).foregroundStyle(Theme.textTertiary)
+                    .opacity(hovering ? 1 : 0)
+                    .accessibilityHidden(true)
+            }
+            .contentShape(Rectangle())
+        }
+        .buttonStyle(.plain)
+        .onHover { hovering = $0 }
+        .pointingHand()
+        .help(help)
+        .accessibilityElement(children: .combine)
+        .accessibilityHint(help)
     }
 }
 
@@ -138,7 +196,17 @@ private struct SelectionCards: View {
         if !node.verdicts.entries.isEmpty {
             BlocklistCard(app: app, entries: node.verdicts.entries, identity: node.scope.app.flatMap { monitor.identity($0) })
         }
+        if let key = node.scope.app, let identity = monitor.identity(key), let policy = monitor.policies.policy(for: identity) {
+            DeveloperNoteCard(policy: policy, facts: connectionFacts)
+        }
         rules
+    }
+
+    /// The connection a row stands for, to find what the app's developer says about it: a host's (or a domain's) newest.
+    /// None for an app's own row, which stands for all of them.
+    private var connectionFacts: FlowFacts? {
+        if case .app = node.kind { return nil }
+        return monitor.latestFacts(for: node.scope)
     }
 
     @ViewBuilder private var rules: some View {
@@ -180,10 +248,16 @@ private struct GroupCards: View {
             }
         }
         .padding(.horizontal, 4)
-        if case let .domain(domain) = node.kind, DomainName.unicode(domain) != domain {
-            InspectorCard(title: "Domain") {
-                PropertyRow(label: "Shown as", value: DomainName.unicode(domain))
-                PropertyRow(label: "Spelled", value: domain, monospaced: true)
+        if case let .domain(domain) = node.kind {
+            let note = IPAddress(domain) == nil ? ServerNotes.note(for: domain) : nil
+            if DomainName.unicode(domain) != domain || note != nil {
+                InspectorCard(title: "Domain") {
+                    if DomainName.unicode(domain) != domain {
+                        PropertyRow(label: "Shown as", value: DomainName.unicode(domain))
+                        PropertyRow(label: "Spelled", value: domain, monospaced: true)
+                    }
+                    if let note { ServerNoteRows(note: note) }
+                }
             }
         }
         InspectorCard(title: hosts.count > 6 ? "Busiest hosts" : "Hosts") {
@@ -330,10 +404,14 @@ private struct HostCards: View {
         InspectorCard(title: "Host") {
             PropertyRow(label: "Name", value: IPAddress(host.name) == nil ? host.name : "Not known")
             if IPAddress(host.name) == nil, host.domain != host.name { PropertyRow(label: "Domain", value: host.domain) }
+            if IPAddress(host.name) == nil, let note = ServerNotes.note(for: host.name) { ServerNoteRows(note: note) }
             PropertyRow(label: host.addresses.count == 1 ? "Address" : "Addresses", value: host.addresses.joined(separator: "\n"), monospaced: true)
             PropertyRow(label: "Network", value: Self.scope(host.scope))
             if let geo = host.geo {
-                if let country = geo.country { PropertyRow(label: "Country", value: "\(Countries.flag(country)) \(Countries.name(country))") }
+                if let country = geo.country {
+                    PropertyRow(label: "Country", value: "\(Countries.flag(country)) \(Countries.name(country))")
+                    if let continent = Continent.of(country) { PropertyRow(label: "Continent", value: continent.title) }
+                }
                 if let organization = geo.organization { PropertyRow(label: "Network of", value: organization) }
                 if let asn = geo.asn { PropertyRow(label: "AS number", value: "AS\(asn)", monospaced: true) }
             }
@@ -371,6 +449,115 @@ private struct HostCards: View {
     }
 }
 
+/// A line of the log, chosen: the one connection, what was decided about it and by what, and the app that made it.
+private struct LogLineCards: View {
+    let app: AppModel
+    let entry: LoggedConnection
+
+    var body: some View {
+        let name = DomainName.unicode(entry.key.name)
+        HStack(spacing: 10) {
+            Image(nsImage: AppIcons.icon(for: entry.app)).resizable().frame(width: 40, height: 40).accessibilityHidden(true)
+            VStack(alignment: .leading, spacing: 2) {
+                Text(name).font(.gd(15, .semibold)).foregroundStyle(Theme.textPrimary).textSelection(.enabled)
+                Text(entry.key.direction == .incoming ? "Connected to \(entry.app.displayName)" : "Reached by \(entry.app.displayName)")
+                    .font(.gd(11.5)).foregroundStyle(Theme.textSecondary)
+            }
+        }
+        .padding(.horizontal, 4)
+        InspectorCard(title: "Connection") {
+            PropertyRow(label: "Started", value: entry.started.formatted(date: .abbreviated, time: .standard))
+            PropertyRow(label: "Ended", value: entry.ended?.formatted(date: .abbreviated, time: .standard) ?? "Open, or not known")
+            PropertyRow(label: "Direction", value: entry.key.direction == .incoming ? "Incoming" : "Outgoing")
+            if let remote = entry.remote {
+                PropertyRow(label: "Address", value: remote.address.contains(":") ? "[\(remote.address)]:\(remote.port)" : "\(remote.address):\(remote.port)",
+                            monospaced: true)
+            }
+            PropertyRow(label: "Protocol", value: entry.transport.title)
+            if let via = entry.viaName { PropertyRow(label: "Through", value: via) }
+            if IPAddress(entry.key.name) == nil, let note = ServerNotes.note(for: entry.key.name) { ServerNoteRows(note: note) }
+            PropertyRow(label: "Sent", value: ByteText.string(entry.sent), tint: Theme.sent)
+            PropertyRow(label: "Received", value: ByteText.string(entry.received), tint: Theme.shieldText)
+            PropertyRow(label: "Verdict", value: ConnectionLogView.word(entry.verdict), tint: ConnectionLogView.color(entry.verdict))
+            PropertyRow(label: "Why", value: Self.why(entry.verdict))
+        }
+        if let id = entry.verdict.ruleID, let rule = app.state.rule(id) {
+            InspectorCard(title: "Rule that decided") {
+                RuleLine(app: app, rule: rule, decides: true)
+            }
+        }
+        if let listed = entry.verdict.entry {
+            BlocklistCard(app: app, entries: [listed], identity: entry.app)
+        }
+        if let policy = app.monitor.policies.policy(for: entry.app) {
+            DeveloperNoteCard(policy: policy, facts: facts)
+        }
+        IdentityCard(title: "App", identity: entry.app)
+        BarButton(title: "Show the Row", symbol: "list.bullet.indent", help: "Choose this connection’s host in the list") {
+            app.monitor.logChoice = nil
+            if app.monitor.host(entry.key.id) != nil { app.monitor.selection = .host(app: entry.key.app, host: entry.key.id) }
+        }
+        .padding(.horizontal, 4)
+    }
+
+    /// The line as the filter saw the connection, near enough to find what the app's developer says about it.
+    private var facts: FlowFacts {
+        FlowFacts(id: entry.id, started: entry.started, direction: entry.key.direction, transport: entry.transport, remote: entry.remote,
+                  local: nil, remoteHostname: IPAddress(entry.key.name) == nil ? entry.key.name : nil, app: entry.app, via: nil, pid: 0)
+    }
+
+    /// Why a connection went the way it did, in words.
+    static func why(_ verdict: FlowVerdict) -> String {
+        switch verdict.reason {
+        case .rule: "A rule decided"
+        case .blocklist: verdict.entry.map { "The blocklist entry “\($0)”" } ?? "A blocklist entry"
+        case .silentMode: "Decided silently, with a rule to review"
+        case .fallback: "No one could answer: a rule to review"
+        case .answered: "Answered in an alert"
+        case .autoAnswered: "No one answered in time: a rule to review"
+        case .filterOff: "The network filter was off"
+        case .exempt: "macOS’s own name lookups are never held up"
+        case .expired: "macOS gave up waiting for an answer"
+        case .waiting: "Waiting for an answer"
+        case .watching: "Seen while GuardDog only watched"
+        }
+    }
+}
+
+/// What a well-known server is for, and what denying it does (GuardDog's own notes, compiled in).
+private struct ServerNoteRows: View {
+    let note: ServerNotes.Note
+
+    var body: some View {
+        PropertyRow(label: "The server", value: note.about)
+        if let ifDenied = note.ifDenied { PropertyRow(label: "If denied", value: ifDenied) }
+    }
+}
+
+/// What the app's developer says about its connections (its Internet Access Policy, kept inside the app), and about the
+/// connection chosen when the policy mentions it.
+private struct DeveloperNoteCard: View {
+    let policy: InternetAccessPolicy
+    /// The connection chosen (a host's newest, or a log line's); nil for an app's row.
+    let facts: FlowFacts?
+
+    var body: some View {
+        InspectorCard(title: "Developer’s note") {
+            if let about = policy.applicationDescription { PropertyRow(label: "About the app", value: about) }
+            if let name = policy.developerName { PropertyRow(label: "Developer", value: name) }
+            if let facts {
+                if let entry = policy.connection(for: facts) {
+                    PropertyRow(label: "Purpose", value: entry.purpose.isEmpty ? "The developer doesn’t say." : entry.purpose)
+                    if let consequences = entry.denyConsequences { PropertyRow(label: "If denied", value: consequences, tint: Theme.warning) }
+                } else {
+                    Text("The developer’s note doesn’t mention this connection.").font(.gd(11.5)).foregroundStyle(Theme.textSecondary)
+                }
+            }
+            Text("Written by the app’s developer and kept inside the app.").font(.gd(11)).foregroundStyle(Theme.textTertiary)
+        }
+    }
+}
+
 /// A program's code signature, and where it is.
 private struct IdentityCard: View {
     let title: String
@@ -385,6 +572,9 @@ private struct IdentityCard: View {
             if let team = identity.teamID { PropertyRow(label: "Team", value: team, monospaced: true) }
             if let signingID = identity.signingID { PropertyRow(label: "Identifier", value: signingID, monospaced: true) }
             if let bundleID = identity.bundleID, bundleID != identity.signingID { PropertyRow(label: "Bundle ID", value: bundleID, monospaced: true) }
+            // How code signing names it, as other tools quote it.
+            if !identity.isUnknown { PropertyRow(label: "Code ID", value: identity.codeID, monospaced: true) }
+            if let kind = identity.extensionKind { PropertyRow(label: "Kind", value: kind.title) }
             PropertyRow(label: "Path", value: identity.path.isEmpty ? "Not known" : identity.path, monospaced: true)
         }
     }
@@ -438,7 +628,8 @@ struct RuleLine: View {
             ActionCapsule(action: rule.action, needsReview: rule.needsReview)
             VStack(alignment: .leading, spacing: 2) {
                 Text(rule.sentence).font(.gd(11.5)).foregroundStyle(Theme.textPrimary).fixedSize(horizontal: false, vertical: true)
-                let notes = [decides ? "Decides" : nil, rule.isEnabled ? nil : "Off", rule.lifetime.isTemporary ? RuleText.lifetime(rule.lifetime) : nil,
+                let notes = [decides ? "Decides" : nil, rule.isEnabled ? nil : "Off", rule.owner == .anyone ? nil : "For \(rule.owner.title)",
+                             rule.lifetime.isTemporary ? RuleText.lifetime(rule.lifetime) : nil,
                              rule.priority == .normal ? nil : rule.priority.title + " priority"].compactMap { $0 }
                 if !notes.isEmpty {
                     Text(notes.joined(separator: " · ")).font(.gd(10.5, .medium))
@@ -501,7 +692,7 @@ private struct RulesInspector: View {
                 PropertyRow(label: "Off", value: "\(rules.count { !$0.isEnabled })")
             }
             InspectorCard(title: "Which rule decides") {
-                Text("The most specific rule that matches a connection decides: a high-priority rule first, then one for an exact host or address, then an address range, then a domain, then any server. Then fewer ports, a named protocol, a named app, and one direction. Deny goes before Allow when all else is equal.")
+                Text("The most specific rule that matches a connection decides: a high-priority rule first, then one for an exact host or address, then an address range, then a domain, then any server. Then fewer ports, a named protocol, a named app, one person’s programs before everyone’s, and one direction. Deny goes before Ask, and Ask before Allow, when all else is equal.")
                     .font(.gd(11.5)).foregroundStyle(Theme.textSecondary).fixedSize(horizontal: false, vertical: true)
             }
         }
@@ -532,6 +723,21 @@ private struct RuleDetails: View {
             BarButton(title: "Delete…", help: "Delete the rule") { app.actions.delete([rule.id]) }
         }
         .padding(.horizontal, 4)
+        let reasons = RuleMaintenance.whyNotInEffect(rule, rules: app.state.rules, library: app.state.library, settings: app.state.settings)
+        if !reasons.isEmpty {
+            InspectorCard(title: "Not in Effect") {
+                VStack(alignment: .leading, spacing: 4) {
+                    ForEach(reasons, id: \.self) { reason in
+                        Label {
+                            Text(reason).font(.gd(11.5)).foregroundStyle(Theme.textPrimary).fixedSize(horizontal: false, vertical: true)
+                        } icon: {
+                            Image(systemName: "pause.circle").foregroundStyle(Theme.warning)
+                        }
+                    }
+                }
+                .accessibilityElement(children: .combine)
+            }
+        }
         InspectorCard(title: "Rule") {
             PropertyRow(label: "Process", value: rule.process.title)
             if let program = rule.process.program {
@@ -545,7 +751,11 @@ private struct RuleDetails: View {
                         monospaced: !rule.remote.entries.isEmpty)
             PropertyRow(label: "Ports", value: rule.ports.description, monospaced: !rule.ports.isAny)
             PropertyRow(label: "Protocol", value: rule.transport?.title ?? "Any")
+            if rule.owner != .anyone { PropertyRow(label: "Run by", value: rule.owner.title) }
             PropertyRow(label: "Priority", value: rule.priority.title)
+            if let place = RuleMaintenance.precedence(app.state.rules).firstIndex(where: { $0.id == rule.id }) {
+                PropertyRow(label: "Precedence", value: "\(place + 1) of \(app.state.rules.count)")
+            }
             PropertyRow(label: "Lasts", value: RuleText.lifetime(rule.lifetime))
             PropertyRow(label: "State", value: rule.isEnabled ? (rule.needsReview ? "On, to review" : "On") : "Off")
         }
@@ -580,14 +790,17 @@ private struct BlocklistCard: View {
                         Image(systemName: SidebarSymbols.blocklist).foregroundStyle(Theme.denied)
                         Text(entry).font(.code(12)).foregroundStyle(Theme.textPrimary).lineLimit(1).truncationMode(.middle).textSelection(.enabled)
                     }
-                    HStack(spacing: 6) {
-                        if let identity, !identity.isUnknown {
-                            BarButton(title: "Allow for \(identity.displayName) Only", help: "A high-priority rule lets this app through; the list still denies the rest") {
-                                app.actions.allowListed(entry, for: identity)
-                            }
+                    if let identity, !identity.isUnknown {
+                        BarButton(title: "Allow for \(identity.displayName) Only", help: "A high-priority rule lets this app through; the list still denies the rest") {
+                            app.actions.allowListed(entry, for: identity)
                         }
+                    }
+                    HStack(spacing: 6) {
                         BarButton(title: "Turn Off Entry", help: "The entry stops denying anything, in every list") {
                             app.actions.turnOffListed(entry)
+                        }
+                        BarButton(title: "Show in Blocklist", help: "The list that has the entry, searched for it") {
+                            app.actions.showInBlocklist(entry)
                         }
                     }
                 }

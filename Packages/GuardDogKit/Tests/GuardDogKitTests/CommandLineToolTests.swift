@@ -100,6 +100,19 @@ struct CommandLineToolParsingTests {
         #expect(Self.error("rules delete")?.kind == .misuse)
     }
 
+    @Test("rules update-app-groups: both groups there are, or the kinds named, in either spelling")
+    func updateAppGroups() throws {
+        #expect(try Self.parse("rules update-app-groups") == .rules(.updateAppGroups([])))
+        #expect(try Self.parse("rules update-app-groups --apple-apps") == .rules(.updateAppGroups([.apple])))
+        #expect(try Self.parse("rules update-app-groups -t") == .rules(.updateAppGroups([.thirdParty])))
+        #expect(try Self.parse("rules update-app-groups -t --apple-apps") == .rules(.updateAppGroups([.thirdParty, .apple])))
+        #expect(try Self.parse("rules update-app-groups -a --apple-apps") == .rules(.updateAppGroups([.apple])))
+        let unknown = try #require(Self.error("rules update-app-groups --all"))
+        #expect(unknown.kind == .misuse)
+        #expect(unknown.message == "“rules update-app-groups” takes --apple-apps (-a) and --third-party-apps (-t), not “--all”.")
+        #expect(Self.error("rules update")?.message.contains("rules update-app-groups") == true)
+    }
+
     @Test("log, and log --follow")
     func log() throws {
         #expect(try Self.parse("log") == .log(follow: false))
@@ -158,7 +171,13 @@ struct CommandLineToolParsingTests {
     func usage() {
         for command in ["status", "mode [ask|allow|deny]", "filter [on|off|off-for <minutes>]", "profile [list|<name>|none]", "rules list",
                         "rules export [<file>|-]", "rules import <file>", "log [--follow]", "traffic --csv", "backup <file>", "restore <file>",
-                        "dns [log]", "help", "--version"] {
+                        "dns [log]", "help", "--version",
+                        "rules update-app-groups [--apple-apps|-a] [--third-party-apps|-t]", "groups [list]",
+                        "groups enable|disable <name>", "blocklists [list]", "blocklists enable|disable <name>",
+                        "blocklists update [<name>…]", "settings get <key>…", "settings set <key> <value>",
+                        "settings reset <key>…", "alerts", "answer <number> allow|deny", "--for 1m|5m|1h|24h",
+                        "traffic --follow", "capture <app> [--via <process>] [--for <time>] [--all-users] <file.pcap>",
+                        "syslog [--last <time>] [--stream]"] {
             #expect(CommandLineTool.usage.contains(command), "\(command)")
         }
         #expect(!CommandLineTool.usage.split(separator: "\n").contains { $0.count > 120 })

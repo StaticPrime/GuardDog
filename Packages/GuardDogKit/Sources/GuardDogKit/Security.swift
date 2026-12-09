@@ -16,22 +16,32 @@ public struct SecuritySettings: Codable, Hashable, Sendable {
     public var verifiesServerNames: Bool
     /// Each person sees only their own connections (and macOS's), not other people's logged in at the same time.
     public var hidesOtherUsers: Bool
+    /// Changing rules for everyone and for macOS (rather than for one person's programs), groups, blocklists and
+    /// profiles: each person may still change the rules about their own programs.
+    public var locksGlobalRules: Bool
+    /// Connection alerts take clicks and keys another program makes up (GUI scripting, remote control); otherwise only
+    /// the person's own keyboard, mouse or trackpad (and VoiceOver) can answer them.
+    public var allowsGUIScripting: Bool
 
     public init(locksRules: Bool = false, locksSwitching: Bool = false, locksSettings: Bool = false, allowsCommandLine: Bool = false,
-                verifiesServerNames: Bool = false, hidesOtherUsers: Bool = false) {
+                verifiesServerNames: Bool = false, hidesOtherUsers: Bool = false, locksGlobalRules: Bool = false,
+                allowsGUIScripting: Bool = false) {
         self.locksRules = locksRules
         self.locksSwitching = locksSwitching
         self.locksSettings = locksSettings
         self.allowsCommandLine = allowsCommandLine
         self.verifiesServerNames = verifiesServerNames
         self.hidesOtherUsers = hidesOtherUsers
+        self.locksGlobalRules = locksGlobalRules
+        self.allowsGUIScripting = allowsGUIScripting
     }
 
     /// Whether anything needs an administrator.
-    public var isLocking: Bool { locksRules || locksSwitching || locksSettings }
+    public var isLocking: Bool { locksRules || locksSwitching || locksSettings || locksGlobalRules }
 
     private enum CodingKeys: String, CodingKey {
-        case locksRules, locksSwitching, locksSettings, allowsCommandLine, verifiesServerNames, hidesOtherUsers
+        case locksRules, locksSwitching, locksSettings, allowsCommandLine, verifiesServerNames, hidesOtherUsers, locksGlobalRules,
+             allowsGUIScripting
     }
 
     public init(from decoder: Decoder) throws {
@@ -39,7 +49,8 @@ public struct SecuritySettings: Codable, Hashable, Sendable {
         let flag = { (key: CodingKeys) in (try? values.decodeIfPresent(Bool.self, forKey: key)) ?? false }
         self.init(locksRules: flag(.locksRules), locksSwitching: flag(.locksSwitching), locksSettings: flag(.locksSettings),
                   allowsCommandLine: flag(.allowsCommandLine), verifiesServerNames: flag(.verifiesServerNames),
-                  hidesOtherUsers: flag(.hidesOtherUsers))
+                  hidesOtherUsers: flag(.hidesOtherUsers), locksGlobalRules: flag(.locksGlobalRules),
+                  allowsGUIScripting: flag(.allowsGUIScripting))
     }
 }
 
@@ -47,6 +58,8 @@ public struct SecuritySettings: Codable, Hashable, Sendable {
 public enum ChangeKind: String, Codable, Sendable, CaseIterable {
     /// Rules, groups, blocklists, profiles.
     case rules
+    /// Rules for everyone or for macOS, groups, blocklists, profiles: what isn't about one person's programs.
+    case globalRules
     /// The mode, the filter switch, the profile that's on.
     case switching
     /// Other settings, networks, the history.
@@ -60,6 +73,7 @@ public enum ChangeKind: String, Codable, Sendable, CaseIterable {
     public var prompt: String {
         switch self {
         case .rules: "GuardDog wants to change its rules."
+        case .globalRules: "GuardDog wants to change rules that apply to everyone."
         case .switching: "GuardDog wants to change how its network filter decides."
         case .settings: "GuardDog wants to change its settings."
         case .security: "GuardDog wants to change its security settings."
@@ -77,11 +91,35 @@ public enum AdminLock {
 
     /// What a request changes, given the settings as they are now; empty for one that only reads, or only tells the
     /// filter what the client saw (a Wi-Fi name), or is checked otherwise (a restore needs an administrator always).
-    public static func kinds(of request: FilterRequest, current: FilterSettings) -> Set<ChangeKind> {
+    /// `userID`: who asks, when known; `rule` finds a rule as it is now, by its id. Together they tell whether a rule
+    /// changed is the asker's own (about their programs) or global: everyone's, macOS's, or another person's.
+    public static func kinds(of request: FilterRequest, current: FilterSettings, by userID: UInt32? = nil,
+                             rule: (UUID) -> Rule? = { _ in nil }) -> Set<ChangeKind> {
+        let notOwn = { (owner: RuleOwner) -> Bool in
+            guard case let .user(owner) = owner else { return true }
+            return userID.map { $0 != owner } ?? false
+        }
+        return withoutActuallyEscaping(rule) { rule in
+            let global = { (rules: [Rule]) in rules.contains { notOwn($0.owner) || rule($0.id).map { notOwn($0.owner) } == true } }
+            let globalIDs = { (ids: [UUID]) in ids.contains { rule($0).map { notOwn($0.owner) } ?? true } }
+            return kinds(of: request, current: current, global: global, globalIDs: globalIDs)
+        }
+    }
+
+    private static func kinds(of request: FilterRequest, current: FilterSettings, global: ([Rule]) -> Bool,
+                              globalIDs: ([UUID]) -> Bool) -> Set<ChangeKind> {
         switch request {
-        case .addRules, .updateRules, .deleteRules, .changeRules, .saveGroup, .deleteGroup, .saveBlocklist, .deleteBlocklist,
-             .setEntriesEnabled, .restoreEnded, .forgetEnded, .saveProfile, .deleteProfile:
+        case let .addRules(rules), let .updateRules(rules):
+            return global(rules) ? [.rules, .globalRules] : [.rules]
+        case let .deleteRules(ids):
+            return globalIDs(ids) ? [.rules, .globalRules] : [.rules]
+        case let .changeRules(changes):
+            let isGlobal = !changes.groups.isEmpty || global(changes.add + changes.update) || globalIDs(changes.delete)
+            return isGlobal ? [.rules, .globalRules] : [.rules]
+        case .restoreEnded, .forgetEnded:
             return [.rules]
+        case .saveGroup, .deleteGroup, .saveBlocklist, .deleteBlocklist, .setEntriesEnabled, .saveProfile, .deleteProfile:
+            return [.rules, .globalRules]
         case let .answer(answer):
             // Once makes no rule; any other answer does.
             return answer.lifetime == .once ? [] : [.rules]
@@ -123,6 +161,7 @@ public enum AdminLock {
         kinds.contains { kind in
             switch kind {
             case .rules: security.locksRules
+            case .globalRules: security.locksGlobalRules
             case .switching: security.locksSwitching
             case .settings: security.locksSettings
             case .security, .erasing: true
@@ -130,9 +169,11 @@ public enum AdminLock {
         }
     }
 
-    /// The change that most needs saying, for the administrator dialog.
-    public static func prompt(for kinds: Set<ChangeKind>) -> String {
-        for kind in [ChangeKind.erasing, .security, .rules, .switching, .settings] where kinds.contains(kind) { return kind.prompt }
+    /// The change that most needs saying, for the administrator dialog: of the ones locked, when `security` is given.
+    public static func prompt(for kinds: Set<ChangeKind>, security: SecuritySettings? = nil) -> String {
+        let locked = security.map { security in kinds.filter { needsAdministrator([$0], security: security) } } ?? kinds
+        let said = locked.isEmpty ? kinds : locked
+        for kind in [ChangeKind.erasing, .security, .rules, .globalRules, .switching, .settings] where said.contains(kind) { return kind.prompt }
         return ChangeKind.settings.prompt
     }
 }

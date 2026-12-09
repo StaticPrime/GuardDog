@@ -4,7 +4,7 @@ import Foundation
 
 /// The name of the Wi-Fi network the Mac is on, for naming the networks GuardDog switches profiles by. macOS gives it only
 /// to apps Location Services allows, so it's read only when Settings asks for Wi-Fi names, and macOS asks the person
-/// the first time. Where the Mac is, is never asked for.
+/// the first time. Where the Mac is isn't asked for here (`MyLocation` asks, for the map, when Settings says to).
 @MainActor
 final class WiFiNames: NSObject, CLLocationManagerDelegate {
     private let manager = CLLocationManager()

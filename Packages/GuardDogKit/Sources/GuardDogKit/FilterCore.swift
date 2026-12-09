@@ -116,6 +116,9 @@ public final class FilterCore: @unchecked Sendable {
     var forcedUpdates: Set<UUID> = []
     /// The most ended rules kept.
     public static let endedKept = 100
+    /// The second cues were last counted in, and how many were sent in it (`ConnectionCue.perSecond`).
+    var cueSecond = Date.distantPast
+    var cuesThisSecond = 0
 
     private struct Waiting {
         var flowID: UUID
@@ -138,6 +141,8 @@ public final class FilterCore: @unchecked Sendable {
     /// and the blocklist entries' use.
     var rulesChanged = false
     var settingsChanged = false
+    /// The extra local networks last handed to `LocalNetworks` (Settings ▸ Advanced).
+    private var appliedLocalNetworks: [String] = []
     var libraryChanged = false
     var endedChanged = false
     var entryUseChanged = false
@@ -147,9 +152,12 @@ public final class FilterCore: @unchecked Sendable {
         self.environment = environment
         self.clock = clock
         var library = library
-        library.addFactoryGroups(now: clock())
+        let hadFactoryGroups = library.groups.contains { $0.kind == .factory }
+        let addedGroups = library.addFactoryGroups(now: clock())
+        // A factory group that came with a newer GuardDog brings its rules.
+        let joining = FactoryGroups.rulesJoining(rules, added: addedGroups, hadFactoryGroups: hadFactoryGroups, now: clock())
         // Rules that come with GuardDog, kept before their group existed, are filed in it.
-        self.rules = rules.map { rule in
+        self.rules = (rules + joining).map { rule in
             var rule = rule
             if rule.groupID == nil, rule.origin == .factory { rule.groupID = FactoryGroups.group(ofFactoryRule: rule.id) }
             return rule
@@ -157,11 +165,19 @@ public final class FilterCore: @unchecked Sendable {
         var settings = settings
         if library.profile(settings.activeProfileID) == nil { settings.activeProfileID = nil }
         self.settings = settings
+        if !settings.advanced.extraLocalNetworks.isEmpty {
+            appliedLocalNetworks = settings.advanced.extraLocalNetworks
+            LocalNetworks.set(appliedLocalNetworks)
+        }
         self.library = library
         self.ended = ended
         self.entryUse = entryUse
         compiled = CompiledRules([])
         sessions = environment.loginSessions()
+        if hadFactoryGroups, !addedGroups.isEmpty {
+            libraryChanged = true
+            rulesChanged = !joining.isEmpty
+        }
         reindex()
         lock.withLock {
             compiled = CompiledRules(self.rules.filter { self.applies($0) })
@@ -266,50 +282,83 @@ public final class FilterCore: @unchecked Sendable {
     /// Decides a new connection. `presenter` is who could show an alert for it (nil when no one can).
     public func decide(_ facts: FlowFacts, presenter: ClientRole?) -> CoreDecision {
         lock.withLock {
-            let now = clock()
-            if Self.isResolverLookup(facts) { return .allow(.exempt) }
-            // The filter's own connections, to the DNS servers and lists chosen in Settings: never held (a held lookup
-            // would hold every app's), never denied.
-            if let own = ownProcessID, facts.pid == own { return .allow(.exempt) }
-            if !settings.filterSwitch.isOn(at: now) { return .allow(.filterOff) }
-            var askRule: UUID?
-            var match = compiled.decide(facts, isActive: { self.lasts($0, for: facts, at: now) })
-            // A name read from the connection's own first bytes, which the app writes itself, and that no DNS answer
-            // gave the address: with Settings ▸ Security's "Verify server names", it can deny but not allow. Any other
-            // rule decides as if there were no name.
-            if settings.security.verifiesServerNames, Self.isUnverifiedName(facts), match?.rule.action != .deny {
-                var unnamed = facts
-                unnamed.remoteHostname = nil
-                match = compiled.decide(unnamed, isActive: { self.lasts($0, for: unnamed, at: now) })
+            let decision = decideLocked(facts, presenter: presenter)
+            switch decision {
+            case let .allow(verdict), let .deny(verdict): cue(facts, verdict)
+            case .pause: break
             }
-            if let listed = blocklist.match(facts, disabled: library.disabledEntries), match.map({ $0.rank < listed.rank }) ?? true {
-                noteEntryUse(listed.entry, at: now)
-                return .deny(FlowVerdict(.denied, .blocklist, entry: listed.entry))
-            }
-            if let match {
-                noteUse(match.rule.id, at: now)
-                switch match.rule.action {
-                case .allow: return .allow(FlowVerdict(.allowed, .rule, rule: match.rule.id))
-                case .deny: return .deny(FlowVerdict(.denied, .rule, rule: match.rule.id))
-                case .ask: askRule = match.rule.id
-                case .hide: break
-                }
-            }
-            let changed = askRule == nil ? changedIdentity(of: facts.app) : nil
-            let mode = effectiveMode
-            if askRule == nil, changed == nil, mode != .ask {
-                return silently(facts, action: mode == .allowSilently ? .allow : .deny, reason: .silentMode, at: now)
-            }
-            guard let presenter else {
-                if askRule != nil {
-                    // An Ask rule with no one to ask: the fallback, without a rule (the Ask rule stays in charge).
-                    let verdict = FlowVerdict(settings.fallback == .allow ? .allowed : .denied, .fallback, rule: nil)
-                    return settings.fallback == .allow ? .allow(verdict) : .deny(verdict)
-                }
-                return silently(facts, action: settings.fallback.action, reason: .fallback, at: now)
-            }
-            return hold(facts, presenter: presenter, askRule: askRule, changed: changed, at: now)
+            return decision
         }
+    }
+
+    /// The notification and sound rules that cover a decided connection, told to the clients. A connection GuardDog
+    /// doesn't decide (its own, the resolver's, or any while the filter is off) tells nothing.
+    func cue(_ facts: FlowFacts, _ verdict: FlowVerdict) {
+        guard compiled.tells, verdict.action != .waiting else { return }
+        switch verdict.reason {
+        case .filterOff, .exempt, .expired, .watching, .waiting: return
+        case .rule, .blocklist, .silentMode, .fallback, .answered, .autoAnswered: break
+        }
+        let now = clock()
+        let allowed = verdict.action == .allowed
+        for kind in [RuleAction.notify, .playSound] {
+            guard let rule = compiled.telling(kind, facts, allowed: allowed, isActive: { self.lasts($0, for: facts, at: now) }) else { continue }
+            if now.timeIntervalSince(cueSecond) >= 1 {
+                cueSecond = now
+                cuesThisSecond = 0
+            }
+            guard cuesThisSecond < ConnectionCue.perSecond else { return }
+            cuesThisSecond += 1
+            noteUse(rule.id, at: now)
+            let what: ConnectionCue.Kind = kind == .notify ? .notification : .sound(rule.sound)
+            events.append(.cue(ConnectionCue(ruleID: rule.id, kind: what, facts: facts, allowed: allowed)))
+        }
+    }
+
+    private func decideLocked(_ facts: FlowFacts, presenter: ClientRole?) -> CoreDecision {
+        let now = clock()
+        if Self.isResolverLookup(facts) { return .allow(.exempt) }
+        // The filter's own connections, to the DNS servers and lists chosen in Settings: never held (a held lookup
+        // would hold every app's), never denied.
+        if let own = ownProcessID, facts.pid == own { return .allow(.exempt) }
+        if !settings.filterSwitch.isOn(at: now) { return .allow(.filterOff) }
+        var askRule: UUID?
+        var match = compiled.decide(facts, isActive: { self.lasts($0, for: facts, at: now) })
+        // A name read from the connection's own first bytes, which the app writes itself, and that no DNS answer
+        // gave the address: with Settings ▸ Security's "Verify server names", it can deny but not allow. Any other
+        // rule decides as if there were no name.
+        if settings.security.verifiesServerNames, Self.isUnverifiedName(facts), match?.rule.action != .deny {
+            var unnamed = facts
+            unnamed.remoteHostname = nil
+            match = compiled.decide(unnamed, isActive: { self.lasts($0, for: unnamed, at: now) })
+        }
+        if let listed = blocklist.match(facts, disabled: library.disabledEntries), match.map({ $0.rank < listed.rank }) ?? true {
+            noteEntryUse(listed.entry, at: now)
+            return .deny(FlowVerdict(.denied, .blocklist, entry: listed.entry))
+        }
+        if let match {
+            noteUse(match.rule.id, at: now)
+            switch match.rule.action {
+            case .allow: return .allow(FlowVerdict(.allowed, .rule, rule: match.rule.id))
+            case .deny: return .deny(FlowVerdict(.denied, .rule, rule: match.rule.id))
+            case .ask: askRule = match.rule.id
+            case .hide, .notify, .playSound: break
+            }
+        }
+        let changed = askRule == nil ? changedIdentity(of: facts.app) : nil
+        let mode = effectiveMode
+        if askRule == nil, changed == nil, mode != .ask {
+            return silently(facts, action: mode == .allowSilently ? .allow : .deny, reason: .silentMode, at: now)
+        }
+        guard let presenter else {
+            if askRule != nil {
+                // An Ask rule with no one to ask: the fallback, without a rule (the Ask rule stays in charge).
+                let verdict = FlowVerdict(settings.fallback == .allow ? .allowed : .denied, .fallback, rule: nil)
+                return settings.fallback == .allow ? .allow(verdict) : .deny(verdict)
+            }
+            return silently(facts, action: settings.fallback.action, reason: .fallback, at: now)
+        }
+        return hold(facts, presenter: presenter, askRule: askRule, changed: changed, at: now)
     }
 
     /// The filter's own process, whose connections are always allowed.
@@ -380,9 +429,11 @@ public final class FilterCore: @unchecked Sendable {
             alert.defaultRemote(settings.defaultRemote)
         }
         // Made in the profile that's on: a profile that denies silently shouldn't leave its denials everywhere.
-        return Rule(process: .program(ProgramMatch(identity: facts.app)), direction: DirectionMatch(facts.direction), remote: remote.remote,
-                    ports: facts.servicePort.map(PortSet.single) ?? .any, transport: facts.transport == .other ? nil : facts.transport,
-                    action: action, needsReview: true, origin: origin, created: now, profileID: settings.activeProfileID)
+        var rule = Rule(process: .program(ProgramMatch(identity: facts.app)), direction: DirectionMatch(facts.direction), remote: remote.remote,
+                        ports: facts.servicePort.map(PortSet.single) ?? .any, transport: facts.transport == .other ? nil : facts.transport,
+                        action: action, needsReview: true, origin: origin, created: now, profileID: settings.activeProfileID)
+        rule.owner = RuleOwner(userID: facts.userID)
+        return rule
     }
 
     /// Holds a connection for an alert: a new one, or the one already waiting for a connection like it.
@@ -430,7 +481,7 @@ public final class FilterCore: @unchecked Sendable {
 
     /// The program as rules knew it, when a rule was made for a program at the same path that was signed another way.
     private func changedIdentity(of app: ProcessIdentity) -> ProcessIdentity? {
-        guard !app.path.isEmpty, let known = identitiesByPath[app.path], !known.contains(where: { $0.key == app.key }) else { return nil }
+        guard !app.path.isEmpty, let known = identitiesByPath[app.location], !known.contains(where: { $0.key == app.key }) else { return nil }
         return known.first
     }
 
@@ -449,12 +500,14 @@ public final class FilterCore: @unchecked Sendable {
             guard answer.action != .ask else { throw FilterCoreError.invalidRule("An alert is answered with Allow or Deny.") }
             var ruleID: UUID?
             if let lifetime = lifetime(for: answer.lifetime, facts: facts, userID: userID, at: now) {
-                let rule = Rule(process: .program(ProgramMatch(identity: facts.app)), direction: DirectionMatch(facts.direction),
+                var rule = Rule(process: .program(ProgramMatch(identity: facts.app)), direction: DirectionMatch(facts.direction),
                                 remote: answer.remote.remote,
                                 ports: answer.onlyPort ? facts.servicePort.map(PortSet.single) ?? .any : .any,
                                 transport: answer.onlyPort && facts.transport != .other ? facts.transport : nil,
                                 action: answer.action, lifetime: lifetime, notes: answer.notes, origin: .alert, created: now,
                                 profileID: library.profile(answer.profileID)?.id)
+                rule.owner = RuleOwner(userID: facts.userID)
+                rule.needsReview = settings.advanced.marksNewRulesForReview
                 insert([rule])
                 noteUse(rule.id, at: now)
                 ruleID = rule.id
@@ -468,7 +521,7 @@ public final class FilterCore: @unchecked Sendable {
         let boot = environment.bootSession
         switch choice {
         case .once: return nil
-        case .fiveMinutes, .oneHour, .oneDay: return .until(now.addingTimeInterval(choice.duration ?? 0))
+        case .oneMinute, .fiveMinutes, .oneHour, .oneDay: return .until(now.addingTimeInterval(choice.duration ?? 0))
         case .untilQuit: return facts.appInstance.map { .untilQuit($0, bootSession: boot) } ?? .untilRestart(bootSession: boot)
         case .untilLogout:
             let user = userID ?? facts.userID ?? 0
@@ -511,7 +564,10 @@ public final class FilterCore: @unchecked Sendable {
     func resolve(_ alertID: UUID, _ verdict: FlowVerdict) {
         guard let state = alerts.removeValue(forKey: alertID) else { return }
         if alertKeys[state.key] == alertID { alertKeys.removeValue(forKey: state.key) }
-        for waiting in state.waiting { resolutions.append(FlowResolution(flowID: waiting.flowID, verdict: verdict, resume: true)) }
+        for waiting in state.waiting {
+            resolutions.append(FlowResolution(flowID: waiting.flowID, verdict: verdict, resume: true))
+            cue(state.alert.facts.withID(waiting.flowID), verdict)
+        }
         events.append(.alerts(sortedAlerts()))
     }
 
@@ -560,6 +616,15 @@ public final class FilterCore: @unchecked Sendable {
                 }
             }
             if changed { events.append(.alerts(sortedAlerts())) }
+        }
+    }
+
+    /// The person can't be interrupted now: the alert is decided as when no one can answer, with a rule for review.
+    public func passAlert(_ id: UUID) {
+        lock.withLock {
+            guard alerts[id] != nil else { return }
+            decideWithoutAnswer(id, action: settings.fallback.action, reason: .fallback, at: clock())
+            reconsiderAlerts(at: clock())
         }
     }
 
@@ -702,10 +767,17 @@ public final class FilterCore: @unchecked Sendable {
         for var rule in changed {
             guard let index = indexByID[rule.id] else { continue }
             if isSubscribed(rules[index]) {
-                guard rules[index].isEnabled != rule.isEnabled, let groupID = rules[index].groupID,
+                // Only turned on or off, or looked at (no longer to review).
+                guard rules[index].isEnabled != rule.isEnabled || (rules[index].needsReview && !rule.needsReview),
+                      let groupID = rules[index].groupID,
                       let group = library.groups.firstIndex(where: { $0.id == groupID }) else { continue }
                 rules[index].isEnabled = rule.isEnabled
                 if rule.isEnabled { library.groups[group].disabledRules.remove(rule.id) } else { library.groups[group].disabledRules.insert(rule.id) }
+                if rules[index].needsReview, !rule.needsReview {
+                    rules[index].needsReview = false
+                    library.groups[group].rulesToReview?.remove(rule.id)
+                    if library.groups[group].rulesToReview?.isEmpty == true { library.groups[group].rulesToReview = nil }
+                }
                 libraryDidChange()
                 continue
             }
@@ -765,8 +837,8 @@ public final class FilterCore: @unchecked Sendable {
         for (offset, rule) in new.enumerated() {
             indexByID[rule.id] = start + offset
             if rule.isEnabled, case let .program(program) = rule.process, program.checksIdentity, !program.identity.path.isEmpty,
-               identitiesByPath[program.identity.path]?.contains(where: { $0.key == program.identity.key }) != true {
-                identitiesByPath[program.identity.path, default: []].append(program.identity)
+               identitiesByPath[program.identity.location]?.contains(where: { $0.key == program.identity.key }) != true {
+                identitiesByPath[program.identity.location, default: []].append(program.identity)
             }
         }
         rulesChanged = true
@@ -796,6 +868,10 @@ public final class FilterCore: @unchecked Sendable {
     func settingsDidChange() {
         settingsChanged = true
         events.append(.settings(settings))
+        if settings.advanced.extraLocalNetworks != appliedLocalNetworks {
+            appliedLocalNetworks = settings.advanced.extraLocalNetworks
+            LocalNetworks.set(appliedLocalNetworks)
+        }
     }
 
     func libraryDidChange() {
@@ -808,8 +884,8 @@ public final class FilterCore: @unchecked Sendable {
         identitiesByPath = [:]
         for rule in rules where rule.isEnabled {
             guard case let .program(program) = rule.process, program.checksIdentity, !program.identity.path.isEmpty else { continue }
-            if identitiesByPath[program.identity.path]?.contains(where: { $0.key == program.identity.key }) != true {
-                identitiesByPath[program.identity.path, default: []].append(program.identity)
+            if identitiesByPath[program.identity.location]?.contains(where: { $0.key == program.identity.key }) != true {
+                identitiesByPath[program.identity.location, default: []].append(program.identity)
             }
         }
     }

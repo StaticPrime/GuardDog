@@ -189,6 +189,8 @@ public struct RuleGroup: Codable, Hashable, Sendable, Identifiable {
     /// A remote group's rules turned off one by one (they keep their identifiers across updates while they don't
     /// change).
     public var disabledRules: Set<UUID>
+    /// A remote group's rules that came in an update and wait to be looked at (Settings ▸ Advanced); nil for none.
+    public var rulesToReview: Set<UUID>?
     /// How many blocklist entries a remote group's last download held.
     public var entryCount: Int
     /// The description a remote group gave itself.
@@ -217,16 +219,34 @@ public struct RuleGroup: Codable, Hashable, Sendable, Identifiable {
 /// The groups that come with GuardDog.
 public enum FactoryGroups {
     public static let macOSServicesID = UUID(uuidString: "6775A7D0-0100-4000-8000-000000000100")!
+    public static let iCloudServicesID = UUID(uuidString: "6775A7D0-0101-4000-8000-000000000101")!
 
     public static func all(now: Date = Date()) -> [RuleGroup] {
         [RuleGroup(id: macOSServicesID, name: "macOS Services", kind: .factory,
                    notes: "Lets the parts of macOS that work in the background connect, leaving out the general-purpose tools a script could use.",
+                   created: now),
+         RuleGroup(id: iCloudServicesID, name: "iCloud Services", kind: .factory,
+                   notes: "Lets macOS’s background services reach iCloud’s servers, so mail, contacts, calendars, photos, iCloud Drive and Keychain keep syncing even with the macOS Services group off.",
                    created: now)]
     }
 
     /// The group a rule that comes with GuardDog is filed in.
     public static func group(ofFactoryRule id: UUID) -> UUID? {
-        id == FactoryRules.macOSServicesID || id == FactoryRules.macOSLocalIncomingID ? macOSServicesID : nil
+        switch id {
+        case FactoryRules.macOSServicesID, FactoryRules.macOSLocalIncomingID: macOSServicesID
+        case FactoryRules.iCloudID: iCloudServicesID
+        default: nil
+        }
+    }
+
+    /// The rules of the factory groups a library gained (`added`), for a library from before they came with GuardDog
+    /// (`hadFactoryGroups`); a new library gets every factory rule from the start. None that `rules` has already.
+    static func rulesJoining(_ rules: [Rule], added: Set<UUID>, hadFactoryGroups: Bool, now: Date) -> [Rule] {
+        guard hadFactoryGroups, !added.isEmpty else { return [] }
+        let ids = Set(rules.map(\.id))
+        return FactoryRules.all(teamID: nil, now: now).filter { rule in
+            rule.groupID.map(added.contains) == true && !ids.contains(rule.id)
+        }
     }
 }
 
@@ -328,11 +348,17 @@ public struct RuleLibrary: Codable, Hashable, Sendable {
 
     public var currentNetwork: KnownNetwork? { network(currentNetworkID) }
 
-    /// The factory groups added when they're missing (a library from before they existed, or a new one).
-    mutating func addFactoryGroups(now: Date) {
+    /// The factory groups added when they're missing (a library from before they existed, or a new one), after the ones
+    /// it has, ahead of the others. The ones added.
+    @discardableResult
+    mutating func addFactoryGroups(now: Date) -> Set<UUID> {
+        var added = Set<UUID>()
         for group in FactoryGroups.all(now: now) where !groups.contains(where: { $0.id == group.id }) {
-            groups.insert(group, at: 0)
+            let index = groups.lastIndex { $0.kind == .factory }.map { $0 + 1 } ?? 0
+            groups.insert(group, at: index)
+            added.insert(group.id)
         }
+        return added
     }
 
     /// Whether a rule applies with these profiles, groups and settings: it's in no profile or the one that's on, and in

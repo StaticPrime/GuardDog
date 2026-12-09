@@ -232,6 +232,79 @@ public struct RuleFile: Sendable, Equatable {
         try RuleStore.encoder.encode(OwnFile(format: formatName, version: 1, name: name, description: description, exported: now, rules: rules))
     }
 
+    /// The shared JSON rule-group format, for other tools to read: what of each rule the format can say. The format
+    /// knows programs only by path, so rules there don't check a program's signature; it has no profiles, owners or
+    /// temporary rules, and only Allow, Deny and Ask. Rules it can't hold are left out, each with why.
+    public static func exportShared(_ rules: [Rule], name: String, description: String = "") throws -> (data: Data, skipped: [String]) {
+        var entries: [[String: Any]] = []
+        var skipped: [String] = []
+        for rule in rules {
+            switch sharedEntries(rule) {
+            case let .success(written): entries += written
+            case let .failure(reason): skipped.append("\(rule.sentence): \(reason.message)")
+            }
+        }
+        var top: [String: Any] = ["name": name, "rules": entries]
+        if !description.isEmpty { top["description"] = description }
+        let data = try JSONSerialization.data(withJSONObject: top, options: [.prettyPrinted, .sortedKeys, .withoutEscapingSlashes])
+        return (data, skipped)
+    }
+
+    private static func sharedEntries(_ rule: Rule) -> Result<[[String: Any]], Skip> {
+        guard rule.lifetime == .forever else { return .failure(Skip("it’s temporary.")) }
+        guard rule.profileID == nil else { return .failure(Skip("it’s in a profile, which the format doesn’t have.")) }
+        guard rule.priority != .override else { return .failure(Skip("it’s GuardDog’s own answer to changed code.")) }
+        var entry: [String: Any] = [:]
+        switch rule.process {
+        case .any:
+            entry["process"] = "any"
+        case let .program(program):
+            guard !program.identity.path.isEmpty else { return .failure(Skip("its program has no path.")) }
+            entry["process"] = program.identity.path
+            if let via = program.via {
+                guard !via.path.isEmpty else { return .failure(Skip("the process it goes through has no path.")) }
+                entry["via"] = via.path
+            }
+        case .anySigned, .macOS, .macOSServices, .simulator:
+            return .failure(Skip("“\(rule.process.title)” isn’t a process the format has."))
+        }
+        switch rule.action {
+        case .allow: entry["action"] = "allow"
+        case .deny: entry["action"] = "deny"
+        case .ask: entry["action"] = "ask"
+        case .hide, .notify, .playSound: return .failure(Skip("the format has only Allow, Deny and Ask rules."))
+        }
+        switch rule.remote {
+        case .any: entry["remote"] = "any"
+        case let .hosts(list): entry["remote-hosts"] = list
+        case let .domains(list): entry["remote-domains"] = list
+        case let .addresses(list): entry["remote-addresses"] = list
+        case .localNetwork: entry["remote"] = "local-net"
+        case .multicast: entry["remote"] = "multicast"
+        case .broadcast: entry["remote"] = "broadcast"
+        case .bonjour: entry["remote"] = "bonjour"
+        }
+        if !rule.ports.isAny { entry["ports"] = rule.ports.description }
+        if let transport = rule.transport {
+            guard transport != .other else { return .failure(Skip("its protocol isn’t TCP, UDP or ICMP.")) }
+            entry["protocol"] = transport.rawValue
+        }
+        if rule.priority == .high { entry["priority"] = "high" }
+        if !rule.isEnabled { entry["disabled"] = true }
+        if !rule.notes.isEmpty { entry["notes"] = rule.notes }
+        // The format says one direction a rule: a rule for both is written twice.
+        let directions: [String] = switch rule.direction {
+        case .outgoing: ["outgoing"]
+        case .incoming: ["incoming"]
+        case .both: ["outgoing", "incoming"]
+        }
+        return .success(directions.map { direction in
+            var entry = entry
+            entry["direction"] = direction
+            return entry
+        })
+    }
+
     // MARK: Subscribed groups
 
     /// A remote group's rules, read from its download: filed in the group, with identifiers that stay the same while a
@@ -245,7 +318,7 @@ public struct RuleFile: Sendable, Equatable {
             rule.groupID = group.id
             rule.profileID = nil
             rule.origin = .subscription
-            rule.needsReview = false
+            rule.needsReview = group.rulesToReview?.contains(rule.id) == true
             rule.lifetime = .forever
             if group.disabledRules.contains(rule.id) { rule.isEnabled = false }
             return rule
@@ -290,9 +363,10 @@ public enum RuleMerge {
         case .anySigned: "signed"
         case .macOS: "macos"
         case .macOSServices: "services"
+        case .simulator: "simulator"
         case let .program(program):
-            (program.checksIdentity ? program.identity.key : "path:" + program.identity.path)
-                + "|" + (program.via.map { program.checksIdentity ? $0.key : "path:" + $0.path } ?? "")
+            (program.checksIdentity ? program.identity.key : "path:" + program.identity.location)
+                + "|" + (program.via.map { program.checksIdentity ? $0.key : "path:" + $0.location } ?? "")
         }
         let remote: String = switch rule.remote {
         case .any: "any"

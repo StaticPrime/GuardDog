@@ -209,6 +209,7 @@ final class SidebarController: NSViewController, NSOutlineViewDataSource, NSOutl
             case .all: state.rules.count
             case .toReview: state.reviewCount
             case .temporary: state.temporaryCount
+            case .recentChanges, .denied: state.rules.count { scope.includes($0) }
             }
             cell.configure(title: scope.title, image: NSImage(systemSymbolName: scope.symbol, accessibilityDescription: nil), badge: count,
                            symbol: true, badgeColor: scope == .toReview && count > 0 ? Theme.shieldTextNS : nil,

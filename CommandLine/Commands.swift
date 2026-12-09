@@ -21,12 +21,16 @@ enum Commands {
         case .version:
             Console.out(CommandLineTool.versionText(Bundle.main.infoDictionary))
             return
+        case let .syslog(request):
+            // macOS's log, read with its own tool: the filter isn't asked.
+            try SystemLog.run(request)
         default:
             break
         }
-        let filter = try await FilterClient.connect()
+        let isCapture = if case .capture = command { true } else { false }
+        let filter = try await FilterClient.connect(keepsEveryEvent: isCapture)
         switch command {
-        case .help, .version:
+        case .help, .version, .syslog:
             break
         case .status:
             guard case let .status(status) = try await filter.send(.status) else { throw CommandLineError.unexpectedAnswer }
@@ -83,6 +87,20 @@ enum Commands {
                 throw CommandLineError.unexpectedAnswer
             }
             Console.out(entries.isEmpty ? "No lookups yet." : CommandLineTool.dnsLogText(entries))
+        case let .settings(action):
+            try await settings(action, filter)
+        case let .groups(action):
+            try await groups(action, filter)
+        case let .blocklists(action):
+            try await blocklists(action, filter)
+        case .alerts:
+            try await listAlerts(filter)
+        case let .answer(choice):
+            try await answer(choice, filter)
+        case .trafficFollow:
+            try await followTraffic(filter)
+        case let .capture(capture):
+            try await CaptureRun.run(capture, filter)
         }
     }
 
@@ -147,6 +165,16 @@ enum Commands {
             let changes = CommandLineTool.importChanges(file, groupName: CommandLineTool.importGroupName(file, path: path))
             try await filter.perform(.changeRules(changes))
             Console.out(CommandLineTool.importSummary(changes, file: file))
+        case let .updateAppGroups(named):
+            let library = try await filter.library()
+            let kinds = CommandLineTool.appGroupKinds(named: named, library: library)
+            guard !kinds.isEmpty else { throw CommandLineError(.failure, CommandLineTool.noAppGroups) }
+            let apps = InstalledApps.scan()
+            let updates = CommandLineTool.appGroupUpdates(kinds, apps: apps, existing: try await filter.rules(), library: library)
+            let changes = CommandLineTool.combined(updates)
+            // The same way as any change to the rules: an administrator first when Settings ▸ Security locks them.
+            if !changes.isEmpty { try await filter.perform(.changeRules(changes)) }
+            Console.out(CommandLineTool.appGroupsText(updates))
         }
     }
 
@@ -167,7 +195,26 @@ enum Commands {
         throw CommandLineError(.failure, "The connection to GuardDog’s network filter ended.")
     }
 
-    private static func read(_ path: String) throws -> Data {
+    /// `traffic --follow`: a line of CSV for each connection as it closes (or is denied), until Ctrl-C (or until the
+    /// filter stops). The connections open as it starts are written as they close too.
+    private static func followTraffic(_ filter: FilterClient) async throws {
+        signal(SIGINT, SIG_IGN)
+        let interrupt = DispatchSource.makeSignalSource(signal: SIGINT, queue: .main)
+        interrupt.setEventHandler { exit(0) }
+        interrupt.resume()
+        try await filter.perform(.subscribe(true))
+        var follower = CommandLineTool.TrafficFollower()
+        if case let .snapshot(records) = try await filter.send(.snapshot) { follower.seed(records) }
+        Console.out(CommandLineTool.followColumns.joined(separator: ","))
+        Console.note("Writing each connection as it closes. Press Ctrl-C to stop.")
+        for await batch in filter.events {
+            for line in follower.lines(for: batch) { Console.out(line) }
+        }
+        interrupt.cancel()
+        throw CommandLineError(.failure, "The connection to GuardDog’s network filter ended.")
+    }
+
+    static func read(_ path: String) throws -> Data {
         do {
             return try Data(contentsOf: URL(fileURLWithPath: path))
         } catch {
@@ -175,7 +222,7 @@ enum Commands {
         }
     }
 
-    private static func write(_ data: Data, to path: String) throws {
+    static func write(_ data: Data, to path: String) throws {
         do {
             try data.write(to: URL(fileURLWithPath: path), options: .atomic)
         } catch {
@@ -198,6 +245,12 @@ enum Console {
     /// A message beside the output, on standard error, so the output stays as it is.
     static func note(_ text: String) {
         try? FileHandle.standardError.write(contentsOf: Data((text.hasSuffix("\n") ? text : text + "\n").utf8))
+    }
+
+    /// A message on standard error in place of the last one written so, on a line that keeps changing (a capture's
+    /// progress); an empty one clears the line.
+    static func noteInline(_ text: String) {
+        try? FileHandle.standardError.write(contentsOf: Data(("\r\u{1B}[K" + text).utf8))
     }
 
     /// Says why the command stopped, on standard error, and returns the exit status it stops with.

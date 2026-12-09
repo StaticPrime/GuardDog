@@ -9,6 +9,10 @@ public enum RuleAction: String, Codable, Sendable, CaseIterable {
     /// Decides nothing: the connections it covers are decided by the other rules as usual, and kept out of the
     /// history and the Monitor.
     case hide
+    /// Decides nothing either: a connection it covers, once the other rules have decided it, shows a notification.
+    case notify
+    /// Decides nothing either: a connection it covers, once decided, plays a sound (`Rule.sound`).
+    case playSound
 
     public var title: String {
         switch self {
@@ -16,7 +20,109 @@ public enum RuleAction: String, Codable, Sendable, CaseIterable {
         case .deny: "Deny"
         case .ask: "Ask"
         case .hide: "Hide"
+        case .notify: "Show Notification"
+        case .playSound: "Play Sound"
         }
+    }
+
+    /// Allow, Deny and Ask decide what happens to a connection; the others only watch what the deciding rules did.
+    public var decides: Bool {
+        switch self {
+        case .allow, .deny, .ask: true
+        case .hide, .notify, .playSound: false
+        }
+    }
+
+    /// A notification or a sound: it tells the person about a connection the other rules decided.
+    public var tells: Bool { self == .notify || self == .playSound }
+}
+
+/// Which connections a notification or sound rule tells about, by what the deciding rules did with them.
+public enum NoticeScope: String, Codable, Sendable, CaseIterable {
+    case allowed, denied, both
+
+    public var title: String {
+        switch self {
+        case .allowed: "Allowed connections"
+        case .denied: "Denied connections"
+        case .both: "Allowed or denied connections"
+        }
+    }
+
+    public func covers(allowed: Bool) -> Bool {
+        switch self {
+        case .allowed: allowed
+        case .denied: !allowed
+        case .both: true
+        }
+    }
+}
+
+/// Whose programs a rule is about: everyone's, macOS's own accounts' (the system's daemons, which run as root or as an
+/// account of their own), or one person's.
+public enum RuleOwner: Codable, Hashable, Sendable {
+    case anyone
+    /// Programs running as root or as one of macOS's own accounts (user IDs below 500).
+    case system
+    /// Programs one person runs, by their user ID.
+    case user(UInt32)
+
+    /// The user IDs macOS gives people start here; below are root and macOS's own accounts.
+    public static let firstPerson: UInt32 = 500
+
+    /// The owner of a connection a rule is made for: the person whose program it is, macOS when a system account's,
+    /// or anyone when it isn't known.
+    public init(userID: UInt32?) {
+        guard let userID else {
+            self = .anyone
+            return
+        }
+        self = userID >= Self.firstPerson ? .user(userID) : .system
+    }
+
+    public func matches(_ userID: UInt32?) -> Bool {
+        switch self {
+        case .anyone: true
+        case .system: userID.map { $0 < Self.firstPerson } ?? false
+        case let .user(owner): userID == owner
+        }
+    }
+
+    /// Whether the rule is about everyone's programs or the system's, which an administrator may keep for themselves
+    /// (Settings ▸ Security).
+    public var isGlobal: Bool {
+        if case .user = self { false } else { true }
+    }
+
+    /// A rule about one person's programs, or the system's, ranks before a rule about everyone's.
+    var specificity: Int { self == .anyone ? 0 : 1 }
+
+    /// "Everyone", "macOS", or the person's name.
+    public var title: String {
+        switch self {
+        case .anyone: "Everyone"
+        case .system: "macOS"
+        case let .user(userID): Self.accountName(userID)
+        }
+    }
+
+    /// What a rule's sentence adds: nothing for everyone's programs, ", when Jane Appleseed runs it" for one person's.
+    var phrase: String {
+        switch self {
+        case .anyone: ""
+        case .system: ", when macOS runs it"
+        case let .user(userID): ", when \(Self.accountName(userID)) runs it"
+        }
+    }
+
+    /// The account's full name, or its short name, or "user 501" when this Mac has no such account.
+    public static func accountName(_ userID: UInt32) -> String {
+        guard let entry = getpwuid(userID) else { return "user \(userID)" }
+        if let gecos = entry.pointee.pw_gecos {
+            let full = String(cString: gecos).split(separator: ",").first.map(String.init) ?? ""
+            if !full.isEmpty { return full }
+        }
+        return entry.pointee.pw_name.map { String(cString: $0) } ?? "user \(userID)"
     }
 }
 
@@ -96,6 +202,8 @@ public enum ProcessMatch: Codable, Hashable, Sendable {
     /// The parts of macOS that work in the background, outside the apps people open: macOS without its apps and
     /// without the general-purpose tools a script could use to reach anywhere (`generalPurposeTools`).
     case macOSServices
+    /// Every program running in the Simulator: the apps installed there and the simulated devices' own system.
+    case simulator
     /// One program.
     case program(ProgramMatch)
 
@@ -113,6 +221,7 @@ public enum ProcessMatch: Codable, Hashable, Sendable {
         case .anySigned: "Any validly signed process"
         case .macOS: "Any macOS process"
         case .macOSServices: "macOS services"
+        case .simulator: "Any Simulator process"
         case let .program(program):
             program.via.map { "\(program.identity.displayName) via \($0.displayName)" } ?? program.identity.displayName
         }
@@ -124,6 +233,7 @@ public enum ProcessMatch: Codable, Hashable, Sendable {
         case .any: "any process"
         case .anySigned: "any validly signed process"
         case .macOS: "any macOS process"
+        case .simulator: "any Simulator process"
         case .macOSServices, .program: title
         }
     }
@@ -310,6 +420,8 @@ public enum RuleOrigin: String, Codable, Sendable, CaseIterable {
     case imported
     /// From a rule group subscribed to at an address.
     case subscription
+    /// Made for an app that was on the Mac when GuardDog was set up (the Apple Apps and Third Party Apps groups).
+    case installedApps
 }
 
 /// A rule.
@@ -339,12 +451,19 @@ public struct Rule: Codable, Hashable, Sendable, Identifiable {
     public var profileID: UUID?
     /// The rule group it's filed in, if any: a group can be turned off as a whole.
     public var groupID: UUID?
+    /// Whose programs it's about.
+    public var owner: RuleOwner
+    /// For a notification or sound rule: the connections it tells about.
+    public var noticeScope: NoticeScope
+    /// For a sound rule: the sound it plays (`ChimeCatalog` in the apps); nil for the default.
+    public var sound: String?
 
     public init(id: UUID = UUID(), process: ProcessMatch, direction: DirectionMatch = .outgoing, remote: RemoteMatch = .any,
                 ports: PortSet = .any, transport: TransportProtocol? = nil, action: RuleAction, priority: RulePriority = .normal,
                 lifetime: RuleLifetime = .forever, isEnabled: Bool = true, needsReview: Bool = false, notes: String = "",
                 origin: RuleOrigin = .user, name: String? = nil, created: Date = Date(), modified: Date? = nil,
-                lastUsed: Date? = nil, useCount: Int = 0, profileID: UUID? = nil, groupID: UUID? = nil) {
+                lastUsed: Date? = nil, useCount: Int = 0, profileID: UUID? = nil, groupID: UUID? = nil, owner: RuleOwner = .anyone,
+                noticeScope: NoticeScope = .both, sound: String? = nil) {
         self.id = id
         self.process = process
         self.direction = direction
@@ -365,11 +484,14 @@ public struct Rule: Codable, Hashable, Sendable, Identifiable {
         self.useCount = useCount
         self.profileID = profileID
         self.groupID = groupID
+        self.owner = owner
+        self.noticeScope = noticeScope
+        self.sound = sound
     }
 
     private enum CodingKeys: String, CodingKey {
         case id, process, direction, remote, ports, transport, action, priority, lifetime, isEnabled, needsReview, notes, origin,
-             name, created, modified, lastUsed, useCount, profileID, groupID
+             name, created, modified, lastUsed, useCount, profileID, groupID, owner, noticeScope, sound
     }
 
     /// Reads a rule kept by an earlier version too: what it didn't keep takes its default.
@@ -395,6 +517,9 @@ public struct Rule: Codable, Hashable, Sendable, Identifiable {
         useCount = try values.decodeIfPresent(Int.self, forKey: .useCount) ?? 0
         profileID = try values.decodeIfPresent(UUID.self, forKey: .profileID)
         groupID = try values.decodeIfPresent(UUID.self, forKey: .groupID)
+        owner = (try? values.decodeIfPresent(RuleOwner.self, forKey: .owner)) ?? .anyone
+        noticeScope = (try? values.decodeIfPresent(NoticeScope.self, forKey: .noticeScope)) ?? .both
+        sound = try? values.decodeIfPresent(String.self, forKey: .sound)
     }
 
     /// Whether two rules are the same rule, apart from when it was last used and how often.
@@ -410,6 +535,7 @@ public struct Rule: Codable, Hashable, Sendable, Identifiable {
     /// What the rule does, in a sentence: "Allow Safari to connect to example.com on TCP port 443".
     public var sentence: String {
         if let name { return "\(action.title) \(name)" }
+        if action.tells { return noticeSentence }
         let who = process.phrase
         var line: String
         switch direction {
@@ -417,6 +543,12 @@ public struct Rule: Codable, Hashable, Sendable, Identifiable {
         case .incoming: line = "\(action.title) \(remote.phrase) to connect to \(who)"
         case .both: line = "\(action.title) \(who) to connect to and from \(remote.phrase)"
         }
+        return line + portsPhrase + owner.phrase
+    }
+
+    /// " on TCP port 443", " over UDP", or nothing.
+    private var portsPhrase: String {
+        var line = ""
         let protocolName = transport?.title ?? ""
         if !ports.isAny {
             let word = ports.count == 1 ? "port" : "ports"
@@ -425,5 +557,23 @@ public struct Rule: Codable, Hashable, Sendable, Identifiable {
             line += " over \(protocolName)"
         }
         return line
+    }
+
+    /// "Play a sound when Safari connects to example.com", "Show a notification when curl connects to any server, if it’s
+    /// denied".
+    private var noticeSentence: String {
+        let what = action == .playSound ? "Play “\(RuleSound.named(sound).title)”" : "Show a notification"
+        let who = process.phrase
+        let connects: String = switch direction {
+        case .outgoing: "\(who) connects to \(remote.phrase)"
+        case .incoming: "\(remote.phrase) connects to \(who)"
+        case .both: "\(who) connects to or from \(remote.phrase)"
+        }
+        let outcome: String = switch noticeScope {
+        case .both: ""
+        case .allowed: ", if it’s allowed"
+        case .denied: ", if it’s denied"
+        }
+        return "\(what) when \(connects)\(portsPhrase)\(owner.phrase)\(outcome)"
     }
 }

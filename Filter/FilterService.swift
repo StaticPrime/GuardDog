@@ -252,6 +252,13 @@ final class FilterService: @unchecked Sendable {
     /// Puts a backup in place, when an administrator allowed it.
     func restore(_ backup: FilterBackup, authorization: Data) -> FilterResponse {
         guard AdminCheck.verify(authorization) else { return .failure(BackupError.needsAdministrator.localizedDescription) }
+        if !lock.withLock({ isErased }) {
+            do {
+                try backups.writeBeforeRestore(self.backup())
+            } catch {
+                rulesLog.error("What was in place before the restore couldn’t be kept: \(error.localizedDescription, privacy: .public)")
+            }
+        }
         core.restore(backup)
         rulesLog.info("A backup from \(backup.created, privacy: .public) was restored")
         decisionsChanged()
@@ -629,6 +636,65 @@ final class FilterService: @unchecked Sendable {
         }
     }
 
+    // MARK: At a glance
+
+    /// The latest summary for each viewer (-1 for everyone): widgets ask every few seconds, and the history needn't be
+    /// read that often. Only used under `lock`.
+    private var summaries: [Int64: ActivitySummary] = [:]
+    /// The DNS proxy's lookups, and those it blocked, over the last day: it counts only since the filter started, so
+    /// its totals are noted once a minute (and whenever a widget asks). Only used under `lock`.
+    private var dnsLookups = RollingTally()
+    private var dnsBlocked = RollingTally()
+    private static let summaryKept: TimeInterval = 3
+
+    /// GuardDog's figures at a glance, for its widgets: the day's figures, the last hour and the rate now, kept a few
+    /// seconds; the filter's switch, mode and profile always as they are. With a `viewer`, other people's connections
+    /// are left out.
+    func summary(for viewer: uid_t? = nil) -> FilterResponse {
+        let now = Date()
+        let key = viewer.map(Int64.init) ?? -1
+        let settings = core.currentSettings, library = core.currentLibrary
+        if var kept = lock.withLock({ summaries[key] }), now.timeIntervalSince(kept.madeAt) < Self.summaryKept, kept.madeAt <= now {
+            kept.describe(settings, library: library)
+            return .summary(kept)
+        }
+        let read: Result<HistoryGlance, Error>? = historyQueue.sync {
+            writeHistory()
+            guard let history else { return nil }
+            return Result { try history.glance(at: now, hidingOthersFrom: viewer) }
+        }
+        let glance: HistoryGlance
+        switch read {
+        case nil: return .failure("GuardDog’s history couldn’t be opened.")
+        case let .failure(error)?: return .failure(error.localizedDescription)
+        case let .success(found)?: glance = found
+        }
+        let report = DNSProxy.shared.activity.report()
+        let summary = lock.withLock { () -> ActivitySummary in
+            noteDNSLocked(report, at: now)
+            // The rate over the last ten whole seconds; with a viewer, only for the hosts their connections reach.
+            let end = Date(timeIntervalSince1970: now.timeIntervalSince1970.rounded(.down))
+            var visible: Set<HostKey>?
+            if let viewer {
+                visible = Set((closedLately.suffix(Self.closedKept) + open.values)
+                    .filter { !OtherUsers.isHidden($0.facts.userID, from: viewer) }.map { HostKey($0.facts) })
+            }
+            let counts = recorder.recentCounts(from: end.addingTimeInterval(-10), to: end) { visible?.contains($0) ?? true }
+            let dns = report.isRunning ? (lookups: dnsLookups.count(at: now), blocked: dnsBlocked.count(at: now)) : nil
+            let summary = ActivitySummary(glance: glance, sendRate: Double(counts.sent) / 10, receiveRate: Double(counts.received) / 10,
+                                          dns: dns, settings: settings, library: library)
+            summaries[key] = summary
+            return summary
+        }
+        return .summary(summary)
+    }
+
+    /// Notes the DNS proxy's totals, for the day's figures.
+    private func noteDNSLocked(_ report: DNSStatusReport, at date: Date) {
+        dnsLookups.note(total: report.lookups, at: date)
+        dnsBlocked.note(total: report.blocked, at: date)
+    }
+
     // MARK: Every half second
 
     /// Lets time pass for the decisions (every second), acts on what they decided, writes down what changed, and sends
@@ -638,6 +704,11 @@ final class FilterService: @unchecked Sendable {
             ticks += 1
             if ticks % 2 == 0 { core.tick() }
             if ticks % 4 == 0 { historyQueue.async { self.writeHistory() } }
+            // The DNS proxy's totals, once a minute, for the widgets' day of lookups.
+            if ticks % 120 == 0 {
+                let report = DNSProxy.shared.activity.report()
+                lock.withLock { noteDNSLocked(report, at: Date()) }
+            }
             // Subscriptions: a minute after starting (the network comes up), then every half minute.
             if ticks >= 120, ticks % 60 == 0 { downloadDue() }
             // The daily backup: checked five minutes after starting, then every ten.
@@ -681,24 +752,38 @@ final class FilterService: @unchecked Sendable {
                 lastStatusSent = Date()
                 events.append(.status(statusLocked()))
             }
+            // DNS servers' passwords never leave the filter.
+            events = events.map(\.withholdingDNSPasswords)
             return (events, clients.values.filter(\.isSubscribed))
         }
         guard !events.isEmpty, !receivers.isEmpty else { return }
-        guard core.currentSettings.security.hidesOtherUsers else {
+        // Sounds and notifications go to one listener each (see `CueRouting`); everything else to everyone.
+        let cues = events.compactMap { event -> ConnectionCue? in if case let .cue(cue) = event { cue } else { nil } }
+        let shared = cues.isEmpty ? events : events.filter { if case .cue = $0 { false } else { true } }
+        let hides = core.currentSettings.security.hidesOtherUsers
+        guard hides || !cues.isEmpty else {
             let data = XPCCodec.encode(events)
             for client in receivers { client.deliver(data) }
             return
         }
         // Settings ▸ Security hides other people's connections: each person gets the events about their own.
-        let users = lock.withLock {
+        let users: [UUID: uid_t] = !hides ? [:] : lock.withLock {
             var users: [UUID: uid_t] = [:]
             for record in closedLately.suffix(Self.closedKept) + open.values { users[record.facts.id] = record.facts.userID }
             return users
         }
-        var sent: [uid_t: Data] = [:]
+        let console = lock.withLock { consoleUser }
+        let listeners = Set(receivers.compactMap { client in client.greeting.map { CueRouting.Listener(role: $0.role, userID: client.userID) } })
+        var sent: [String: Data] = [:]
         for client in receivers {
-            let data = sent[client.userID] ?? XPCCodec.encode(OtherUsers.visible(events, to: client.userID) { users[$0] })
-            sent[client.userID] = data
+            let listener = client.greeting.map { CueRouting.Listener(role: $0.role, userID: client.userID) }
+            let mine = listener.map { listener in
+                cues.filter { CueRouting.isFor($0, listener: listener, among: listeners, console: console) }
+            } ?? []
+            let key = "\(client.userID)/\(mine.isEmpty ? "-" : listener?.role.rawValue ?? "-")"
+            let data = sent[key] ?? XPCCodec.encode((hides ? OtherUsers.visible(shared, to: client.userID) { users[$0] } : shared)
+                + mine.map(FilterEvent.cue))
+            sent[key] = data
             client.deliver(data)
         }
     }

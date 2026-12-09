@@ -2,17 +2,32 @@ import AppKit
 import GuardDogKit
 import SwiftUI
 
-/// Asked once, the first time the network filter runs: what GuardDog does with connections no rule covers. Allowing
-/// silently for a few days is recommended, so the rules fill in from what the Mac really does before GuardDog asks.
+/// What the first run starts with: the mode, the groups that come with GuardDog, rules for the apps already on the Mac,
+/// and a blocklist of advertising and tracking servers.
+struct SetupChoices: Equatable {
+    var mode: FilterMode = .allowSilently
+    var macOSServices = true
+    var iCloudServices = true
+    var appleApps = true
+    var thirdPartyApps = false
+    var blocksAds = false
+
+    /// The blocklist "Block ads and trackers" subscribes to: few mistakes, for a start.
+    static let adsListID = "hagezi-multi-light"
+}
+
+/// Asked once, the first time the network filter runs: what GuardDog does with connections no rule covers, and what it
+/// starts with. Allowing silently for a few days is recommended, so the rules fill in from what the Mac really does
+/// before GuardDog asks; rules for the apps already on the Mac keep the first alerts to new apps.
 @MainActor
 enum ModeChoiceSheet {
     private(set) static weak var current: NSWindow?
 
-    static func show(over window: NSWindow, state: FilterState, actions: RuleActions) {
+    static func show(over window: NSWindow, state: FilterState, actions: RuleActions, isSample: Bool = false) {
         let closer = SheetCloser()
-        let host = NSHostingController(rootView: ModeChoiceView(closer: closer) { mode in
-            actions.run("The mode couldn’t be set.") {
-                try await state.change { $0.mode = mode; $0.hasChosenMode = true }
+        let host = NSHostingController(rootView: ModeChoiceView(closer: closer) { choices in
+            actions.run("GuardDog couldn’t be set up.") {
+                try await apply(choices, state: state, actions: actions, apps: isSample ? sampleApps : nil)
             }
         })
         host.sizingOptions = .preferredContentSize
@@ -24,12 +39,37 @@ enum ModeChoiceSheet {
         current = sheet
         window.beginSheet(sheet)
     }
+
+    /// The sample's apps, in place of the Mac's own in a sample run.
+    static var sampleApps: [ProcessIdentity] { SampleTraffic.apps.filter { $0.appPath != nil } }
+
+    /// Puts the choices in place. `apps`: the apps on the Mac, looked for when nil.
+    static func apply(_ choices: SetupChoices, state: FilterState, actions: RuleActions, apps: [ProcessIdentity]? = nil) async throws {
+        try await state.change { $0.mode = choices.mode; $0.hasChosenMode = true }
+        for (id, on) in [(FactoryGroups.macOSServicesID, choices.macOSServices), (FactoryGroups.iCloudServicesID, choices.iCloudServices)] {
+            guard var group = state.library.group(id), group.isEnabled != on else { continue }
+            group.isEnabled = on
+            try await state.save(group)
+        }
+        let kinds = [(InstalledApps.Kind.apple, choices.appleApps), (.thirdParty, choices.thirdPartyApps)].filter { $0.1 }.map { $0.0 }
+        if !kinds.isEmpty {
+            let found: [ProcessIdentity]
+            if let apps { found = apps } else { found = await Task.detached(priority: .userInitiated) { InstalledApps.scan() }.value }
+            for kind in kinds {
+                let changes = InstalledApps.changes(kind, apps: found, existing: state.rules, library: state.library)
+                if !changes.isEmpty { try await state.change(changes) }
+            }
+        }
+        if choices.blocksAds, let entry = RuleActions.catalog.first(where: { $0.id == SetupChoices.adsListID }) {
+            try await actions.add([entry])
+        }
+    }
 }
 
 private struct ModeChoiceView: View {
     let closer: SheetCloser
-    let choose: (FilterMode) -> Void
-    @State private var mode: FilterMode = .allowSilently
+    let start: (SetupChoices) -> Void
+    @State private var choices = SetupChoices()
 
     var body: some View {
         VStack(alignment: .leading, spacing: 14) {
@@ -42,13 +82,32 @@ private struct ModeChoiceView: View {
                 .fixedSize(horizontal: false, vertical: true)
             VStack(spacing: 8) {
                 ForEach(FilterMode.allCases, id: \.self) { option in
-                    ModeOption(mode: option, recommended: option == .allowSilently, isChosen: mode == option) { mode = option }
+                    ModeOption(mode: option, recommended: option == .allowSilently, isChosen: choices.mode == option) { choices.mode = option }
                 }
             }
+            Text("Start with")
+                .font(.gd(13, .semibold))
+                .foregroundStyle(Theme.textPrimary)
+                .padding(.top, 4)
+            VStack(alignment: .leading, spacing: 8) {
+                StartOption(title: "macOS Services", detail: "macOS’s background services may connect, but not the general-purpose tools a script could use.",
+                            isOn: $choices.macOSServices)
+                StartOption(title: "iCloud Services", detail: "macOS’s background services may reach iCloud, so syncing goes on with the first group off.",
+                            isOn: $choices.iCloudServices)
+                StartOption(title: "Apple Apps", detail: "A rule for each of Apple’s apps on this Mac (Safari, Mail, Music…) lets it connect anywhere.",
+                            isOn: $choices.appleApps)
+                StartOption(title: "Third Party Apps", detail: "A rule for each app you have now lets it connect anywhere. Apps you install later still ask.",
+                            isOn: $choices.thirdPartyApps)
+                StartOption(title: "Block Ads and Trackers", detail: "Subscribes to a blocklist of advertising and tracking servers, downloaded now and kept up to date.",
+                            isOn: $choices.blocksAds)
+            }
+            Text("Each is a group in Rules, to turn off or change at any time.")
+                .font(.gd(11.5))
+                .foregroundStyle(Theme.textSecondary)
             HStack {
                 Spacer()
                 Button("Start") {
-                    choose(mode)
+                    start(choices)
                     closer.close()
                 }
                 .keyboardShortcut(.defaultAction)
@@ -56,6 +115,23 @@ private struct ModeChoiceView: View {
         }
         .padding(20)
         .frame(width: 480)
+    }
+}
+
+private struct StartOption: View {
+    let title: String
+    let detail: String
+    @Binding var isOn: Bool
+
+    var body: some View {
+        Toggle(isOn: $isOn) {
+            VStack(alignment: .leading, spacing: 2) {
+                Text(title).font(.gd(12.5, .semibold)).foregroundStyle(Theme.textPrimary)
+                Text(detail).font(.gd(11.5)).foregroundStyle(Theme.textSecondary).fixedSize(horizontal: false, vertical: true)
+            }
+        }
+        .toggleStyle(.checkbox)
+        .accessibilityHint(detail)
     }
 }
 

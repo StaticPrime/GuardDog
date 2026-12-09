@@ -1,4 +1,5 @@
 import Foundation
+import os
 
 /// An IPv4 or IPv6 address, parsed from text, with what kind of place it points to.
 public struct IPAddress: Hashable, Sendable, CustomStringConvertible {
@@ -67,13 +68,29 @@ public struct IPAddress: Hashable, Sendable, CustomStringConvertible {
                 || (a == 100 && (64...127).contains(b)) || a == 0 {
                 return .localNetwork
             }
-            return .internet
+            return LocalNetworks.contains(self) ? .localNetwork : .internet
         }
         if bytes == [UInt8](repeating: 0, count: 15) + [1] { return .loopback }
         if bytes[0] == 0xFF { return .multicast }
         if bytes[0] == 0xFE && (bytes[1] & 0xC0) == 0x80 { return .localNetwork }
         if (bytes[0] & 0xFE) == 0xFC { return .localNetwork }
         if bytes.allSatisfy({ $0 == 0 }) { return .localNetwork }
-        return .internet
+        return LocalNetworks.contains(self) ? .localNetwork : .internet
+    }
+}
+
+/// The networks besides the private ranges that count as the local network (Settings ▸ Advanced), for every address
+/// this process judges: set from the filter's settings wherever they're read.
+public enum LocalNetworks {
+    private static let patterns = OSAllocatedUnfairLock<[AddressPattern]>(initialState: [])
+
+    /// Sets them from the settings' list; entries that aren't addresses, ranges or networks are left out.
+    public static func set(_ entries: [String]) {
+        let parsed = entries.compactMap(AddressPattern.init)
+        patterns.withLock { $0 = parsed }
+    }
+
+    public static func contains(_ address: IPAddress) -> Bool {
+        patterns.withLock { list in list.contains { $0.contains(address) } }
     }
 }

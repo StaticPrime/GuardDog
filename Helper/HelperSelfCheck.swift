@@ -1,0 +1,416 @@
+#if DEBUG
+import AppKit
+import Carbon.HIToolbox
+import GuardDogKit
+import SwiftUI
+
+/// `-GDSelfCheck YES`: checks GuardDog Helper with the sample traffic, printing `HELPERCHECK PASS` or `HELPERCHECK FAIL`
+/// for each check, then `HELPERCHECK DONE` and quits: the menu bar icon's styles and colors, Deny for 5 Minutes, the
+/// blocked apps' menus, the links into GuardDog's app (caught, never opened), the sound switch, detaching and attaching
+/// the panel, and the keyboard shortcuts. Sample runs keep preferences of their own, so the person's aren't touched.
+@MainActor
+enum HelperSelfCheck {
+    private static var passed = 0
+    private static var failed = 0
+    /// The links the panel would have opened GuardDog's app at.
+    private static var links: [AppLink] = []
+    /// The shortcuts pressed while the check listens for them.
+    private static var pressed: [GlobalHotKeys.Action] = []
+
+    static func run(_ helper: HelperDelegate) async {
+        let activity = ProcessInfo.processInfo.beginActivity(options: [.userInitiated, .latencyCritical], reason: "GuardDog Helper self-check")
+        helper.opensLink = { links.append($0) }
+        await checkConnection(helper)
+        checkIcons()
+        await checkDenyForAWhile(helper)
+        checkBlockedChoices(helper)
+        checkLinks(helper)
+        checkSoundSwitch(helper)
+        checkDetaching(helper)
+        await checkHiddenIcon(helper)
+        checkShortcuts(helper)
+        ProcessInfo.processInfo.endActivity(activity)
+        print("HELPERCHECK DONE \(passed) passed, \(failed) failed")
+        fflush(stdout)
+        exit(failed == 0 ? 0 : 1)
+    }
+
+    private static func check(_ name: String, _ condition: Bool, _ detail: @autoclosure () -> String = "") {
+        if condition {
+            passed += 1
+            print("HELPERCHECK PASS \(name)")
+        } else {
+            failed += 1
+            let extra = detail()
+            print("HELPERCHECK FAIL \(name)" + (extra.isEmpty ? "" : " — \(extra)"))
+        }
+        fflush(stdout)
+    }
+
+    private static func waitFor(_ seconds: Double = 5, _ condition: () -> Bool) async -> Bool {
+        let deadline = Date().addingTimeInterval(seconds)
+        while !condition() {
+            if Date() > deadline { return false }
+            try? await Task.sleep(for: .milliseconds(25))
+        }
+        return true
+    }
+
+    // MARK: The filter
+
+    private static func checkConnection(_ helper: HelperDelegate) async {
+        let connected = await waitFor(15) { helper.model.connection == .connected && helper.state.isLoaded }
+        check("GuardDog Helper reaches the sample filter", connected)
+        helper.traffic.refresh(helper.currentLink)
+        let traffic = await waitFor(10) { !helper.traffic.chart.isEmpty && !helper.traffic.topApps.isEmpty }
+        check("the panel's chart and busiest apps come from the filter's history", traffic)
+        let history = await waitFor(8) { helper.iconHistory.rates.contains { $0.sent > 0 || $0.received > 0 } }
+        check("the icon's chart keeps the last five minutes, five seconds a bar", history && helper.iconHistory.rates.count == RateHistory.count,
+              "\(helper.iconHistory.rates.count) bars")
+    }
+
+    // MARK: The icon
+
+    private static func checkIcons() {
+        let history = sampleHistory()
+        for style in HelperPreferences.IconStyle.allCases {
+            for inColor in style.showsTraffic ? [false, true] : [false] {
+                let image = MenuBarIcon.image(symbol: "shield.lefthalf.filled", description: "GuardDog: asking", style: style, inColor: inColor,
+                                              flashing: false, sent: 12_000, received: 480_000, history: history)
+                guard style.showsTraffic else {
+                    check("the Shield icon is the symbol alone, in the menu bar's color", image.isTemplate && image.size.height <= 22)
+                    continue
+                }
+                let name = "the \(style.title) icon " + (inColor ? "in color" : "in black and white")
+                check("\(name) is 18 points high and narrow enough for a full menu bar", image.size.height == MenuBarIcon.height && image.size.width <= 90,
+                      "\(image.size)")
+                check("\(name) is " + (inColor ? "drawn in its own colors" : "a template that macOS colors for the menu bar"), image.isTemplate == !inColor)
+                let description = image.accessibilityDescription ?? ""
+                check("\(name) tells VoiceOver the rates", description.contains("Sending") && description.contains("receiving"), description)
+            }
+        }
+        let graphic = 21
+        let chart = tally(MenuBarIcon.image(symbol: "shield", description: "", style: .glyphAndChart, inColor: true, flashing: false,
+                                            sent: 0, received: 0, history: history), fromX: graphic)
+        check("the chart icon in color draws data sent above the line in orange, received below it in blue",
+              chart.top.orange > 0 && chart.top.blue == 0 && chart.bottom.blue > 0 && chart.bottom.orange == 0, "\(chart)")
+        let meter = MenuBarIcon.image(symbol: "shield", description: "", style: .glyphAndBars, inColor: true, flashing: false,
+                                      sent: 2_000_000, received: 2_000_000, history: history)
+        let sentBar = tally(meter, fromX: graphic, toX: graphic + 4), receivedBar = tally(meter, fromX: graphic + 6)
+        check("the meter icon in color fills the sent bar in orange, the received bar in blue",
+              sentBar.all.orange > 0 && sentBar.all.blue == 0 && receivedBar.all.blue > 0 && receivedBar.all.orange == 0, "\(sentBar) \(receivedBar)")
+        let quiet = tally(MenuBarIcon.image(symbol: "shield", description: "", style: .glyphAndBars, inColor: true, flashing: false,
+                                            sent: 0, received: 0, history: history), fromX: graphic)
+        check("the meter's bars are empty while nothing flows", quiet.all.orange == 0 && quiet.all.blue == 0, "\(quiet)")
+        let template = tally(MenuBarIcon.image(symbol: "shield", description: "", style: .glyphAndChart, inColor: false, flashing: false,
+                                               sent: 0, received: 0, history: history), fromX: 0)
+        check("the chart icon in black and white is drawn in black alone, for macOS to color", template.drawn > 0 && template.colored == 0,
+              "\(template)")
+        let flashing = tally(MenuBarIcon.image(symbol: "shield.fill", description: "", style: .glyphAndBars, inColor: true, flashing: true,
+                                               sent: 0, received: 0, history: history), fromX: 0, toX: 18)
+        check("the shield in a color icon turns red as a connection is denied", flashing.red > 0, "\(flashing)")
+    }
+
+    /// Five minutes of made-up rates, rising and falling.
+    private static func sampleHistory() -> RateHistory {
+        var history = RateHistory()
+        let start = Date().addingTimeInterval(-300)
+        for second in stride(from: 0.0, through: 300, by: 1) {
+            let wave = (sin(second / 23) + 1) / 2
+            let burst = second.truncatingRemainder(dividingBy: 40) < 25 ? 1.0 : 0.2
+            history.add(sent: 4_000 + 60_000 * wave, received: 30_000 + 900_000 * (1 - wave) * burst, at: start.addingTimeInterval(second))
+        }
+        return history
+    }
+
+    /// Counts of an icon's pixels by color, drawn for a light menu bar: in its top rows, its bottom rows, and all of it.
+    private struct Tally: CustomStringConvertible {
+        struct Part { var orange = 0, blue = 0 }
+        var top = Part(), bottom = Part(), all = Part()
+        var red = 0
+        /// Pixels drawn at all, and those that aren't black.
+        var drawn = 0, colored = 0
+
+        var description: String {
+            "top \(top.orange) orange \(top.blue) blue, bottom \(bottom.orange) orange \(bottom.blue) blue, red \(red), drawn \(drawn), colored \(colored)"
+        }
+    }
+
+    private static func tally(_ image: NSImage, fromX: Int, toX: Int? = nil) -> Tally {
+        var tally = Tally()
+        let width = Int(image.size.width), height = Int(image.size.height)
+        guard let rep = NSBitmapImageRep(bitmapDataPlanes: nil, pixelsWide: width, pixelsHigh: height, bitsPerSample: 8, samplesPerPixel: 4,
+                                         hasAlpha: true, isPlanar: false, colorSpaceName: .deviceRGB, bytesPerRow: 0, bitsPerPixel: 0),
+              let context = NSGraphicsContext(bitmapImageRep: rep) else { return tally }
+        NSGraphicsContext.saveGraphicsState()
+        NSGraphicsContext.current = context
+        NSAppearance(named: .aqua)?.performAsCurrentDrawingAppearance {
+            image.draw(in: NSRect(x: 0, y: 0, width: width, height: height))
+        }
+        NSGraphicsContext.restoreGraphicsState()
+        for y in 0..<height {
+            for x in max(0, fromX)..<min(width, toX ?? width) {
+                guard let color = rep.colorAt(x: x, y: y)?.usingColorSpace(.deviceRGB), color.alphaComponent > 0.4 else { continue }
+                let r = color.redComponent, g = color.greenComponent, b = color.blueComponent
+                tally.drawn += 1
+                if max(r, g, b) > 0.15 { tally.colored += 1 }
+                let orange = r > 0.6 && g > 0.2 && g < 0.75 && b < 0.35
+                let blue = b > 0.45 && b > r + 0.2
+                if r > 0.7 && g < 0.35 && b < 0.35 { tally.red += 1 }
+                // Rows from the top: the line is in the middle, and the rows next to it are left out.
+                if orange { tally.all.orange += 1 }
+                if blue { tally.all.blue += 1 }
+                if y < height / 2 - 1 {
+                    if orange { tally.top.orange += 1 }
+                    if blue { tally.top.blue += 1 }
+                } else if y > height / 2 {
+                    if orange { tally.bottom.orange += 1 }
+                    if blue { tally.bottom.blue += 1 }
+                }
+            }
+        }
+        return tally
+    }
+
+    // MARK: The panel's actions
+
+    private static func checkDenyForAWhile(_ helper: HelperDelegate) async {
+        guard let identity = helper.traffic.topApps.map(\.identity).first(where: { !$0.isUnknown }) else {
+            check("Deny for 5 Minutes has a busiest app to deny", false)
+            return
+        }
+        let before = Set(helper.state.rules.map(\.id))
+        helper.denyForAWhile(identity)
+        var made: Rule?
+        let found = await waitFor(5) {
+            made = helper.state.rules.first { !before.contains($0.id) }
+            return made != nil
+        }
+        check("Deny for 5 Minutes makes a rule for \(identity.displayName)", found)
+        guard let rule = made else { return }
+        let ends = rule.lifetime.endDate?.timeIntervalSinceNow ?? 0
+        check("…that denies everything it does, any server, both ways, ahead of other rules, for five minutes",
+              rule.process == .program(ProgramMatch(identity: identity)) && rule.action == .deny && rule.direction == .both && rule.remote == .any
+                  && rule.priority == .high && rule.isEnabled && ends > 280 && ends <= 300, rule.sentence)
+        helper.cancel(rule)
+        check("…and Cancel takes it away again", await waitFor(5) { !helper.state.rules.contains { $0.id == rule.id } })
+    }
+
+    /// Made-up blocked connections: one a blocklist denied (twice), one a rule denied, one to an address with no name.
+    private static func madeUpBlocked(_ app: ProcessIdentity) -> [HelperModel.Blocked] {
+        func blocked(_ host: String?, _ address: String, _ verdict: FlowVerdict) -> HelperModel.Blocked {
+            let facts = FlowFacts(id: UUID(), started: Date(), direction: .outgoing, transport: .tcp, remote: NetworkEndpoint(address: address, port: 443),
+                                  local: nil, remoteHostname: host, app: app, via: nil, pid: 1)
+            return HelperModel.Blocked(id: facts.id, facts: facts, at: facts.started, verdict: verdict)
+        }
+        let listed = FlowVerdict(.denied, .blocklist, entry: "ads.example.net")
+        return [blocked("ads.example.net", "203.0.113.5", listed), blocked("ads.example.net", "203.0.113.5", listed),
+                blocked("www.example.com", "198.51.100.7", FlowVerdict(.denied, .rule, rule: UUID())),
+                blocked(nil, "192.0.2.1", FlowVerdict(.denied, .rule, rule: UUID()))]
+    }
+
+    private static func checkBlockedChoices(_ helper: HelperDelegate) {
+        guard let app = helper.traffic.topApps.first?.identity else { return }
+        let items = madeUpBlocked(app)
+        let choices = BlockedChoices(items)
+        check("a blocked app's menu offers Show Rules when a rule denied it", choices.showsRules)
+        check("…Show in Blocklist for the entries that denied it", choices.entries == ["ads.example.net"], "\(choices.entries)")
+        check("…Copy Domain for the domains it tried, not their addresses", choices.domains == ["example.net", "example.com"], "\(choices.domains)")
+        check("…and Copy IP Address for its addresses, each once", choices.addresses == ["203.0.113.5", "198.51.100.7", "192.0.2.1"],
+              "\(choices.addresses)")
+        check("…and no Show Rules when only a blocklist denied it", !BlockedChoices(Array(items.prefix(2))).showsRules)
+        // The sample's own: what the menu of the first blocked app holds, for the record.
+        if let first = helper.model.blockedApps.first {
+            let offered = BlockedChoices(first.items)
+            var titles = ["Show in Monitor"]
+            if offered.showsRules { titles.append("Show Rules") }
+            if !offered.entries.isEmpty { titles.append("Show in Blocklist (\(offered.entries.joined(separator: ", ")))") }
+            titles.append("Copy Domain (\(offered.domains.joined(separator: ", ")))")
+            titles.append("Copy IP Address (\(offered.addresses.joined(separator: ", ")))")
+            titles.append("Allow for 5 Minutes")
+            print("HELPERCHECK MENU \(first.identity.displayName): " + titles.joined(separator: " | "))
+        }
+    }
+
+    private static func checkLinks(_ helper: HelperDelegate) {
+        guard let app = helper.traffic.topApps.first?.identity else { return }
+        links.removeAll()
+        let end = helper.traffic.chartInterval.end
+        let range = DateInterval(start: end.addingTimeInterval(-60), duration: 30)
+        helper.showInMonitor(range)
+        let chart = links.last
+        check("clicking the panel's chart opens the Monitor at the time framed, on the same five minutes",
+              chart?.appDestination == .monitor && chart?.range == range && chart?.pageEnd == end, "\(String(describing: chart))")
+        check("…by a link that reads back the same", chart.map { AppLink(url: $0.url) == $0 } ?? false, chart?.url.absoluteString ?? "")
+        let items = madeUpBlocked(app)
+        helper.showInMonitor(Array(items.prefix(2)))
+        let one = links.last
+        check("Show in Monitor chooses the host a blocked app tried", one?.app == app.key && one?.host == HostKey(items[0].facts).id,
+              "\(String(describing: one))")
+        helper.showInMonitor(items)
+        check("…or the app, when it tried several", links.last?.app == app.key && links.last?.host == nil)
+        helper.showRules(for: app)
+        check("Show Rules opens the app's rules", links.last?.appDestination == .rules && links.last?.app == app.key)
+        helper.showInBlocklist("ads.example.net")
+        check("Show in Blocklist opens the blocklists at the entry", links.last?.appDestination == .blocklists && links.last?.entry == "ads.example.net")
+    }
+
+    private static func checkSoundSwitch(_ helper: HelperDelegate) {
+        check("the panel shows the sound switch: a sample rule plays a sound", helper.state.rules.contains { $0.action == .playSound && $0.isEnabled })
+        helper.setPlaysSounds(false)
+        check("the sound switch turns sound rules off, for GuardDog's app too",
+              !helper.preferences.playsSoundRules && !helper.model.preferences.playsSoundRules && !HelperPreferences.load().playsSoundRules)
+        helper.setPlaysSounds(true)
+        check("…and on again", helper.preferences.playsSoundRules && helper.model.preferences.playsSoundRules && HelperPreferences.load().playsSoundRules)
+    }
+
+    // MARK: Detaching
+
+    private static func checkDetaching(_ helper: HelperDelegate) {
+        helper.detachPanel()
+        let window = helper.detached.prepare()
+        check("the pin detaches the panel into a window of its own, remembered for next time", helper.isDetached && helper.detached.isOpen)
+        check("…that floats on every Space without bringing GuardDog Helper forward",
+              window.level == .floating && window.collectionBehavior.contains(.canJoinAllSpaces) && window.styleMask.contains(.nonactivatingPanel)
+                  && !window.hidesOnDeactivate)
+        check("…showing the panel with the pin to attach it", (window.contentViewController as? PanelHostingController)?.rootView.isDetached == true)
+        // The header is where a title bar would be: a click on the pin reaches the panel, not the title bar.
+        window.contentView?.layoutSubtreeIfNeeded()
+        if let content = window.contentView, let frameView = content.superview {
+            let pin = NSPoint(x: frameView.bounds.width - 21, y: frameView.bounds.height - 21)
+            let hit = frameView.hitTest(pin)
+            check("…whose header takes clicks where a title bar would be", hit?.isDescendant(of: content) == true, String(describing: hit))
+        }
+        check("…sized to the panel, not left empty", window.frame.width >= 300 && window.frame.height >= 200, "\(window.frame)")
+        helper.hotKeyPressed(.panel)
+        check("the panel's shortcut closes the detached panel, which stays detached", !helper.detached.isOpen && helper.isDetached)
+        helper.hotKeyPressed(.panel)
+        check("…and opens it again", helper.detached.isOpen)
+        helper.attachPanel()
+        check("the pin puts the panel back under the icon", !helper.isDetached && !helper.detached.isOpen)
+        helper.closePanel()
+        helper.detachPanel()
+        window.performClose(nil)
+        check("closing the detached panel's window ends detaching", !helper.isDetached && !helper.detached.isOpen)
+        let dragged = helper.detachableWindow(for: NSPopover())
+        check("dragging the panel away from the icon detaches it into the same window", dragged === window && helper.isDetached)
+        helper.attachPanel()
+        helper.closePanel()
+    }
+
+    /// With the icon hidden in Settings, the panel's shortcut opens the panel in its window, just this time.
+    private static func checkHiddenIcon(_ helper: HelperDelegate) async {
+        var hidden = HelperPreferences.load()
+        hidden.showsIcon = false
+        hidden.save()
+        check("Settings hides the icon", await waitFor { !helper.preferences.showsIcon })
+        helper.hotKeyPressed(.panel)
+        check("with the icon hidden, the panel's shortcut opens the panel in its window, not detached for next time",
+              helper.detached.isOpen && !helper.isDetached)
+        helper.hotKeyPressed(.panel)
+        check("…and closes it again", !helper.detached.isOpen && !helper.isDetached)
+        var shown = HelperPreferences.load()
+        shown.showsIcon = true
+        shown.save()
+        _ = await waitFor { helper.preferences.showsIcon }
+    }
+
+    // MARK: Shortcuts
+
+    private static func checkShortcuts(_ helper: HelperDelegate) {
+        let listening = helper.hotKeys.onPress
+        helper.hotKeys.onPress = { pressed.append($0) }
+        let key = HotKey(keyCode: 0x40, modifiers: [.control, .option, .shift, .command], key: "F17")
+        helper.hotKeys.set([.panel: nil, .monitor: key])
+        check("a shortcut set in Settings is registered with macOS", helper.hotKeys.current[.monitor] == key, "\(helper.hotKeys.current)")
+        // macOS's word that it was pressed, as the hot key service sends it.
+        var event: EventRef?
+        CreateEvent(nil, OSType(kEventClassKeyboard), UInt32(kEventHotKeyPressed), 0, EventAttributes(kEventAttributeNone), &event)
+        if let event {
+            var id = EventHotKeyID(signature: 0x4744_686B, id: GlobalHotKeys.Action.monitor.rawValue)
+            SetEventParameter(event, EventParamName(kEventParamDirectObject), EventParamType(typeEventHotKeyID), MemoryLayout<EventHotKeyID>.size, &id)
+            SendEventToEventTarget(event, GetApplicationEventTarget())
+            ReleaseEvent(event)
+        }
+        check("pressing it does what it's for", pressed == [.monitor], "\(pressed)")
+        helper.hotKeys.set([.panel: nil, .monitor: nil])
+        check("…and it's let go when it's cleared", helper.hotKeys.current.isEmpty)
+        helper.hotKeys.set([.panel: HotKey(keyCode: 0x00, modifiers: [.shift], key: "A")])
+        check("a shortcut that would take a plain key from every app isn't registered", helper.hotKeys.current.isEmpty)
+        helper.hotKeys.onPress = listening
+        helper.hotKeys.set([.panel: helper.preferences.panelHotKey, .monitor: helper.preferences.monitorHotKey])
+    }
+
+    // MARK: The icon sheet
+
+    /// The menu bar icon's styles, in black and white and in color, as the filter asks, flashes after a denial, is off,
+    /// and waits for an answer, on a window's background: for `-GDSnapshot <name> -GDSnapshotIcons YES`.
+    static func iconSheet(dark: Bool) -> NSView {
+        let history = sampleHistory()
+        let states: [(title: String, symbol: String, flashing: Bool)] = [("Asking", "shield.lefthalf.filled", false), ("Denied", "shield", true),
+                                                                       ("Off", "shield.slash", false), ("Waiting", "exclamationmark.shield.fill", false)]
+        var rows: [IconSheet.Row] = []
+        for style in HelperPreferences.IconStyle.allCases {
+            for inColor in style.showsTraffic ? [false, true] : [false] {
+                let icons = states.map { state in
+                    IconSheet.Icon(image: MenuBarIcon.image(symbol: state.symbol, description: state.title, style: style, inColor: inColor,
+                                                           flashing: state.flashing, sent: 23_400, received: 1_480_000, history: history),
+                                   flashing: state.flashing)
+                }
+                rows.append(IconSheet.Row(title: style.title + (style.showsTraffic ? (inColor ? ", in color" : ", black and white") : ""), icons: icons))
+            }
+        }
+        let host = NSHostingView(rootView: IconSheet(rows: rows, states: states.map(\.title)))
+        host.frame.size = host.fittingSize
+        let window = NSWindow(contentRect: host.frame, styleMask: [.borderless], backing: .buffered, defer: false)
+        window.contentView = host
+        if dark {
+            window.appearance = NSAppearance(named: .darkAqua)
+            host.appearance = NSAppearance(named: .darkAqua)
+        }
+        host.layoutSubtreeIfNeeded()
+        return host
+    }
+}
+
+/// The icon sheet's grid: a row for each style, a column for each state.
+private struct IconSheet: View {
+    struct Icon {
+        let image: NSImage
+        let flashing: Bool
+    }
+
+    struct Row: Identifiable {
+        let id = UUID()
+        let title: String
+        let icons: [Icon]
+    }
+
+    let rows: [Row]
+    let states: [String]
+
+    var body: some View {
+        Grid(alignment: .leading, horizontalSpacing: 18, verticalSpacing: 10) {
+            GridRow {
+                Text("")
+                ForEach(states, id: \.self) { Text($0).font(.gd(10.5, .semibold)).foregroundStyle(Theme.textSecondary) }
+            }
+            ForEach(rows) { row in
+                GridRow {
+                    Text(row.title).font(.gd(11.5)).foregroundStyle(Theme.textPrimary)
+                    ForEach(row.icons.indices, id: \.self) { index in
+                        let icon = row.icons[index]
+                        // A template is colored as the menu bar colors it: black or white, red while it flashes.
+                        Image(nsImage: icon.image)
+                            .renderingMode(icon.image.isTemplate ? .template : .original)
+                            .foregroundStyle(icon.flashing ? Color(nsColor: .systemRed) : Theme.textPrimary)
+                            .frame(height: 22)
+                    }
+                }
+            }
+        }
+        .padding(14)
+        .background(Theme.canvas)
+    }
+}
+#endif

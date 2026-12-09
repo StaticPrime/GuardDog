@@ -266,6 +266,50 @@ public final class HistoryStore {
         return found
     }
 
+    // MARK: At a glance
+
+    /// What GuardDog's widgets show of the history at `now` (`ActivitySummary`): the last day added up from the minutes,
+    /// how many of its connections a blocklist denied, the latest denied ones (newest first), and the last hour minute
+    /// by minute, the last step being the minute going on now. With `hidingOthersFrom`, the hosts only other people's
+    /// programs reached are left out.
+    public func glance(at now: Date, recentLimit: Int = ActivitySummary.recentLimit, hidingOthersFrom viewer: UInt32? = nil) throws -> HistoryGlance {
+        let thisMinute = Int64((now.timeIntervalSince1970 / 60).rounded(.down))
+        let firstMinute = thisMinute - Int64(ActivitySummary.window / 60) + 1
+        let hourStart = thisMinute - Int64(ActivitySummary.hourSteps) + 1
+        var day = HistoryCounts()
+        var hour = (0..<ActivitySummary.hourSteps).map {
+            ChartBucket(start: Date(timeIntervalSince1970: Double(hourStart + Int64($0)) * 60), counts: HistoryCounts())
+        }
+        let others = othersOnly(viewer)
+        try database.query("""
+            SELECT minute, sum(sent), sum(received), sum(connections), sum(denied) FROM minutes WHERE minute >= ? AND minute <= ?\(others)
+            GROUP BY minute
+            """, [.integer(firstMinute), .integer(thisMinute)], cached: viewer == nil) { row in
+            let counts = HistoryCounts(sent: UInt64(max(0, row.integer(1))), received: UInt64(max(0, row.integer(2))),
+                                       connections: row.int(3), denied: row.int(4))
+            day += counts
+            let step = Int(row.integer(0) - hourStart)
+            if hour.indices.contains(step) { hour[step].counts += counts }
+        }
+        // Connections are kept to the second; the day starts with its first minute.
+        let range: [SQLiteValue] = [.real(Double(firstMinute) * 60), .real(Double(thisMinute + 1) * 60)]
+        var blocked = 0
+        try database.query("""
+            SELECT count(*) FROM connections WHERE started >= ? AND started < ? AND action = 'denied' AND reason = 'blocklist'\(others)
+            """, range, cached: viewer == nil) { row in blocked = row.int(0) }
+        var latest: [ActivitySummary.Denial] = []
+        try database.query("""
+            SELECT flow, host, started, reason FROM connections WHERE started >= ? AND started < ? AND action = 'denied'\(others)
+            ORDER BY started DESC LIMIT ?
+            """, range + [.int(max(0, recentLimit))], cached: viewer == nil) { row in
+            guard let id = row.text(0).flatMap(UUID.init(uuidString:)), let key = hostsByID[row.integer(1)] else { return }
+            let app = appIDs[key.app].flatMap { appsByID[$0] } ?? .unknown
+            latest.append(ActivitySummary.Denial(id: id, app: app, key: key, at: Date(timeIntervalSince1970: row.real(2)),
+                                                 byBlocklist: row.text(3) == FlowVerdict.Reason.blocklist.rawValue))
+        }
+        return HistoryGlance(madeAt: now, day: day, blockedByBlocklists: blocked, recentDenials: latest, lastHour: hour)
+    }
+
     // MARK: Forgetting
 
     /// Deletes everything about some hosts (or everything at all), for "Remove from List".

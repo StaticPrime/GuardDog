@@ -2,14 +2,19 @@ import AppKit
 import GuardDogKit
 import SwiftUI
 
-/// The DNS page: how GuardDog's DNS proxy is doing (its state, the last five minutes' figures and each server's health)
-/// and the lookups it answered, newest first.
+/// The DNS page: how GuardDog's DNS proxy is doing (its state, its figures and each server's, the chosen ones and those
+/// asked unencrypted) and the lookups it answered, newest first, with each one's status, answer and time.
 struct DNSPage: View {
     let app: AppModel
     @State private var search = ""
+    /// How tall the figures are, so they take no more room than they need (and scroll past a point).
+    @State private var figuresHeight: CGFloat = 0
 
     private var dns: DNSModel { app.dns }
     private var settings: DNSSettings { app.state.settings.dns }
+
+    /// The figures never take more than this, so the lookups keep room.
+    static let figuresLimit: CGFloat = 300
 
     var body: some View {
         VStack(spacing: 0) {
@@ -28,7 +33,7 @@ struct DNSPage: View {
                                message: "Turned on, it answers every app’s DNS lookups: encrypted, through the servers you choose, with names on a blocklist answered “no such domain”. It also tells GuardDog which app looked up which name.",
                                buttonTitle: "Open DNS Settings") { SettingsWindowController.show(app, pane: .dns) }
             } else {
-                dashboard
+                figures
                 filterBar
                 log
             }
@@ -40,40 +45,25 @@ struct DNSPage: View {
 
     // MARK: Figures
 
-    private var dashboard: some View {
-        let report = dns.report
-        return VStack(alignment: .leading, spacing: 8) {
-            HStack(spacing: 8) {
-                StatTile(title: "Lookups, 5 min", value: report.recentLookups.formatted(), tint: Theme.textPrimary)
-                StatTile(title: "Answered", value: DNSText.percent(report.recentSuccessRate),
-                         tint: (report.recentSuccessRate ?? 1) < 0.9 ? Theme.warning : Theme.allowed)
-                StatTile(title: "Average answer", value: DNSText.milliseconds(report.averageMilliseconds), tint: Theme.textPrimary)
-                StatTile(title: "Blocked", value: report.blocked.formatted(), tint: report.blocked > 0 ? Theme.denied : Theme.textPrimary)
-                StatTile(title: "Fell back", value: report.fellBack.formatted(), tint: report.fellBack > 0 ? Theme.warning : Theme.textPrimary)
-            }
-            if report.servers.isEmpty {
-                Text(report.networkServers.isEmpty ? "No servers are chosen: lookups go to the network’s own DNS servers, unencrypted."
-                                                   : "No servers are chosen: lookups go to the network’s own DNS servers (\(report.networkServers.joined(separator: ", "))), unencrypted.")
-                    .font(.gd(11.5)).foregroundStyle(Theme.textSecondary)
-            } else {
-                HStack(spacing: 8) {
-                    ForEach(Array(report.servers.enumerated()), id: \.offset) { index, server in
-                        ServerHealthCard(server: server, isPrimary: index == 0, entry: dns.catalogEntry(server.server))
-                    }
-                }
-            }
+    private var figures: some View {
+        ScrollView {
+            DNSMetricsView(report: dns.report, catalog: dns.catalogEntry)
+                .padding(.horizontal, 14)
+                .padding(.vertical, 10)
+                .onGeometryChange(for: CGFloat.self) { $0.size.height } action: { figuresHeight = $0 }
         }
-        .padding(.horizontal, 14)
-        .padding(.vertical, 10)
+        .scrollBounceBehavior(.basedOnSize)
+        .frame(height: min(max(figuresHeight, 60), Self.figuresLimit))
         .background(Theme.canvas)
         .overlay(alignment: .bottom) { Rectangle().fill(Theme.divider).frame(height: 1) }
+        .accessibilityLabel("DNS figures")
     }
 
     private var filterBar: some View {
         HStack(spacing: 10) {
             TextField("Search lookups", text: $search)
                 .textFieldStyle(.roundedBorder)
-                .frame(maxWidth: 220)
+                .frame(minWidth: 110, maxWidth: 200)
                 .onSubmit { dns.query.search = search }
                 .onChange(of: search) { _, text in dns.query.search = text }
                 .accessibilityLabel("Search lookups")
@@ -82,10 +72,15 @@ struct DNSPage: View {
             }
             .pickerStyle(.segmented)
             .labelsHidden()
+            .controlSize(.small)
             .fixedSize()
-            Spacer()
-            Text(dns.entries.count == 1 ? "1 lookup" : "\(dns.entries.count.formatted()) lookups")
-                .font(.gd(11.5)).foregroundStyle(Theme.textSecondary).monospacedDigit()
+            Spacer(minLength: 6)
+            // In a narrow window the buttons lose their titles, then the count goes.
+            ViewThatFits(in: .horizontal) {
+                listButtons(titled: true, counted: true)
+                listButtons(titled: false, counted: true)
+                listButtons(titled: false, counted: false)
+            }
         }
         .padding(.horizontal, 14)
         .padding(.vertical, 7)
@@ -93,11 +88,31 @@ struct DNSPage: View {
         .overlay(alignment: .bottom) { Rectangle().fill(Theme.divider).frame(height: 1) }
     }
 
+    private func listButtons(titled: Bool, counted: Bool) -> some View {
+        HStack(spacing: 10) {
+            if counted {
+                Text(countText).font(.gd(11.5)).foregroundStyle(dns.isPaused ? Theme.warning : Theme.textSecondary).monospacedDigit()
+                    .lineLimit(1).fixedSize()
+            }
+            BarButton(title: titled ? (dns.isPaused ? "Resume" : "Pause") : nil, symbol: dns.isPaused ? "play.fill" : "pause.fill",
+                      help: dns.isPaused ? "Resume: list new lookups again" : "Pause: hold the list still; lookups go on, and show once it’s resumed",
+                      isOn: dns.isPaused) { dns.isPaused.toggle() }
+                .fixedSize()
+            BarButton(title: titled ? "Clear" : nil, symbol: "clear", help: "Clear: empty the list, so only lookups from now on are listed") { dns.clear() }
+                .fixedSize()
+        }
+    }
+
+    private var countText: String {
+        let count = dns.entries.count == 1 ? "1 lookup" : "\(dns.entries.count.formatted()) lookups"
+        return dns.isPaused ? "Paused · \(count)" : count
+    }
+
     static func title(_ show: DNSLogQuery.Show) -> String {
         switch show {
         case .all: "All"
         case .blocked: "Blocked"
-        case .failed: "Failed"
+        case .errors: "Errors"
         case .unencrypted: "Unencrypted"
         }
     }
@@ -106,14 +121,16 @@ struct DNSPage: View {
 
     @ViewBuilder private var log: some View {
         if dns.entries.isEmpty {
-            EmptyStateView(symbol: "magnifyingglass", title: dns.query == DNSLogQuery() ? "No lookups yet" : "No lookups match",
-                           message: dns.query == DNSLogQuery() ? "Lookups show here as apps make them." : nil)
+            let unfiltered = dns.query == DNSLogQuery()
+            EmptyStateView(symbol: "magnifyingglass",
+                           title: !unfiltered ? "No lookups match" : dns.clearedAt != nil ? "No lookups since the list was cleared" : "No lookups yet",
+                           message: unfiltered ? "Lookups show here as apps make them." : nil)
         } else {
             Table(dns.entries, selection: Binding(get: { dns.selection }, set: { dns.selection = $0 })) {
                 TableColumn("Time") { entry in
                     Text(entry.date.formatted(date: .omitted, time: .standard)).foregroundStyle(Theme.textSecondary).monospacedDigit().lineLimit(1)
                 }
-                .width(min: 84, ideal: 92, max: 110)
+                .width(min: 70, ideal: 82, max: 110)
                 TableColumn("App") { entry in
                     HStack(spacing: 5) {
                         if let app = entry.app {
@@ -124,7 +141,7 @@ struct DNSPage: View {
                         }
                     }
                 }
-                .width(min: 80, ideal: 104, max: 200)
+                .width(min: 70, ideal: 96, max: 200)
                 TableColumn("Name") { entry in
                     HStack(spacing: 6) {
                         Text(DomainName.unicode(entry.name)).lineLimit(1).truncationMode(.middle).help(entry.name)
@@ -133,10 +150,20 @@ struct DNSPage: View {
                         }
                     }
                 }
-                .width(min: 110, ideal: 170)
+                .width(min: 100, ideal: 160)
+                TableColumn("Status") { entry in
+                    HStack(spacing: 5) {
+                        ColorDot(color: DNSText.color(entry.status), size: 7)
+                        Text(entry.status.title).lineLimit(1)
+                    }
+                    .help(entry.responseCode.map { "\(entry.status.title) (\(DNSResponseCode.mnemonic($0)))" } ?? entry.status.title)
+                    .accessibilityElement(children: .combine)
+                }
+                .width(min: 70, ideal: 96, max: 130)
                 TableColumn("Answer") { entry in
-                    Text(DNSText.outcome(entry.outcome)).foregroundStyle(DNSText.outcomeColor(entry.outcome)).lineLimit(1).truncationMode(.tail)
-                        .help(DNSText.outcome(entry.outcome))
+                    Text(entry.message).lineLimit(1).truncationMode(.tail)
+                        .foregroundStyle(entry.status.isError ? Theme.warning : DNSText.outcomeColor(entry.outcome))
+                        .help(entry.message)
                 }
                 .width(min: 90, ideal: 140)
                 TableColumn("Answered By") { entry in
@@ -146,11 +173,16 @@ struct DNSPage: View {
                             .foregroundStyle(entry.encrypted ? Theme.allowed : Theme.warning)
                             .help(entry.encrypted ? "Encrypted, or answered by GuardDog itself" : "Sent unencrypted")
                             .accessibilityLabel(entry.encrypted ? "Encrypted" : "Unencrypted")
-                        Text(entry.answeredBy).lineLimit(1)
+                        Text(entry.answeredByTitle).lineLimit(1).truncationMode(.middle)
                     }
-                    .help("\(entry.answeredBy), in \(DNSText.milliseconds(entry.milliseconds))")
+                    .help(entry.answeredByTitle)
                 }
                 .width(min: 90, ideal: 130)
+                TableColumn("Took") { entry in
+                    Text(DNSText.milliseconds(entry.milliseconds)).monospacedDigit().foregroundStyle(Theme.textSecondary).lineLimit(1)
+                        .frame(maxWidth: .infinity, alignment: .trailing)
+                }
+                .width(min: 46, ideal: 56, max: 80)
             }
             .contextMenu(forSelectionType: DNSLogEntry.ID.self) { ids in
                 if let entry = dns.entries.first(where: { ids.contains($0.id) }) {
@@ -158,12 +190,13 @@ struct DNSPage: View {
                     if case let .answered(addresses) = entry.outcome, !addresses.isEmpty {
                         Button("Copy Answer") { copy(addresses.joined(separator: "\n")) }
                     }
+                    if entry.status.isError { Button("Copy Error") { copy(entry.message) } }
                     Divider()
                     Button("Show Connections to \(entry.name)") {
                         app.monitor.search = entry.name
                         app.monitor.sidebar = .allConnections
                     }
-                    if !app.state.settings.dns.exceptions.contains(where: { DNSRouting.covers($0, entry.name) }) {
+                    if !app.state.settings.dns.exceptions.contains(where: { DNSRouting.covers($0.normalizedDomain, entry.name) }) {
                         Button("Send \(entry.name) to the Network’s DNS") { app.addDNSException(entry.name) }
                     }
                 }
@@ -210,51 +243,6 @@ struct NoticeLine: View {
     }
 }
 
-/// One chosen server: how it's reached, and how it has done lately.
-private struct ServerHealthCard: View {
-    let server: DNSStatusReport.Server
-    let isPrimary: Bool
-    let entry: DNSCatalogEntry?
-
-    var body: some View {
-        let health = server.health
-        let demoted = health.isDemoted(at: Date())
-        VStack(alignment: .leading, spacing: 4) {
-            HStack(spacing: 6) {
-                Image(systemName: server.server.transport.isEncrypted ? "lock.fill" : "lock.open")
-                    .font(.system(size: 11))
-                    .foregroundStyle(server.server.transport.isEncrypted ? Theme.allowed : Theme.warning)
-                    .accessibilityLabel(server.server.transport.isEncrypted ? "Encrypted" : "Unencrypted")
-                Text(server.server.title).font(.gd(12.5, .semibold)).foregroundStyle(Theme.textPrimary).lineLimit(1)
-                Spacer(minLength: 4)
-                Text(isPrimary ? "First choice" : "Second choice").font(.gd(10.5)).foregroundStyle(Theme.textTertiary)
-            }
-            if let entry {
-                Text("\(entry.operator) · \(entry.jurisdiction.name)").font(.gd(11)).foregroundStyle(Theme.textSecondary).lineLimit(1)
-            }
-            HStack(spacing: 10) {
-                Label(DNSText.milliseconds(health.averageMilliseconds), systemImage: "stopwatch")
-                Label("\(health.successes.formatted()) answered", systemImage: "checkmark")
-                if health.failures > 0 {
-                    Label("\(health.failures.formatted()) failed", systemImage: "xmark").foregroundStyle(Theme.warning)
-                }
-            }
-            .font(.gd(11)).foregroundStyle(Theme.textSecondary).labelStyle(.titleAndIcon).lineLimit(1)
-            if demoted {
-                Text("Not answering: asked last for a minute").font(.gd(11)).foregroundStyle(Theme.warning).lineLimit(1)
-            } else if let failure = health.lastFailure, let at = health.lastFailureAt {
-                Text("Last failed \(at.formatted(.relative(presentation: .named))): \(failure)")
-                    .font(.gd(11)).foregroundStyle(Theme.textTertiary).lineLimit(1).truncationMode(.tail).help(failure)
-            }
-        }
-        .padding(10)
-        .frame(maxWidth: .infinity, alignment: .leading)
-        .background(RoundedRectangle(cornerRadius: 8, style: .continuous).fill(Theme.surface))
-        .overlay(RoundedRectangle(cornerRadius: 8, style: .continuous).strokeBorder(demoted ? Theme.warning : Theme.divider))
-        .accessibilityElement(children: .combine)
-    }
-}
-
 /// The inspector beside the DNS page: the lookup that's chosen, and where lookups go.
 struct DNSInspector: View {
     let app: AppModel
@@ -269,8 +257,11 @@ struct DNSInspector: View {
                 PropertyRow(label: "App", value: entry.app?.displayName ?? "Unknown")
                 if let path = entry.app?.path { PropertyRow(label: "Path", value: path) }
                 PropertyRow(label: "When", value: entry.date.formatted(date: .abbreviated, time: .standard))
-                PropertyRow(label: "Answer", value: DNSText.outcome(entry.outcome), tint: DNSText.outcomeColor(entry.outcome))
+                PropertyRow(label: "Status", value: entry.responseCode.map { "\(entry.status.title) (\(DNSResponseCode.mnemonic($0)))" } ?? entry.status.title,
+                            tint: entry.status.isError ? Theme.warning : Theme.textPrimary)
+                PropertyRow(label: entry.status.isError ? "Error" : "Answer", value: entry.message, tint: DNSText.outcomeColor(entry.outcome))
                 PropertyRow(label: "Answered by", value: entry.answeredBy)
+                if let server = entry.server { PropertyRow(label: "Server", value: server, monospaced: true) }
                 PropertyRow(label: "Sent", value: entry.encrypted ? "Encrypted" : "Unencrypted", tint: entry.encrypted ? Theme.allowed : Theme.warning)
                 PropertyRow(label: "Took", value: DNSText.milliseconds(entry.milliseconds))
             }
@@ -289,15 +280,49 @@ struct DNSInspector: View {
                 PropertyRow(label: "Network’s", value: dns.report.networkServers.joined(separator: ", "))
             }
             PropertyRow(label: "Blocklists", value: settings.blocksListedNames ? "Answered “no such domain”" : "Not used for lookups")
-            PropertyRow(label: "Exceptions", value: settings.exceptions.isEmpty ? "None" : settings.exceptions.joined(separator: ", "))
+            PropertyRow(label: "Exceptions", value: settings.exceptions.isEmpty ? "None"
+                        : settings.exceptions.map { DNSExceptionText.summary($0, profiles: app.state.library.profiles) }.joined(separator: "\n"))
+            if !settings.unencryptedProfiles.isEmpty {
+                PropertyRow(label: "Unencrypted", value: DNSExceptionText.profileNames(settings.unencryptedProfiles, profiles: app.state.library.profiles),
+                            tint: Theme.warning)
+            }
         }
         InspectorCard(title: "Since it started") {
             PropertyRow(label: "Lookups", value: dns.report.lookups.formatted())
+            PropertyRow(label: "Answered", value: DNSText.percent(dns.report.successRate))
             PropertyRow(label: "Blocked", value: dns.report.blocked.formatted())
             PropertyRow(label: "Failed", value: dns.report.failed.formatted())
             if let started = dns.report.startedAt {
                 PropertyRow(label: "Started", value: started.formatted(.relative(presentation: .named)))
             }
         }
+    }
+}
+
+/// Exceptions and profiles in words, for the inspector and Settings ▸ DNS.
+enum DNSExceptionText {
+    /// "intranet.example.com → 192.168.1.53, in Public Wi-Fi"
+    static func summary(_ exception: DNSException, profiles: [Profile]) -> String {
+        var text = "\(exception.normalizedDomain) → \(server(exception))"
+        if let profile = exception.profileID { text += ", in \(profileName(profile, profiles: profiles))" }
+        return text
+    }
+
+    /// Where its lookups go: its own server, or the network's.
+    static func server(_ exception: DNSException) -> String {
+        exception.hasServer ? exception.server?.trimmingCharacters(in: .whitespaces) ?? "" : "Network’s DNS"
+    }
+
+    /// The profile it applies in: "Every profile", or the profile's name.
+    static func profile(_ exception: DNSException, profiles: [Profile]) -> String {
+        exception.profileID.map { profileName($0, profiles: profiles) } ?? "Every profile"
+    }
+
+    static func profileName(_ id: UUID, profiles: [Profile]) -> String {
+        profiles.first { $0.id == id }?.name ?? "A deleted profile"
+    }
+
+    static func profileNames(_ ids: [UUID], profiles: [Profile]) -> String {
+        ids.map { profileName($0, profiles: profiles) }.joined(separator: ", ")
     }
 }

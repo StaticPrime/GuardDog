@@ -62,14 +62,20 @@ enum SelfTest {
         await checkSetup()
         await checkMonitor(app, controller)
         await checkSeeingMore(app, controller)
+        await checkMonitorParity(app, controller)
+        await checkCapture(app, controller)
         await checkRules(app, controller)
         await checkAlert(app, controller)
+        await checkCues(app, controller)
         // After the alert: a profile that denies silently decides the alerts waiting.
         await checkOrganizing(app, controller)
+        await checkRuleList(app, controller)
         await checkDNS(delegate, app, controller)
+        await checkWidgets(app)
         await checkSecurity(app, controller)
         await checkModes(delegate, app, controller)
         await checkWindows(app, controller)
+        await checkPanel(delegate, app, controller)
         await checkUninstall(app)
     }
 
@@ -181,8 +187,8 @@ enum SelfTest {
         let list = controller.content.list
         check("the list shows a row for each app", await waitFor { list.visibleRowCount == monitor.apps.count }, "\(list.visibleRowCount)")
         let sidebarRows = controller.sidebar.outlineView.numberOfRows
-        check("the sidebar lists All Connections, DNS, the three rules lists, Clean Up, the groups, blocklists, profiles and networks, and each app, under their headings",
-              sidebarRows == expectedApps + 13,
+        check("the sidebar lists All Connections, DNS, the five rules lists, Clean Up, the groups, blocklists, profiles and networks, and each app, under their headings",
+              sidebarRows == expectedApps + 15,
               "\(sidebarRows)")
 
         let before = (monitor.revision, monitor.totals.received)
@@ -248,8 +254,9 @@ enum SelfTest {
         let settings = NSApp.windows.first { $0.identifier?.rawValue == "GuardDogSettings" }
         check("Settings opens", settings?.isVisible == true)
         let tabs = (settings?.contentViewController as? NSTabViewController)?.tabViewItems.map(\.label) ?? []
-        check("Settings has General, Alerts, Monitor, Profiles & Networks, DNS, Menu Bar and Security",
-              tabs == ["General", "Alerts", "Monitor", "Profiles & Networks", "DNS", "Menu Bar", "Security"], tabs.joined(separator: ", "))
+        check("Settings has General, Alerts, Notifications, Monitor, Profiles & Networks, DNS, Menu Bar, Security and Advanced",
+              tabs == ["General", "Alerts", "Notifications", "Monitor", "Profiles & Networks", "DNS", "Menu Bar", "Security", "Advanced"],
+              tabs.joined(separator: ", "))
         settings?.close()
 
         controller.showKeyboardShortcuts(nil)

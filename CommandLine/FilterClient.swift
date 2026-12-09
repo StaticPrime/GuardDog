@@ -9,9 +9,10 @@ final class FilterClient {
     let events: AsyncStream<[FilterEvent]>
     private let connection: NSXPCConnection
 
-    /// Finds the filter, connects to it and says hello.
-    static func connect() async throws -> FilterClient {
-        let client = try FilterClient(machServiceName: try locateFilter())
+    /// Finds the filter, connects to it and says hello. `keepsEveryEvent`: no batch is dropped however far behind the
+    /// command falls (a capture's bytes); otherwise only the latest thousand wait.
+    static func connect(keepsEveryEvent: Bool = false) async throws -> FilterClient {
+        let client = try FilterClient(machServiceName: try locateFilter(), keepsEveryEvent: keepsEveryEvent)
         try await client.hello()
         return client
     }
@@ -43,8 +44,8 @@ final class FilterClient {
         return String(cString: resolved)
     }
 
-    private init(machServiceName: String) throws {
-        let (events, sink) = AsyncStream.makeStream(of: [FilterEvent].self, bufferingPolicy: .bufferingNewest(1_000))
+    private init(machServiceName: String, keepsEveryEvent: Bool) throws {
+        let (events, sink) = AsyncStream.makeStream(of: [FilterEvent].self, bufferingPolicy: keepsEveryEvent ? .unbounded : .bufferingNewest(1_000))
         self.events = events
         connection = NSXPCConnection(machServiceName: machServiceName, options: .privileged)
         connection.remoteObjectInterface = FilterXPC.serviceInterface

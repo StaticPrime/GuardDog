@@ -40,4 +40,38 @@ enum DNSText {
         guard let value else { return "–" }
         return value.formatted(.percent.precision(.fractionLength(value >= 0.995 && value < 1 ? 1 : 0)))
     }
+
+    /// A lookup's status in the log: its light.
+    static func color(_ status: DNSLookupStatus) -> Color {
+        switch status {
+        case .answered: Theme.allowed
+        case .noSuchName: Theme.textTertiary
+        case .blocked: Theme.denied
+        case .serverError: Theme.warning
+        case .failed: Theme.danger
+        }
+    }
+
+    /// A server's status: its light.
+    static func color(_ status: DNSServerStatus) -> Color? {
+        switch status {
+        case .unused: nil
+        case .answering: Theme.allowed
+        case .failing: Theme.warning
+        case .setAside: Theme.danger
+        }
+    }
+
+    /// How long ago, briefly: "now", "12 s ago", "3 min ago", "2 h ago", "4 d ago"; "–" for never.
+    static func ago(_ date: Date?, now: Date = Date()) -> String {
+        guard let date else { return "–" }
+        let seconds = max(0, Int(now.timeIntervalSince(date)))
+        switch seconds {
+        case ..<2: return "now"
+        case ..<60: return "\(seconds) s ago"
+        case ..<3_600: return "\(seconds / 60) min ago"
+        case ..<86_400: return "\(seconds / 3_600) h ago"
+        default: return "\(seconds / 86_400) d ago"
+        }
+    }
 }

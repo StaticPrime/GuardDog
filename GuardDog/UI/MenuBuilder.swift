@@ -73,6 +73,7 @@ enum MenuBuilder {
         let menu = NSMenu(title: "Window")
         menu.addItem(item("Minimize", #selector(NSWindow.performMiniaturize(_:)), "m"))
         menu.addItem(item("Zoom", #selector(NSWindow.performZoom(_:))))
+        menu.addItem(item("Float on Top", #selector(W.toggleFloatOnTop(_:))))
         menu.addItem(.separator())
         menu.addItem(item("GuardDog", #selector(AppDelegate.showMainWindow(_:)), "0"))
         menu.addItem(.separator())
@@ -124,11 +125,24 @@ enum MenuBuilder {
             groupByItem(),
             sortByItem(),
             .separator(),
+            item("From Now", #selector(W.toggleFromNow(_:)), "k", symbol: "stopwatch"),
+            item("Zoom In", #selector(W.zoomIn(_:)), "+", symbol: "plus.magnifyingglass"),
+            zoomInTwin(),
+            item("Zoom Out", #selector(W.zoomOut(_:)), "-", symbol: "minus.magnifyingglass"),
+            .separator(),
             item("Show Sidebar", #selector(NSSplitViewController.toggleSidebar(_:)), "s", [.command, .control]),
             item("Show Inspector", #selector(W.toggleInspector(_:)), "i", [.command, .control]),
             .separator(),
             item("Enter Full Screen", #selector(NSWindow.toggleFullScreen(_:)), "f", [.command, .control]),
         ]
+    }
+
+    /// ⌘= zooms in too, as ⌘+ is typed without ⇧ on many keyboards: an item that's never shown, for its key alone.
+    private static func zoomInTwin() -> NSMenuItem {
+        let twin = item("Zoom In", #selector(W.zoomIn(_:)), "=")
+        twin.isHidden = true
+        twin.allowsKeyEquivalentWhenHidden = true
+        return twin
     }
 
     /// View ▸ Group By ▸ App, Domain, Country.
@@ -142,12 +156,13 @@ enum MenuBuilder {
         return item
     }
 
-    /// View ▸ Sort By ▸ Name, Traffic, Connections, Last Active: the connection list's order, as its column titles set
-    /// it.
+    /// View ▸ Sort By ▸ Name, Traffic, Connections, Last Active, Denied: the connection list's order, as its column titles
+    /// set it.
     private static func sortByItem() -> NSMenuItem {
         let item = NSMenuItem(title: "Sort By", action: nil, keyEquivalent: "")
         let menu = NSMenu(title: "Sort By")
-        let orders: [(String, TrafficOrder)] = [("Name", .name), ("Traffic", .traffic), ("Connections", .connections), ("Last Active", .lastActivity)]
+        let orders: [(String, TrafficOrder)] = [("Name", .name), ("Traffic", .traffic), ("Connections", .connections), ("Last Active", .lastActivity),
+                                                ("Denied", .denials)]
         for (title, order) in orders {
             let entry = self.item(title, #selector(W.sortConnections(_:)))
             entry.representedObject = order.rawValue
@@ -170,14 +185,34 @@ enum MenuBuilder {
             item("Deny Until Logout", #selector(W.denySelectionUntilLogout(_:))),
             .separator(),
             item("Show Rules", #selector(W.showRulesForSelection(_:)), "r"),
+            recentlyUsedRulesItem(),
             item("Focus on This", #selector(W.focusOnSelection(_:)), "f", [.command, .option], symbol: "scope"),
+            .separator(),
+            item("Delete Rule…", #selector(W.deleteRuleForSelection(_:)), symbol: "minus.circle"),
+            item("Reset…", #selector(W.resetSelection(_:)), symbol: "arrow.counterclockwise"),
+            item("Show in Blocklist", #selector(W.showSelectionInBlocklist(_:)), symbol: SidebarSymbols.blocklist),
             .separator(),
             copyItem(),
             item("Show in Finder", #selector(W.showSelectionInFinder(_:)), symbol: "folder"),
+            captureItem(),
             .separator(),
             item("Hide Connections…", #selector(W.hideSelection(_:)), symbol: "eye.slash"),
             item("Remove from List…", #selector(W.removeSelectionFromList(_:)), symbol: "trash"),
         ]
+    }
+
+    /// Connection ▸ Show Recently Used Rules: Show Rules' twin while ⌥ is held (⌥⌘R).
+    private static func recentlyUsedRulesItem() -> NSMenuItem {
+        let recent = item("Show Recently Used Rules", #selector(W.showRecentlyUsedRulesForSelection(_:)), "r", [.command, .option])
+        recent.isAlternate = true
+        return recent
+    }
+
+    /// Connection ▸ Capture Traffic…: the chosen app's traffic into a pcap file (`CaptureController`).
+    private static func captureItem() -> NSMenuItem {
+        let capture = item(CaptureController.title, #selector(CaptureController.captureSelectedApp(_:)), symbol: "record.circle")
+        capture.target = CaptureController.shared
+        return capture
     }
 
     /// Connection ▸ Copy ▸ Domain, IP Address, Path. (Edit ▸ Copy copies the name.)

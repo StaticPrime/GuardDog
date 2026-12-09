@@ -5,13 +5,16 @@ import os
 
 // The ways GuardDog's DNS proxy reaches a DNS server: plain DNS to the network's servers (UDP, or TCP for a lookup that
 // came over TCP), DNS over TLS on one connection kept open, DNS over HTTPS through URLSession (HTTP/2), and DNS over QUIC
-// with a stream for each lookup.
+// with a stream for each lookup. A server with key pins has its certificates checked against them in every TLS handshake
+// (`DNSPins` says how), and a DNS-over-HTTPS server with a user name signs in with each lookup (HTTP Basic).
 
 enum DNSUpstreamError: Error, LocalizedError {
     case timedOut
     case closed
     case notDNS
     case noAddress
+    /// The server's certificates didn't pass its pins: why.
+    case rejected(String)
 
     var errorDescription: String? {
         switch self {
@@ -19,7 +22,28 @@ enum DNSUpstreamError: Error, LocalizedError {
         case .closed: "The server closed the connection."
         case .notDNS: "The server’s answer isn’t a DNS message."
         case .noAddress: "The server has no address to reach it at."
+        case let .rejected(reason): reason
         }
+    }
+}
+
+/// What an upstream says about its connections, for the DNS page: each lookup sent (on the connection that was open, or
+/// needing a new one, with what's known of it then), and a new connection's details once it's made.
+struct DNSUpstreamNotes: Sendable {
+    var sent: @Sendable (_ reused: Bool, _ connection: DNSConnectionDetails?) -> Void
+    var connected: @Sendable (DNSConnectionDetails) -> Void
+}
+
+/// The reason a server's certificates were last turned down for its pins; cleared once a handshake passes.
+final class PinRejection: @unchecked Sendable {
+    private let lock = NSLock()
+    private var reason: String?
+
+    func set(_ reason: String?) { lock.withLock { self.reason = reason } }
+
+    /// The error to report for a failure: the pins' reason, if they were why.
+    func explain(_ error: Error) -> Error {
+        lock.withLock { reason }.map { DNSUpstreamError.rejected($0) } ?? error
     }
 }
 
@@ -67,20 +91,63 @@ enum DNSEndpoints {
         if let serverName { sec_protocol_options_set_tls_server_name(options, serverName) }
         sec_protocol_options_set_min_tls_protocol_version(options, .TLSv12)
     }
+
+    /// Where certificates are checked against pins: off the upstreams' queue, as checking may take a moment.
+    private static let verifyQueue = DispatchQueue(label: "com.pugglesoft.GuardDog.Filter.dns.verify", qos: .userInitiated)
+
+    /// A server with pins: its certificates are checked against them in the handshake, in place of macOS's usual check
+    /// (`DNSPins.check` makes that one too, and more). Without pins, macOS's check is left as it is.
+    static func pin(_ options: sec_protocol_options_t, server: DNSServer, rejection: PinRejection) {
+        let pins = server.pins.compactMap(DNSPins.normalized)
+        guard !pins.isEmpty else { return }
+        let serverName = server.serverName
+        let log = Logger(subsystem: "com.pugglesoft.GuardDog.Filter", category: "DNS")
+        let name = server.name
+        sec_protocol_options_set_verify_block(options, { _, trust, complete in
+            let verdict = DNSPins.check(sec_trust_copy_ref(trust).takeRetainedValue(), pins: pins, serverName: serverName)
+            if case let .rejected(reason) = verdict {
+                log.error("\(name, privacy: .public)'s certificates didn't pass its pins: \(reason, privacy: .public)")
+                rejection.set(reason)
+            } else {
+                rejection.set(nil)
+            }
+            complete(verdict.isAccepted)
+        }, verifyQueue)
+    }
+
+    /// "192.168.1.20:52114", "[2620:fe::fe]:853"; nil for an endpoint that isn't an address and a port.
+    static func text(_ endpoint: NWEndpoint?) -> String? {
+        guard case let .hostPort(host, port) = endpoint else { return nil }
+        switch host {
+        case let .ipv4(address): return DNSConnectionDetails.endpoint("\(address)", port: port.rawValue)
+        case let .ipv6(address): return DNSConnectionDetails.endpoint("\(address)", port: port.rawValue)
+        case let .name(name, _): return DNSConnectionDetails.endpoint(name, port: port.rawValue)
+        @unknown default: return nil
+        }
+    }
+
+    /// A connection's details, as it's ready: its ends, and the TLS version it agreed on.
+    static func details(_ path: NWPath?, security: sec_protocol_metadata_t?, httpVersion: String? = nil) -> DNSConnectionDetails {
+        let version = security.map { sec_protocol_metadata_get_negotiated_tls_protocol_version($0) }
+        return DNSConnectionDetails(local: text(path?.localEndpoint), remote: text(path?.remoteEndpoint), connectedAt: Date(),
+                                    httpVersion: httpVersion, tlsVersion: version.flatMap { DNSConnectionDetails.tlsVersion($0.rawValue) })
+    }
 }
 
 // MARK: Plain DNS
 
 /// One lookup to one of the network's servers, unencrypted, on a connection of its own.
 enum PlainDNS {
+    /// `connected` hears the connection's details once it's ready.
     static func ask(_ query: Data, server: String, overTCP: Bool, timeout: TimeInterval = ResolverPool.timeout, queue: DispatchQueue,
-                    completion: @escaping DNSCompletion) {
+                    connected: (@Sendable (DNSConnectionDetails) -> Void)? = nil, completion: @escaping DNSCompletion) {
         let once = Once(completion)
         guard let id = DNSMessageID.read(query) else { return once.finish(.failure(DNSUpstreamError.notDNS)) }
         let connection = NWConnection(host: NWEndpoint.Host(server), port: 53, using: overTCP ? .tcp : .udp)
         once.onFinish = { connection.cancel() }
-        connection.stateUpdateHandler = { state in
+        connection.stateUpdateHandler = { [weak connection] state in
             switch state {
+            case .ready: connected?(DNSEndpoints.details(connection?.currentPath, security: nil))
             case let .failed(error), let .waiting(error): once.finish(.failure(error))
             case .cancelled: once.finish(.failure(DNSUpstreamError.closed))
             default: break
@@ -130,6 +197,8 @@ enum PlainDNS {
 final class TLSUpstream: DNSUpstream, @unchecked Sendable {
     private let server: DNSServer
     private let queue: DispatchQueue
+    private let notes: DNSUpstreamNotes?
+    private let rejection = PinRejection()
     private let log = Logger(subsystem: "com.pugglesoft.GuardDog.Filter", category: "DNS")
     // On `queue`:
     private var connection: NWConnection?
@@ -142,15 +211,17 @@ final class TLSUpstream: DNSUpstream, @unchecked Sendable {
     /// A connection unused this long is closed.
     private static let idle: TimeInterval = 30
 
-    init(server: DNSServer, queue: DispatchQueue) {
+    init(server: DNSServer, queue: DispatchQueue, notes: DNSUpstreamNotes? = nil) {
         self.server = server
         self.queue = queue
+        self.notes = notes
     }
 
     func ask(_ query: Data, completion: @escaping DNSCompletion) {
         let once = Once(completion)
         queue.async { [self] in
             guard let id = DNSMessageID.read(query) else { return once.finish(.failure(DNSUpstreamError.notDNS)) }
+            notes?.sent(isReady && connection != nil, nil)
             nextID &+= 1
             let wire = nextID
             pending[wire] = (id, once)
@@ -175,6 +246,7 @@ final class TLSUpstream: DNSUpstream, @unchecked Sendable {
         guard let endpoint = DNSEndpoints.endpoint(server) else { return failAll(DNSUpstreamError.noAddress) }
         let tls = NWProtocolTLS.Options()
         DNSEndpoints.tlsOptions(tls.securityProtocolOptions, serverName: server.serverName)
+        DNSEndpoints.pin(tls.securityProtocolOptions, server: server, rejection: rejection)
         let tcp = NWProtocolTCP.Options()
         tcp.noDelay = true
         let connection = NWConnection(to: endpoint, using: NWParameters(tls: tls, tcp: tcp))
@@ -185,13 +257,15 @@ final class TLSUpstream: DNSUpstream, @unchecked Sendable {
             switch state {
             case .ready:
                 isReady = true
+                let security = (connection.metadata(definition: NWProtocolTLS.definition) as? NWProtocolTLS.Metadata)?.securityProtocolMetadata
+                notes?.connected(DNSEndpoints.details(connection.currentPath, security: security))
                 for framed in unsent { send(framed, on: connection) }
                 unsent.removeAll()
                 receive(on: connection)
                 scheduleIdleCheck()
             case let .failed(error), let .waiting(error):
                 log.error("DNS over TLS to \(self.server.name, privacy: .public): \(error.localizedDescription, privacy: .public)")
-                drop(connection, error: error)
+                drop(connection, error: rejection.explain(error))
             case .cancelled:
                 drop(connection, error: DNSUpstreamError.closed)
             default:
@@ -262,11 +336,15 @@ final class TLSUpstream: DNSUpstream, @unchecked Sendable {
 /// A DNS-over-HTTPS server, through URLSession (which keeps the connection open and speaks HTTP/2).
 final class HTTPSUpstream: DNSUpstream, @unchecked Sendable {
     private let url: URL
+    private let authorization: String?
     private let session: URLSession
+    private let delegate: HTTPSDelegate
 
-    init?(server: DNSServer) {
+    init?(server: DNSServer, notes: DNSUpstreamNotes? = nil) {
         guard let url = server.url, url.scheme?.lowercased() == "https" else { return nil }
         self.url = url
+        authorization = server.basicAuthorization
+        delegate = HTTPSDelegate(server: server, notes: notes)
         let configuration = URLSessionConfiguration.ephemeral
         configuration.timeoutIntervalForRequest = ResolverPool.timeout
         configuration.timeoutIntervalForResource = ResolverPool.timeout
@@ -275,13 +353,15 @@ final class HTTPSUpstream: DNSUpstream, @unchecked Sendable {
         configuration.urlCache = nil
         configuration.httpCookieStorage = nil
         configuration.httpAdditionalHeaders = ["User-Agent": "GuardDog"]
-        session = URLSession(configuration: configuration, delegate: NoRedirects(), delegateQueue: nil)
+        session = URLSession(configuration: configuration, delegate: delegate, delegateQueue: nil)
     }
 
     func ask(_ query: Data, completion: @escaping DNSCompletion) {
         guard let id = DNSMessageID.read(query) else { return completion(.failure(DNSUpstreamError.notDNS)) }
-        session.dataTask(with: DNSOverHTTPS.request(query, to: url, timeout: ResolverPool.timeout)) { data, response, error in
-            if let error { return completion(.failure(error)) }
+        let rejection = delegate.rejection
+        let request = DNSOverHTTPS.request(query, to: url, timeout: ResolverPool.timeout, authorization: authorization)
+        session.dataTask(with: request) { data, response, error in
+            if let error { return completion(.failure(rejection.explain(error))) }
             completion(DNSOverHTTPS.answer(data ?? Data(), response: response, id: id).mapError { $0 })
         }.resume()
     }
@@ -291,11 +371,51 @@ final class HTTPSUpstream: DNSUpstream, @unchecked Sendable {
     }
 }
 
-/// DNS over HTTPS answers where it's asked: a redirect isn't followed.
-private final class NoRedirects: NSObject, URLSessionTaskDelegate, @unchecked Sendable {
+/// A DNS-over-HTTPS server's session: answers come from where they're asked (a redirect isn't followed, so a user name
+/// and password never go elsewhere), certificates are checked against the server's pins when it has any, and each
+/// lookup's connection is noted.
+private final class HTTPSDelegate: NSObject, URLSessionTaskDelegate, @unchecked Sendable {
+    private let pins: [String]
+    private let serverName: String?
+    private let notes: DNSUpstreamNotes?
+    let rejection = PinRejection()
+
+    init(server: DNSServer, notes: DNSUpstreamNotes?) {
+        pins = server.pins.compactMap(DNSPins.normalized)
+        serverName = server.serverName
+        self.notes = notes
+    }
+
     func urlSession(_ session: URLSession, task: URLSessionTask, willPerformHTTPRedirection response: HTTPURLResponse,
                     newRequest request: URLRequest, completionHandler: @escaping (URLRequest?) -> Void) {
         completionHandler(nil)
+    }
+
+    func urlSession(_ session: URLSession, didReceive challenge: URLAuthenticationChallenge,
+                    completionHandler: @escaping (URLSession.AuthChallengeDisposition, URLCredential?) -> Void) {
+        guard !pins.isEmpty, challenge.protectionSpace.authenticationMethod == NSURLAuthenticationMethodServerTrust,
+              let trust = challenge.protectionSpace.serverTrust else {
+            return completionHandler(.performDefaultHandling, nil)
+        }
+        switch DNSPins.check(trust, pins: pins, serverName: serverName ?? challenge.protectionSpace.host) {
+        case let .rejected(reason):
+            rejection.set(reason)
+            completionHandler(.cancelAuthenticationChallenge, nil)
+        default:
+            rejection.set(nil)
+            completionHandler(.useCredential, URLCredential(trust: trust))
+        }
+    }
+
+    func urlSession(_ session: URLSession, task: URLSessionTask, didFinishCollecting metrics: URLSessionTaskMetrics) {
+        guard let notes, let transaction = metrics.transactionMetrics.last(where: { $0.resourceFetchType == .networkLoad }),
+              let remote = transaction.remoteAddress else { return }
+        let details = DNSConnectionDetails(local: transaction.localAddress.map { DNSConnectionDetails.endpoint($0, port: UInt16(clamping: transaction.localPort ?? 0)) },
+                                           remote: DNSConnectionDetails.endpoint(remote, port: UInt16(clamping: transaction.remotePort ?? 443)),
+                                           connectedAt: transaction.connectEndDate ?? transaction.connectStartDate ?? transaction.fetchStartDate,
+                                           httpVersion: DNSConnectionDetails.httpVersion(transaction.networkProtocolName),
+                                           tlsVersion: transaction.negotiatedTLSProtocolVersion.flatMap { DNSConnectionDetails.tlsVersion($0.rawValue) })
+        notes.sent(transaction.isReusedConnection, transaction.isReusedConnection ? nil : details)
     }
 }
 
@@ -305,21 +425,27 @@ private final class NoRedirects: NSObject, URLSessionTaskDelegate, @unchecked Se
 final class QUICUpstream: DNSUpstream, @unchecked Sendable {
     private let server: DNSServer
     private let queue: DispatchQueue
+    private let notes: DNSUpstreamNotes?
+    private let rejection = PinRejection()
     private let log = Logger(subsystem: "com.pugglesoft.GuardDog.Filter", category: "DNS")
     // On `queue`:
     private var group: NWConnectionGroup?
     private var isReady = false
+    /// Whether this connection's details were noted: from its first stream, as the group has no path of its own.
+    private var noted = false
     private var unsent: [(Data, UInt16, Once)] = []
 
-    init(server: DNSServer, queue: DispatchQueue) {
+    init(server: DNSServer, queue: DispatchQueue, notes: DNSUpstreamNotes? = nil) {
         self.server = server
         self.queue = queue
+        self.notes = notes
     }
 
     func ask(_ query: Data, completion: @escaping DNSCompletion) {
         let once = Once(completion)
         queue.async { [self] in
             guard let id = DNSMessageID.read(query) else { return once.finish(.failure(DNSUpstreamError.notDNS)) }
+            notes?.sent(isReady && group != nil, nil)
             queue.asyncAfter(deadline: .now() + ResolverPool.timeout) { once.finish(.failure(DNSUpstreamError.timedOut)) }
             if isReady, let group {
                 stream(query, id: id, once: once, in: group)
@@ -335,9 +461,11 @@ final class QUICUpstream: DNSUpstream, @unchecked Sendable {
         guard let endpoint = DNSEndpoints.endpoint(server) else { return failAll(DNSUpstreamError.noAddress) }
         let quic = NWProtocolQUIC.Options(alpn: [DNSOverQUIC.alpn])
         DNSEndpoints.tlsOptions(quic.securityProtocolOptions, serverName: server.serverName)
+        DNSEndpoints.pin(quic.securityProtocolOptions, server: server, rejection: rejection)
         quic.idleTimeout = 30_000
         let group = NWConnectionGroup(with: NWMultiplexGroup(to: endpoint), using: NWParameters(quic: quic))
         self.group = group
+        noted = false
         group.stateUpdateHandler = { [weak self, weak group] state in
             guard let self, let group else { return }
             switch state {
@@ -348,7 +476,7 @@ final class QUICUpstream: DNSUpstream, @unchecked Sendable {
                 for (query, id, once) in waiting { stream(query, id: id, once: once, in: group) }
             case let .failed(error), let .waiting(error):
                 log.error("DNS over QUIC to \(self.server.name, privacy: .public): \(error.localizedDescription, privacy: .public)")
-                drop(group, error: error)
+                drop(group, error: rejection.explain(error))
             case .cancelled:
                 drop(group, error: DNSUpstreamError.closed)
             default:
@@ -361,8 +489,16 @@ final class QUICUpstream: DNSUpstream, @unchecked Sendable {
     private func stream(_ query: Data, id: UInt16, once: Once, in group: NWConnectionGroup) {
         guard let stream = NWConnection(from: group) else { return once.finish(.failure(DNSUpstreamError.closed)) }
         once.onFinish = { stream.cancel() }
-        stream.stateUpdateHandler = { state in
+        stream.stateUpdateHandler = { [weak self, weak stream, weak group] state in
             switch state {
+            case .ready:
+                guard let self, let stream, let group, !noted, group === self.group else { return }
+                noted = true
+                let security = (stream.metadata(definition: NWProtocolQUIC.definition) as? NWProtocolQUIC.Metadata)?.securityProtocolMetadata
+                var details = DNSEndpoints.details(stream.currentPath, security: security)
+                // QUIC always uses TLS 1.3 (RFC 9001).
+                details.tlsVersion = details.tlsVersion ?? "TLS 1.3"
+                notes?.connected(details)
             case let .failed(error): once.finish(.failure(error))
             default: break
             }
@@ -415,27 +551,32 @@ final class QUICUpstream: DNSUpstream, @unchecked Sendable {
 final class PlainUpstream: DNSUpstream, @unchecked Sendable {
     private let server: DNSServer
     private let queue: DispatchQueue
+    private let notes: DNSUpstreamNotes?
 
-    init(server: DNSServer, queue: DispatchQueue) {
+    init(server: DNSServer, queue: DispatchQueue, notes: DNSUpstreamNotes? = nil) {
         self.server = server
         self.queue = queue
+        self.notes = notes
     }
 
     func ask(_ query: Data, completion: @escaping DNSCompletion) {
         guard let address = server.addresses.first else { return completion(.failure(DNSUpstreamError.noAddress)) }
-        PlainDNS.ask(query, server: address, overTCP: false, queue: queue, completion: completion)
+        // Each lookup on a connection of its own.
+        notes?.sent(false, nil)
+        PlainDNS.ask(query, server: address, overTCP: false, queue: queue, connected: notes?.connected, completion: completion)
     }
 
     func close() {}
 }
 
 enum DNSUpstreams {
-    static func make(_ server: DNSServer, queue: DispatchQueue) -> DNSUpstream? {
+    /// `notes` hears about its connections: for the chosen servers, not for a test.
+    static func make(_ server: DNSServer, queue: DispatchQueue, notes: DNSUpstreamNotes? = nil) -> DNSUpstream? {
         switch server.transport {
-        case .https: HTTPSUpstream(server: server)
-        case .tls: TLSUpstream(server: server, queue: queue)
-        case .quic: QUICUpstream(server: server, queue: queue)
-        case .plain: PlainUpstream(server: server, queue: queue)
+        case .https: HTTPSUpstream(server: server, notes: notes)
+        case .tls: TLSUpstream(server: server, queue: queue, notes: notes)
+        case .quic: QUICUpstream(server: server, queue: queue, notes: notes)
+        case .plain: PlainUpstream(server: server, queue: queue, notes: notes)
         }
     }
 }

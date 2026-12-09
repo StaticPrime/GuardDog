@@ -11,13 +11,23 @@ final class HelperDelegate: NSObject, NSApplicationDelegate {
     let model = HelperModel()
     let traffic = HelperTraffic()
     private(set) var preferences = HelperPreferences.load()
-    private(set) lazy var notifier = HelperNotifier(records: Self.isSample)
+    private(set) lazy var notifier = Notifier(records: Self.isSample)
+    /// Sound rules' sounds, and the connections whose traffic they follow.
+    let chimes = TrafficChimes()
     private let wifi = WiFiNames()
     /// The icon shows red until then, after a connection is denied.
     private var flashUntil: Date?
     private(set) lazy var alerts = AlertPresenter(state: state, role: .helper) { destination in AppDestination.open(destination) }
     private var statusItem: NSStatusItem?
     private let popover = NSPopover()
+    /// The panel in a window of its own, while it's detached.
+    private(set) lazy var detached = DetachedPanel { [unowned self] in self.makePanelHost(detached: true) }
+    /// The icon's chart: the last five minutes, five seconds a bar.
+    private(set) var iconHistory = RateHistory()
+    /// The keyboard shortcuts that work in every app.
+    let hotKeys = GlobalHotKeys()
+    /// Roughly where the Mac is, for the map, while Settings asks for it.
+    private let myLocation = MyLocation()
     private var link: FilterLink?
     private var retryDelay: TimeInterval = 2
     private let log = Logger(subsystem: GuardDogBundles.helperIdentifier, category: "Helper")
@@ -41,6 +51,11 @@ final class HelperDelegate: NSObject, NSApplicationDelegate {
         popover.behavior = .transient
         popover.animates = true
         popover.contentViewController = NSHostingController(rootView: HelperPanelView(state: state, model: model, traffic: traffic, helper: self))
+        // Dragging the panel away from the icon detaches it into a window of its own.
+        popover.delegate = self
+        detached.onClose = { [weak self] in self?.rememberDetached(false) }
+        detached.savesFrame = !Self.isSample
+        hotKeys.onPress = { [weak self] action in self?.hotKeyPressed(action) }
         follow(self, read: { helper in
             _ = helper.state.settings
             _ = helper.state.library.profiles
@@ -50,19 +65,34 @@ final class HelperDelegate: NSObject, NSApplicationDelegate {
         // The filter's word on profiles, networks and subscriptions.
         state.onNotice = { [weak self] notice in self?.handle(notice) }
         wifi.onName = { [weak self] name in self?.noteWiFiName(name) }
-        follow(self, read: { _ = $0.state.library.currentNetworkID }, changed: { $0.wifi.report() })
+        follow(self, read: { _ = $0.state.library.currentNetworkID }, changed: { helper in
+            helper.wifi.report()
+            // Another network: the Mac may be somewhere else.
+            helper.myLocation.refresh(force: true)
+        })
+        NSWorkspace.shared.notificationCenter.addObserver(forName: NSWorkspace.didWakeNotification, object: nil, queue: .main) { [weak self] _ in
+            MainActor.assumeIsolated { self?.myLocation.refresh() }
+        }
         applyPreferences()
+        // The panel was detached when GuardDog Helper last ran: it opens as it was.
+        if isDetached { detached.show() }
         // GuardDog's Settings changed how the helper shows itself.
         DistributedNotificationCenter.default().addObserver(forName: HelperPreferences.changedNotification, object: nil, queue: .main) { [weak self] _ in
             MainActor.assumeIsolated { self?.reloadPreferences() }
         }
-        _ = alerts
+        alerts.onNewAlert = { [weak self] in self?.playAlertSound() }
+        alerts.passesAlerts = { [weak self] in (self?.preferences.skipsAlertsInFullScreen ?? false) && FullScreen.isAppInFront() }
+        #if DEBUG
+        // Snapshots run quietly.
+        if HelperDebug.defaults.string(forKey: "GDSnapshot") != nil { chimes.chimes.isSilent = true }
+        #endif
         connect()
         let meterTimer = Timer(timeInterval: 1, repeats: true) { [weak self] _ in
             MainActor.assumeIsolated {
                 guard let self else { return }
                 self.traffic.tick()
-                if self.preferences.iconStyle == .glyphAndMeter { self.updateIcon() }
+                self.iconHistory.add(sent: self.traffic.rate.sent, received: self.traffic.rate.received, at: Date())
+                if self.preferences.iconStyle.showsTraffic { self.updateIcon() }
             }
         }
         RunLoop.main.add(meterTimer, forMode: .common)
@@ -72,7 +102,7 @@ final class HelperDelegate: NSObject, NSApplicationDelegate {
                 guard let self else { return }
                 self.updateIcon()
                 self.model.forgetOld()
-                if self.popover.isShown { self.traffic.refresh(self.link) }
+                if self.popover.isShown || self.detached.isOpen { self.traffic.refresh(self.link) }
             }
         }
         RunLoop.main.add(timer, forMode: .common)
@@ -103,6 +133,7 @@ final class HelperDelegate: NSObject, NSApplicationDelegate {
             guard let self else { return }
             state.apply(events)
             noticeDenials(events)
+            cues(events)
             model.apply(events)
             traffic.apply(events)
         }
@@ -113,6 +144,7 @@ final class HelperDelegate: NSObject, NSApplicationDelegate {
                 model.dnsState = status.dns
                 _ = try await link.send(.subscribe(true))
                 if case let .snapshot(records) = try await link.send(.snapshot) { model.load(records) }
+                await seedIconHistory(link)
                 await state.attach(link)
                 guard self.link === link else { return }
                 model.connection = .connected
@@ -147,12 +179,28 @@ final class HelperDelegate: NSObject, NSApplicationDelegate {
         applyPreferences()
     }
 
-    /// The icon shown or hidden, a glyph or a glyph with a meter; Wi-Fi names read or not.
+    /// The icon shown or hidden, the shield alone or with the traffic beside it; Wi-Fi names read or not; sounds as loud
+    /// as asked; the shortcuts registered; where the Mac is asked for or forgotten; and the panel following along.
     private func applyPreferences() {
+        chimes.chimes.volume = Float(preferences.soundVolume)
+        if !preferences.playsSoundRules { chimes.stopAll() }
         wifi.setWanted(preferences.showsWiFiNames && !Self.isSample)
+        myLocation.setWanted(preferences.usesLocationServices && !Self.isSample)
+        hotKeys.set([.panel: preferences.panelHotKey, .monitor: preferences.monitorHotKey])
+        model.preferences = preferences
         statusItem?.isVisible = preferences.showsIcon
-        statusItem?.length = preferences.iconStyle == .glyphAndMeter ? NSStatusItem.variableLength : NSStatusItem.squareLength
+        statusItem?.length = preferences.iconStyle.showsTraffic ? NSStatusItem.variableLength : NSStatusItem.squareLength
         updateIcon()
+    }
+
+    /// The icon's chart starts from the filter's history of the last five minutes, rather than empty.
+    private func seedIconHistory(_ link: FilterLink) async {
+        let now = Date()
+        let step = RateHistory.step
+        let end = Date(timeIntervalSince1970: (now.timeIntervalSince1970 / step).rounded(.down) * step)
+        let query = ChartQuery(interval: DateInterval(start: end.addingTimeInterval(-step * Double(RateHistory.count)), end: end), step: step)
+        guard case let .chart(buckets)? = try? await link.send(.chart(query)) else { return }
+        iconHistory.seed(buckets, step: step, now: now)
     }
 
     // MARK: Profiles, networks and subscriptions
@@ -195,6 +243,37 @@ final class HelperDelegate: NSObject, NSApplicationDelegate {
         DispatchQueue.main.asyncAfter(deadline: .now() + 0.85) { [weak self] in self?.updateIcon() }
     }
 
+    // MARK: Sounds and notification rules
+
+    /// What "Play Sound" and "Show Notification" rules covered, played and shown as the preferences ask.
+    private func cues(_ events: [FilterEvent]) {
+        chimes.apply(events)
+        for case let .cue(cue) in events {
+            switch cue.kind {
+            case .notification:
+                notifier.cue(cue, preferences: preferences)
+            case let .sound(id):
+                guard preferences.playsSoundRules else { continue }
+                chimes.cue(RuleSound.named(id), for: cue.facts.id, allowed: cue.allowed)
+            }
+        }
+    }
+
+    private func playAlertSound() {
+        guard let id = preferences.alertSound else { return }
+        chimes.chimes.play(RuleSound.named(id), limited: false)
+    }
+
+    /// The panel's sound switch: sound rules play, or don't. Changed in what's stored, which GuardDog's app may have
+    /// changed a moment ago.
+    func setPlaysSounds(_ plays: Bool) {
+        var next = HelperPreferences.load()
+        next.playsSoundRules = plays
+        next.save()
+        preferences = next
+        applyPreferences()
+    }
+
     // MARK: The menu bar
 
     /// The icon: a shield half filled while GuardDog asks, plain while it decides silently, slashed while the filter is
@@ -221,14 +300,10 @@ final class HelperDelegate: NSObject, NSApplicationDelegate {
             status = state.mode.title.lowercased()
         }
         let description = "GuardDog: \(status)"
-        if preferences.iconStyle == .glyphAndMeter {
-            button.image = MeterIcon.image(symbol: symbol, description: description, sent: traffic.rate.sent, received: traffic.rate.received)
-        } else {
-            let image = NSImage(systemSymbolName: symbol, accessibilityDescription: description)
-            image?.isTemplate = true
-            button.image = image
-        }
         let flashing = (flashUntil ?? .distantPast) > Date()
+        button.image = MenuBarIcon.image(symbol: symbol, description: description, style: preferences.iconStyle, inColor: preferences.iconInColor,
+                                         flashing: flashing, sent: traffic.rate.sent, received: traffic.rate.received, history: iconHistory)
+        // A template image is tinted red by its button; one in color draws its shield red itself.
         button.contentTintColor = flashing ? .systemRed : nil
         button.appearsDisabled = model.connection != .connected
         button.toolTip = description
@@ -239,6 +314,11 @@ final class HelperDelegate: NSObject, NSApplicationDelegate {
     }
 
     @objc private func togglePanel(_ sender: Any?) {
+        // Detached, the panel is its window: it opens and closes there.
+        if isDetached {
+            if detached.isOpen { detached.close() } else { showDetached() }
+            return
+        }
         guard let button = statusItem?.button else { return }
         if popover.isShown {
             popover.performClose(sender)
@@ -251,6 +331,89 @@ final class HelperDelegate: NSObject, NSApplicationDelegate {
 
     func closePanel() { popover.performClose(nil) }
 
+    // MARK: The detached panel
+
+    private static let detachedKey = "PanelDetached"
+
+    /// Where GuardDog Helper keeps what's its own, rather than the person's preferences: sample runs keep theirs apart.
+    private static var ownDefaults: UserDefaults {
+        #if DEBUG
+        if HelperDebug.usesSampleData { return HelperDebug.sampleDefaults }
+        #endif
+        return .standard
+    }
+
+    /// Whether the panel is detached: it opens and closes in a window of its own rather than under the icon. Kept for
+    /// the next time GuardDog Helper starts.
+    var isDetached: Bool { Self.ownDefaults.bool(forKey: Self.detachedKey) }
+
+    /// Whether the panel is open, under the icon or in its window.
+    var isPanelShown: Bool { popover.isShown || detached.isOpen }
+
+    private func rememberDetached(_ detached: Bool) {
+        Self.ownDefaults.set(detached, forKey: Self.detachedKey)
+    }
+
+    /// The panel's pin: the panel moves into a window of its own where it was, and stays open.
+    func detachPanel() {
+        let frame = popoverContentFrame
+        popover.performClose(nil)
+        showDetached(at: frame)
+    }
+
+    /// The pin again, in the detached panel: the panel goes back under the icon (or just closes, while the icon is
+    /// hidden).
+    func attachPanel() {
+        rememberDetached(false)
+        detached.close()
+        if statusItem?.isVisible == true { togglePanel(nil) }
+    }
+
+    private func showDetached(at frame: NSRect? = nil) {
+        rememberDetached(true)
+        traffic.refresh(link)
+        detached.show(at: frame)
+    }
+
+    /// Where the popover's panel is on the screen, while it's shown.
+    private var popoverContentFrame: NSRect? {
+        guard popover.isShown, let view = popover.contentViewController?.view, let window = view.window else { return nil }
+        return window.convertToScreen(view.convert(view.bounds, to: nil))
+    }
+
+    /// The panel's view for the detached window, which follows the panel's size.
+    private func makePanelHost(detached: Bool) -> NSViewController {
+        let host = PanelHostingController(rootView: HelperPanelView(state: state, model: model, traffic: traffic, helper: self, isDetached: detached))
+        // Its size from the start (the window opens at it), and as it changes (the window follows).
+        host.sizingOptions = [.intrinsicContentSize, .preferredContentSize]
+        return host
+    }
+
+    // MARK: Keyboard shortcuts
+
+    /// A shortcut was pressed: the panel opens or closes (under the icon, or in its window while it's detached or the
+    /// icon is hidden), or GuardDog's Monitor comes forward.
+    func hotKeyPressed(_ action: GlobalHotKeys.Action) {
+        switch action {
+        case .panel:
+            if detached.isOpen {
+                detached.close()
+            } else if isDetached {
+                showDetached()
+            } else if statusItem?.isVisible != true {
+                // No icon to open under: the panel's window, just this time.
+                traffic.refresh(link)
+                detached.show()
+            } else {
+                // In front, so the panel takes the keyboard and closes when another app is clicked.
+                if !popover.isShown { NSApp.activate() }
+                togglePanel(nil)
+            }
+        case .monitor:
+            AppDestination.open(.monitor)
+        }
+    }
+
     /// The link to the filter, for debug runs.
     var currentLink: FilterLink? { link }
 
@@ -258,6 +421,44 @@ final class HelperDelegate: NSObject, NSApplicationDelegate {
     func open(_ destination: AppDestination) {
         closePanel()
         AppDestination.open(destination)
+    }
+
+    /// Opens GuardDog's app at a link (a time, an app, a host, a blocklist entry), from the panel. A detached panel stays
+    /// open.
+    func open(_ link: AppLink) {
+        closePanel()
+        opensLink(link)
+    }
+
+    /// How links open: in GuardDog's app (the self-checks catch them instead).
+    var opensLink: (AppLink) -> Void = { $0.open() }
+
+    /// The panel's chart, clicked: the Monitor shows the time framed, on the same five minutes.
+    func showInMonitor(_ range: DateInterval) {
+        open(AppLink(destination: AppDestination.monitor.rawValue, range: range, pageEnd: traffic.chartInterval.end))
+    }
+
+    /// An app the panel lists as blocked, in the Monitor: the host it tried, chosen under the app, or the app itself when
+    /// it tried several.
+    func showInMonitor(_ blocked: [HelperModel.Blocked]) {
+        guard let app = blocked.first?.facts.app.key else { return }
+        let hosts = Set(blocked.map { HostKey($0.facts).id })
+        open(AppLink(destination: AppDestination.monitor.rawValue, app: app, host: hosts.count == 1 ? hosts.first : nil))
+    }
+
+    /// An app's rules, in GuardDog.
+    func showRules(for identity: ProcessIdentity) {
+        open(AppLink(destination: AppDestination.rules.rawValue, app: identity.key))
+    }
+
+    /// The blocklist that has an entry, in GuardDog, showing the entry.
+    func showInBlocklist(_ entry: String) {
+        open(AppLink(destination: AppDestination.blocklists.rawValue, entry: entry))
+    }
+
+    func copy(_ text: String) {
+        NSPasteboard.general.clearContents()
+        NSPasteboard.general.setString(text, forType: .string)
     }
 
     /// Shows the panel, for debug runs.
@@ -292,8 +493,28 @@ final class HelperDelegate: NSObject, NSApplicationDelegate {
         model.forget(identity)
     }
 
+    /// Deny for 5 Minutes, on one of the busiest apps the panel lists: everything it does, for five minutes, ahead of the
+    /// rules that allow it.
+    func denyForAWhile(_ identity: ProcessIdentity) {
+        let rule = Rule(process: .program(ProgramMatch(identity: identity)), direction: .both, action: .deny, priority: .high,
+                        lifetime: .until(Date().addingTimeInterval(300)), origin: .user)
+        run("The rule couldn’t be made.") { try await self.state.add([rule]) }
+    }
+
     func cancel(_ rule: Rule) {
         run("The rule couldn’t be deleted.") { try await self.state.delete([rule.id]) }
+    }
+}
+
+extension HelperDelegate: NSPopoverDelegate {
+    /// Dragging the panel away from the icon detaches it.
+    func popoverShouldDetach(_ popover: NSPopover) -> Bool { true }
+
+    /// The window it detaches into: the panel's own, where the popover was.
+    func detachableWindow(for popover: NSPopover) -> NSWindow? {
+        rememberDetached(true)
+        traffic.refresh(link)
+        return detached.prepare(at: popoverContentFrame)
     }
 }
 
@@ -312,9 +533,13 @@ final class HelperModel {
         let id: UUID
         let facts: FlowFacts
         let at: Date
+        /// Why it was denied: a rule, or a blocklist's entry.
+        let verdict: FlowVerdict
     }
 
     var connection: Connection = .connecting
+    /// The person's preferences, as GuardDog Helper last read them: the panel follows them.
+    var preferences = HelperPreferences()
     private(set) var blocked: [Blocked] = []
     /// How GuardDog's DNS proxy is doing, as the filter last said.
     var dnsState: DNSState?
@@ -327,7 +552,7 @@ final class HelperModel {
     func load(_ records: [FlowRecord]) {
         let cutoff = Date().addingTimeInterval(-Self.window)
         blocked = records.filter { $0.verdict.action == .denied && $0.facts.started >= cutoff }
-            .map { Blocked(id: $0.facts.id, facts: $0.facts, at: $0.facts.started) }
+            .map { Blocked(id: $0.facts.id, facts: $0.facts, at: $0.facts.started, verdict: $0.verdict) }
             .sorted { $0.at < $1.at }
         waiting = Dictionary(records.filter { $0.verdict.action == .waiting }.map { ($0.facts.id, $0.facts) }, uniquingKeysWith: { a, _ in a })
         forgetOld()
@@ -339,7 +564,7 @@ final class HelperModel {
             switch event {
             case let .opened(facts, verdict):
                 if verdict.action == .denied {
-                    blocked.append(Blocked(id: facts.id, facts: facts, at: now))
+                    blocked.append(Blocked(id: facts.id, facts: facts, at: now, verdict: verdict))
                 } else if verdict.action == .waiting {
                     waiting[facts.id] = facts
                 }
@@ -347,7 +572,7 @@ final class HelperModel {
                 if status.dns != dnsState { dnsState = status.dns }
             case let .verdict(id, verdict):
                 guard let facts = waiting.removeValue(forKey: id) else { continue }
-                if verdict.action == .denied { blocked.append(Blocked(id: id, facts: facts, at: now)) }
+                if verdict.action == .denied { blocked.append(Blocked(id: id, facts: facts, at: now, verdict: verdict)) }
             case let .closed(traffic):
                 waiting[traffic.id] = nil
             default:

@@ -67,6 +67,7 @@ struct GuardDogBundlesTests {
         }
         let client = GuardDogBundles.clientRequirement(team: "ABCDE12345")
         #expect(client.contains("com.pugglesoft.GuardDog\"") && client.contains("com.pugglesoft.GuardDog.Helper") && client.contains("com.pugglesoft.GuardDog.cli"))
+        #expect(client.contains("\"com.pugglesoft.GuardDog.Widgets\""))
         #expect(!client.contains("Filter"))
     }
 
