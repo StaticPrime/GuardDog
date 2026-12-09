@@ -224,6 +224,7 @@ private struct ServerHealthCard: View {
                 Image(systemName: server.server.transport.isEncrypted ? "lock.fill" : "lock.open")
                     .font(.system(size: 11))
                     .foregroundStyle(server.server.transport.isEncrypted ? Theme.allowed : Theme.warning)
+                    .accessibilityLabel(server.server.transport.isEncrypted ? "Encrypted" : "Unencrypted")
                 Text(server.server.title).font(.gd(12.5, .semibold)).foregroundStyle(Theme.textPrimary).lineLimit(1)
                 Spacer(minLength: 4)
                 Text(isPrimary ? "First choice" : "Second choice").font(.gd(10.5)).foregroundStyle(Theme.textTertiary)

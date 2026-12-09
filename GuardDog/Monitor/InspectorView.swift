@@ -188,14 +188,17 @@ private struct GroupCards: View {
         }
         InspectorCard(title: hosts.count > 6 ? "Busiest hosts" : "Hosts") {
             ForEach(hosts.prefix(6)) { host in
+                let deniedOnly = host.verdicts.denied > 0 && host.verdicts.allowed == 0
                 HStack(spacing: 6) {
-                    Circle().fill(host.verdicts.denied > 0 && host.verdicts.allowed == 0 ? Theme.denied : Theme.allowed)
+                    Circle().fill(deniedOnly ? Theme.denied : Theme.allowed)
                         .frame(width: 6, height: 6).accessibilityHidden(true)
                     Text(DomainName.unicode(host.name)).font(IPAddress(host.name) == nil ? .gd(11.5) : .code(11)).lineLimit(1).truncationMode(.middle)
                     Spacer(minLength: 4)
                     Text(ByteText.string(host.sent + host.received)).font(.gd(11)).foregroundStyle(Theme.textSecondary).monospacedDigit()
                 }
                 .accessibilityElement(children: .combine)
+                // The dot's color, in words.
+                .accessibilityValue(deniedOnly ? "Denied" : "Allowed")
             }
             if hosts.count > 6 { Text("and \(hosts.count - 6) more").font(.gd(11.5)).foregroundStyle(Theme.textSecondary) }
         }
@@ -292,7 +295,7 @@ private struct AppCards: View {
             Image(nsImage: AppIcons.icon(for: identity)).resizable().frame(width: 40, height: 40).accessibilityHidden(true)
             VStack(alignment: .leading, spacing: 2) {
                 Text(identity.displayName).font(.gd(15, .semibold)).foregroundStyle(Theme.textPrimary)
-                Text("\(identity.signer.title) · \(node.hostCount == 1 ? "1 host" : "\(node.hostCount) hosts")")
+                Text("\(identity.signer.verifiedTitle) · \(node.hostCount == 1 ? "1 host" : "\(node.hostCount) hosts")")
                     .font(.gd(11.5)).foregroundStyle(identity.signer.isTrusted ? Theme.textSecondary : Theme.warning)
             }
         }
@@ -376,7 +379,9 @@ private struct IdentityCard: View {
     var body: some View {
         InspectorCard(title: title) {
             PropertyRow(label: "Name", value: identity.displayName)
-            PropertyRow(label: "Signed by", value: identity.signer.title, tint: identity.signer.isTrusted ? Theme.textPrimary : Theme.warning)
+            // What one of macOS's own programs is for, from the notes inside GuardDog.
+            if let note = ProcessNotes.note(for: identity) { PropertyRow(label: "What it is", value: note) }
+            PropertyRow(label: "Signed by", value: identity.signer.verifiedTitle, tint: identity.signer.isTrusted ? Theme.textPrimary : Theme.warning)
             if let team = identity.teamID { PropertyRow(label: "Team", value: team, monospaced: true) }
             if let signingID = identity.signingID { PropertyRow(label: "Identifier", value: signingID, monospaced: true) }
             if let bundleID = identity.bundleID, bundleID != identity.signingID { PropertyRow(label: "Bundle ID", value: bundleID, monospaced: true) }
@@ -454,6 +459,7 @@ struct RuleLine: View {
             .menuIndicator(.hidden)
             .fixedSize()
             .help("What to do with this rule")
+            .accessibilityLabel("Actions for \(rule.sentence)")
         }
         .opacity(rule.isEnabled ? 1 : 0.6)
         .accessibilityElement(children: .contain)

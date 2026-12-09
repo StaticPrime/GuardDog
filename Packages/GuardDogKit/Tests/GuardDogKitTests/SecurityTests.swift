@@ -1,0 +1,186 @@
+import Foundation
+import Testing
+@testable import GuardDogKit
+
+/// Settings ▸ Security: which changes need an administrator, names that can deny but not allow, and what each person
+/// sees of the others' connections.
+struct SecurityTests {
+    typealias F = RuleFixtures
+    let clock = TestClock()
+    let environment = FixedEnvironment(bootSession: "boot-1", sessions: [501: LoginSession(userID: 501, sessionID: "257")])
+
+    func core(_ rules: [Rule] = [], mode: FilterMode = .ask, security: SecuritySettings = SecuritySettings()) -> FilterCore {
+        let clock = clock
+        return FilterCore(rules: rules, settings: FilterSettings(mode: mode, hasChosenMode: true, security: security),
+                          environment: environment, clock: { clock.now })
+    }
+
+    /// A connection named only by its own first bytes (or, with `source`, otherwise).
+    func named(_ host: String = "www.example.com", source: HostnameSource = .tls, user: UInt32? = 501) -> FlowFacts {
+        var facts = F.flow(host: host, user: user)
+        facts.hostnameSource = source
+        return facts
+    }
+
+    // MARK: Settings
+
+    @Test("settings saved before Security existed read as everything off; a partial security setting keeps what it has")
+    func tolerantDecoding() throws {
+        let old = try JSONEncoder().encode(FilterSettings(mode: .ask, hasChosenMode: true))
+        var object = try #require(JSONSerialization.jsonObject(with: old) as? [String: Any])
+        object.removeValue(forKey: "security")
+        let read = try JSONDecoder().decode(FilterSettings.self, from: JSONSerialization.data(withJSONObject: object))
+        #expect(read.security == SecuritySettings())
+        #expect(read.mode == .ask)
+
+        let partial = try JSONDecoder().decode(SecuritySettings.self, from: Data(#"{"locksRules": true, "somethingNew": 3}"#.utf8))
+        #expect(partial.locksRules && !partial.locksSettings && !partial.allowsCommandLine)
+        #expect(partial.isLocking)
+
+        let all = SecuritySettings(locksRules: true, locksSwitching: true, locksSettings: true, allowsCommandLine: true,
+                                   verifiesServerNames: true, hidesOtherUsers: true)
+        #expect(try JSONDecoder().decode(SecuritySettings.self, from: JSONEncoder().encode(all)) == all)
+    }
+
+    // MARK: The administrator lock
+
+    @Test("each request changes what it should: reading and Once change nothing; settings by what differs")
+    func kindsOfChange() {
+        let current = FilterSettings(mode: .ask, hasChosenMode: true)
+        let rule = F.rule()
+        #expect(AdminLock.kinds(of: .status, current: current).isEmpty)
+        #expect(AdminLock.kinds(of: .snapshot, current: current).isEmpty)
+        #expect(AdminLock.kinds(of: .access, current: current).isEmpty)
+        #expect(AdminLock.kinds(of: .addRules([rule]), current: current) == [.rules])
+        #expect(AdminLock.kinds(of: .deleteRules([rule.id]), current: current) == [.rules])
+        #expect(AdminLock.kinds(of: .saveProfile(Profile(name: "Work")), current: current) == [.rules])
+        #expect(AdminLock.kinds(of: .answer(AlertAnswer(alertID: UUID(), action: .allow, remote: .any, lifetime: .once)), current: current).isEmpty)
+        #expect(AdminLock.kinds(of: .answer(AlertAnswer(alertID: UUID(), action: .allow, remote: .any)), current: current) == [.rules])
+        #expect(AdminLock.kinds(of: .activateProfile(nil), current: current) == [.switching])
+        #expect(AdminLock.kinds(of: .forgetHistory(.everything), current: current) == [.settings])
+        #expect(AdminLock.kinds(of: .erase, current: current) == [.erasing])
+
+        var new = current
+        new.mode = .denySilently
+        #expect(AdminLock.kinds(of: .setSettings(new), current: current) == [.switching])
+        new = current
+        new.fallback = .deny
+        #expect(AdminLock.kinds(of: .setSettings(new), current: current) == [.settings])
+        new.security.hidesOtherUsers = true
+        #expect(AdminLock.kinds(of: .setSettings(new), current: current) == [.settings, .security])
+        new = current
+        new.hasChosenMode = false
+        #expect(AdminLock.kinds(of: .setSettings(new), current: current).isEmpty, "saying the mode was chosen goes with choosing it")
+    }
+
+    @Test("only what's locked needs an administrator, except Security itself and deleting everything, which always do")
+    func whatNeedsAnAdministrator() {
+        let open = SecuritySettings()
+        #expect(!AdminLock.needsAdministrator([.rules, .switching, .settings], security: open))
+        #expect(AdminLock.needsAdministrator([.security], security: open))
+        #expect(AdminLock.needsAdministrator([.erasing], security: open))
+        let rulesOnly = SecuritySettings(locksRules: true)
+        #expect(AdminLock.needsAdministrator([.rules], security: rulesOnly))
+        #expect(!AdminLock.needsAdministrator([.switching, .settings], security: rulesOnly))
+        #expect(AdminLock.needsAdministrator([.settings, .rules], security: rulesOnly))
+        #expect(AdminLock.prompt(for: [.settings, .security]) == ChangeKind.security.prompt)
+        #expect(AdminLock.prompt(for: [.settings, .rules]) == ChangeKind.rules.prompt)
+        #expect(AdminLock.prompt(for: []) == ChangeKind.settings.prompt)
+    }
+
+    // MARK: Verify server names
+
+    @Test("with Verify server names, a name from the first bytes can't allow: other rules decide as if it had none")
+    func unverifiedNamesDontAllow() {
+        let allow = F.rule(.any, .hosts(["www.example.com"]), action: .allow)
+        let plain = core([allow], mode: .denySilently)
+        #expect(plain.decide(named(), presenter: .helper) == .allow(FlowVerdict(.allowed, .rule, rule: allow.id)), "off: the name allows")
+
+        let verifying = core([allow], mode: .denySilently, security: SecuritySettings(verifiesServerNames: true))
+        guard case let .deny(verdict) = verifying.decide(named(), presenter: .helper) else {
+            Issue.record("an unverified name allowed the connection")
+            return
+        }
+        #expect(verdict.reason == .silentMode)
+        #expect(verifying.decide(named(source: .dns), presenter: .helper) == .allow(FlowVerdict(.allowed, .rule, rule: allow.id)),
+                "a name DNS gave the address still allows")
+        #expect(verifying.decide(named(source: .flow), presenter: .helper) == .allow(FlowVerdict(.allowed, .rule, rule: allow.id)),
+                "a name the app gave macOS still allows")
+        #expect(verifying.decide(named(source: .http), presenter: .helper) != .allow(FlowVerdict(.allowed, .rule, rule: allow.id)),
+                "an HTTP Host is the app's word too")
+    }
+
+    @Test("with Verify server names, a name from the first bytes still denies, and an address rule still allows")
+    func unverifiedNamesStillDeny() {
+        let deny = F.rule(.any, .hosts(["tracker.example.net"]), action: .deny)
+        let byAddress = F.rule(.any, .addresses(["192.0.2.10"]), action: .allow)
+        let core = core([deny, byAddress], mode: .denySilently, security: SecuritySettings(verifiesServerNames: true))
+        #expect(core.decide(named("tracker.example.net"), presenter: .helper) == .deny(FlowVerdict(.denied, .rule, rule: deny.id)))
+        #expect(core.decide(named("www.example.com"), presenter: .helper) == .allow(FlowVerdict(.allowed, .rule, rule: byAddress.id)))
+    }
+
+    @Test("an alert for an unverified name says so, only while names are verified")
+    func unverifiedWarning() throws {
+        let verifying = core(security: SecuritySettings(verifiesServerNames: true))
+        _ = verifying.decide(named(), presenter: .helper)
+        let alert = try #require(verifying.currentAlerts.first)
+        #expect(alert.warnings.contains(.unverifiedName("www.example.com")))
+        #expect(!AlertWarning.unverifiedName("x").title.isEmpty)
+
+        let plain = core()
+        _ = plain.decide(named(), presenter: .helper)
+        #expect(try #require(plain.currentAlerts.first).warnings.allSatisfy { if case .unverifiedName = $0 { false } else { true } })
+        #expect(!FilterCore.isUnverifiedName(named(source: .dns)))
+        #expect(!FilterCore.isUnverifiedName(F.flow(host: nil)))
+    }
+
+    // MARK: Other users
+
+    @Test("people don't see each other's connections; macOS's own and root's views are everyone's")
+    func otherUsersHidden() {
+        #expect(OtherUsers.isHidden(502, from: 501))
+        #expect(!OtherUsers.isHidden(501, from: 501))
+        #expect(!OtherUsers.isHidden(0, from: 501), "root's processes are macOS's")
+        #expect(!OtherUsers.isHidden(200, from: 501), "system accounts are macOS's")
+        #expect(!OtherUsers.isHidden(nil, from: 501))
+        #expect(!OtherUsers.isHidden(502, from: 0), "root sees everyone's")
+
+        let mine = F.flow(user: 501), theirs = F.flow(user: 502)
+        let earlier = UUID()
+        let events: [FilterEvent] = [
+            .opened(mine, .waiting), .opened(theirs, .waiting),
+            .traffic(FlowTraffic(id: theirs.id, received: 1, sent: 1, at: F.t0)),
+            .verdict(mine.id, FlowVerdict(.allowed, .rule)),
+            .closed(FlowTraffic(id: earlier, received: 1, sent: 1, at: F.t0)),
+            .rules([]),
+        ]
+        let seen = OtherUsers.visible(events, to: 501) { $0 == earlier ? 502 : nil }
+        #expect(seen == [.opened(mine, .waiting), .verdict(mine.id, FlowVerdict(.allowed, .rule)), .rules([])])
+        #expect(OtherUsers.visible(events, to: 0) { _ in 502 } == events)
+    }
+
+    @Test("the history leaves out hosts only other people reached, and keeps those someone else reached too")
+    func historyHidesOthers() throws {
+        let t0 = HistoryTests.t0
+        let store = try HistoryStore(file: nil) { t0 + 600 }
+        var recorder = HistoryRecorder()
+        func flow(_ host: String, _ user: UInt32?) -> FlowFacts {
+            FlowFacts(id: UUID(), started: t0, direction: .outgoing, transport: .tcp, remote: NetworkEndpoint(address: "192.0.2.1", port: 443),
+                      local: nil, remoteHostname: host, app: F.safari, via: nil, pid: 400, userID: user)
+        }
+        for (host, user) in [("mine.example", 501), ("theirs.example", 502), ("system.example", 0), ("shared.example", 502), ("shared.example", 501)] as [(String, UInt32)] {
+            recorder.started(flow(host, user), verdict: FlowVerdict(.allowed, .rule))
+        }
+        recorder.started(flow("nobody.example", nil), verdict: FlowVerdict(.allowed, .rule))
+        try store.write(recorder.takeBatch(now: t0 + 600))
+        let query = HistoryQuery(interval: DateInterval(start: t0, duration: 3_600))
+        #expect(Set(try store.hosts(query).map(\.key.name)).count == 5)
+        let mine = Set(try store.hosts(query, hidingOthersFrom: 501).map(\.key.name))
+        #expect(mine == ["mine.example", "system.example", "shared.example", "nobody.example"])
+        #expect(try store.hosts(query, hidingOthersFrom: 0).count == 5, "root sees everyone's")
+        let log = try store.log(LogQuery(interval: query.interval), hidingOthersFrom: 501)
+        #expect(log.count == 5 && !log.contains { $0.key.name == "theirs.example" })
+        try store.forget(.everything)
+        #expect(try store.hosts(query).isEmpty)
+    }
+}

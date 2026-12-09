@@ -1,0 +1,169 @@
+import Foundation
+
+/// Settings ▸ Security: what needs an administrator, whether the `guarddog` command may reach the filter, how far a
+/// name read from a connection's first bytes is trusted, and whether other people's connections are shown.
+public struct SecuritySettings: Codable, Hashable, Sendable {
+    /// Changing rules, groups, blocklists and profiles (and answering an alert with a rule).
+    public var locksRules: Bool
+    /// The mode, the filter switch and which profile is on.
+    public var locksSwitching: Bool
+    /// Every other setting.
+    public var locksSettings: Bool
+    /// Whether the `guarddog` command may talk to the filter at all.
+    public var allowsCommandLine: Bool
+    /// A name read from a connection's first bytes (which the app writes itself) that no DNS answer gave the address
+    /// can deny a connection, but never allow it.
+    public var verifiesServerNames: Bool
+    /// Each person sees only their own connections (and macOS's), not other people's logged in at the same time.
+    public var hidesOtherUsers: Bool
+
+    public init(locksRules: Bool = false, locksSwitching: Bool = false, locksSettings: Bool = false, allowsCommandLine: Bool = false,
+                verifiesServerNames: Bool = false, hidesOtherUsers: Bool = false) {
+        self.locksRules = locksRules
+        self.locksSwitching = locksSwitching
+        self.locksSettings = locksSettings
+        self.allowsCommandLine = allowsCommandLine
+        self.verifiesServerNames = verifiesServerNames
+        self.hidesOtherUsers = hidesOtherUsers
+    }
+
+    /// Whether anything needs an administrator.
+    public var isLocking: Bool { locksRules || locksSwitching || locksSettings }
+
+    private enum CodingKeys: String, CodingKey {
+        case locksRules, locksSwitching, locksSettings, allowsCommandLine, verifiesServerNames, hidesOtherUsers
+    }
+
+    public init(from decoder: Decoder) throws {
+        let values = try decoder.container(keyedBy: CodingKeys.self)
+        let flag = { (key: CodingKeys) in (try? values.decodeIfPresent(Bool.self, forKey: key)) ?? false }
+        self.init(locksRules: flag(.locksRules), locksSwitching: flag(.locksSwitching), locksSettings: flag(.locksSettings),
+                  allowsCommandLine: flag(.allowsCommandLine), verifiesServerNames: flag(.verifiesServerNames),
+                  hidesOtherUsers: flag(.hidesOtherUsers))
+    }
+}
+
+/// What a request to the filter changes, for the administrator lock.
+public enum ChangeKind: String, Codable, Sendable, CaseIterable {
+    /// Rules, groups, blocklists, profiles.
+    case rules
+    /// The mode, the filter switch, the profile that's on.
+    case switching
+    /// Other settings, networks, the history.
+    case settings
+    /// Settings ▸ Security itself.
+    case security
+    /// Deleting everything, when GuardDog is uninstalled.
+    case erasing
+
+    /// What the administrator dialog says GuardDog wants to do.
+    public var prompt: String {
+        switch self {
+        case .rules: "GuardDog wants to change its rules."
+        case .switching: "GuardDog wants to change how its network filter decides."
+        case .settings: "GuardDog wants to change its settings."
+        case .security: "GuardDog wants to change its security settings."
+        case .erasing: "GuardDog wants to delete its rules, settings and history."
+        }
+    }
+}
+
+/// Which changes need an administrator, as Settings ▸ Security says.
+public enum AdminLock {
+    /// The authorization right a client asks an administrator for, and the filter checks.
+    public static let right = "com.pugglesoft.GuardDog.change"
+    /// How long an administrator's say-so lasts for one client, from its last locked change.
+    public static let unlockedFor: TimeInterval = 5 * 60
+
+    /// What a request changes, given the settings as they are now; empty for one that only reads, or only tells the
+    /// filter what the client saw (a Wi-Fi name), or is checked otherwise (a restore needs an administrator always).
+    public static func kinds(of request: FilterRequest, current: FilterSettings) -> Set<ChangeKind> {
+        switch request {
+        case .addRules, .updateRules, .deleteRules, .changeRules, .saveGroup, .deleteGroup, .saveBlocklist, .deleteBlocklist,
+             .setEntriesEnabled, .restoreEnded, .forgetEnded, .saveProfile, .deleteProfile:
+            return [.rules]
+        case let .answer(answer):
+            // Once makes no rule; any other answer does.
+            return answer.lifetime == .once ? [] : [.rules]
+        case .activateProfile:
+            return [.switching]
+        case .saveNetwork, .forgetNetworks, .forgetHistory:
+            return [.settings]
+        case let .setSettings(new):
+            return changes(from: current, to: new)
+        case .erase:
+            return [.erasing]
+        default:
+            return []
+        }
+    }
+
+    /// What changing the settings from `old` to `new` changes.
+    public static func changes(from old: FilterSettings, to new: FilterSettings) -> Set<ChangeKind> {
+        var kinds = Set<ChangeKind>()
+        if old.security != new.security { kinds.insert(.security) }
+        if old.mode != new.mode || old.filterSwitch != new.filterSwitch || old.activeProfileID != new.activeProfileID {
+            kinds.insert(.switching)
+        }
+        var oldRest = old
+        let newRest = new
+        oldRest.security = new.security
+        oldRest.mode = new.mode
+        oldRest.filterSwitch = new.filterSwitch
+        oldRest.activeProfileID = new.activeProfileID
+        // Saying the mode was chosen goes with choosing it.
+        oldRest.hasChosenMode = new.hasChosenMode
+        if oldRest != newRest { kinds.insert(.settings) }
+        return kinds
+    }
+
+    /// Whether these changes need an administrator. Changing Settings ▸ Security always does, so no one can lock
+    /// others out, turn the lock off, or let the command line in without one; so does deleting everything.
+    public static func needsAdministrator(_ kinds: Set<ChangeKind>, security: SecuritySettings) -> Bool {
+        kinds.contains { kind in
+            switch kind {
+            case .rules: security.locksRules
+            case .switching: security.locksSwitching
+            case .settings: security.locksSettings
+            case .security, .erasing: true
+            }
+        }
+    }
+
+    /// The change that most needs saying, for the administrator dialog.
+    public static func prompt(for kinds: Set<ChangeKind>) -> String {
+        for kind in [ChangeKind.erasing, .security, .rules, .switching, .settings] where kinds.contains(kind) { return kind.prompt }
+        return ChangeKind.settings.prompt
+    }
+}
+
+/// Settings ▸ Security's "Hide other users' connections": what one person, signed in to a Mac others use too, sees of
+/// the connections made there. Programs macOS runs for itself (as root or a system account) belong to no one, and
+/// an administrator running as root sees everyone's.
+public enum OtherUsers {
+    /// The first user ID macOS gives a person; lower ones are root and the system's own accounts.
+    public static let firstPerson: UInt32 = 500
+
+    /// Whether a connection made by `user`'s program is hidden from `viewer`.
+    public static func isHidden(_ user: UInt32?, from viewer: UInt32) -> Bool {
+        guard let user, viewer != 0 else { return false }
+        return user >= firstPerson && user != viewer
+    }
+
+    /// The events `viewer` may see: those about other people's connections left out. `userOf` gives the user of a
+    /// connection that's open (or was opened in the same batch), by its id.
+    public static func visible(_ events: [FilterEvent], to viewer: UInt32, userOf: (UUID) -> UInt32?) -> [FilterEvent] {
+        guard viewer != 0 else { return events }
+        var opened: [UUID: UInt32] = [:]
+        return events.filter { event in
+            switch event {
+            case let .opened(facts, _):
+                if let user = facts.userID { opened[facts.id] = user }
+                return !isHidden(facts.userID, from: viewer)
+            case let .verdict(id, _): return !isHidden(opened[id] ?? userOf(id), from: viewer)
+            case let .traffic(traffic), let .closed(traffic): return !isHidden(opened[traffic.id] ?? userOf(traffic.id), from: viewer)
+            default: return true
+            }
+        }
+    }
+}

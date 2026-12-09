@@ -273,7 +273,15 @@ public final class FilterCore: @unchecked Sendable {
             if let own = ownProcessID, facts.pid == own { return .allow(.exempt) }
             if !settings.filterSwitch.isOn(at: now) { return .allow(.filterOff) }
             var askRule: UUID?
-            let match = compiled.decide(facts, isActive: { self.lasts($0, for: facts, at: now) })
+            var match = compiled.decide(facts, isActive: { self.lasts($0, for: facts, at: now) })
+            // A name read from the connection's own first bytes, which the app writes itself, and that no DNS answer
+            // gave the address: with Settings ▸ Security's "Verify server names", it can deny but not allow. Any other
+            // rule decides as if there were no name.
+            if settings.security.verifiesServerNames, Self.isUnverifiedName(facts), match?.rule.action != .deny {
+                var unnamed = facts
+                unnamed.remoteHostname = nil
+                match = compiled.decide(unnamed, isActive: { self.lasts($0, for: unnamed, at: now) })
+            }
             if let listed = blocklist.match(facts, disabled: library.disabledEntries), match.map({ $0.rank < listed.rank }) ?? true {
                 noteEntryUse(listed.entry, at: now)
                 return .deny(FlowVerdict(.denied, .blocklist, entry: listed.entry))
@@ -329,6 +337,12 @@ public final class FilterCore: @unchecked Sendable {
             noteEntryUse(listed.entry, at: now)
             return listed.entry
         }
+    }
+
+    /// Whether a connection's name came only from its own first bytes (a TLS server name or an HTTP Host), which the
+    /// app chooses, with no DNS answer behind it.
+    public static func isUnverifiedName(_ facts: FlowFacts) -> Bool {
+        facts.remoteHostname != nil && (facts.hostnameSource == .tls || facts.hostnameSource == .http)
     }
 
     /// A DNS lookup by macOS's resolver, made for every app: never held or dropped, or every app's names would fail.
@@ -388,7 +402,7 @@ public final class FilterCore: @unchecked Sendable {
             return .pause(alertID: id, isNew: false)
         }
         let alert = PendingAlert(facts: facts, firstSeen: now, addresses: facts.remote.map { [$0.address] } ?? [],
-                                 warnings: Self.warnings(for: facts, changed: changed), presenter: presenter, askRuleID: askRule)
+                                 warnings: Self.warnings(for: facts, changed: changed, verifying: settings.security.verifiesServerNames), presenter: presenter, askRuleID: askRule)
         alerts[alert.id] = AlertState(alert: alert, key: key, waiting: [waiting])
         alertKeys[key] = alert.id
         events.append(.alerts(sortedAlerts()))
@@ -402,7 +416,7 @@ public final class FilterCore: @unchecked Sendable {
             .joined(separator: "|")
     }
 
-    static func warnings(for facts: FlowFacts, changed: ProcessIdentity?) -> [AlertWarning] {
+    static func warnings(for facts: FlowFacts, changed: ProcessIdentity?, verifying: Bool = false) -> [AlertWarning] {
         var warnings: [AlertWarning] = []
         if let changed { warnings.append(.codeChanged(previous: changed)) }
         let signer = facts.app.signer
@@ -410,6 +424,7 @@ public final class FilterCore: @unchecked Sendable {
         if facts.app.path.contains("/AppTranslocation/") { warnings.append(.translocated) }
         if let host = facts.remoteHostname, DomainName.isInternational(host) { warnings.append(.internationalName(DomainName.unicode(host))) }
         if facts.remoteHostname == nil, facts.direction == .outgoing, facts.remote != nil { warnings.append(.noHostname) }
+        if verifying, isUnverifiedName(facts), let host = facts.remoteHostname { warnings.append(.unverifiedName(host)) }
         return warnings
     }
 

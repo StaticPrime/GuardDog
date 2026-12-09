@@ -150,12 +150,14 @@ struct ProfilesView: View {
                                buttonTitle: "New Profile") { app.actions.newProfile() }
             } else {
                 Table(profiles, selection: $selection) {
-                    TableColumn("") { profile in
-                        Image(systemName: state.settings.activeProfileID == profile.id ? "checkmark.circle.fill" : "circle")
-                            .foregroundStyle(state.settings.activeProfileID == profile.id ? Theme.allowed : Theme.textTertiary)
-                            .help(state.settings.activeProfileID == profile.id ? "On" : "Off")
+                    TableColumn("On") { profile in
+                        let isOn = state.settings.activeProfileID == profile.id
+                        Image(systemName: isOn ? "checkmark.circle.fill" : "circle")
+                            .foregroundStyle(isOn ? Theme.allowed : Theme.textTertiary)
+                            .help(isOn ? "On" : "Off")
+                            .accessibilityLabel(isOn ? "On" : "Off")
                     }
-                    .width(24)
+                    .width(30)
                     TableColumn("Name") { profile in
                         HStack(spacing: 6) {
                             Image(systemName: SidebarSymbols.profile).foregroundStyle(Theme.accent)
@@ -231,9 +233,12 @@ struct NetworksView: View {
                 Table(networks, selection: $selection) {
                     TableColumn("Name") { network in
                         HStack(spacing: 6) {
-                            Image(systemName: network.id == state.library.currentNetworkID ? "wifi" : SidebarSymbols.networks)
-                                .foregroundStyle(network.id == state.library.currentNetworkID ? Theme.allowed : Theme.accent)
-                                .help(network.id == state.library.currentNetworkID ? "The Mac is on this network" : "")
+                            let isCurrent = network.id == state.library.currentNetworkID
+                            Image(systemName: isCurrent ? "wifi" : SidebarSymbols.networks)
+                                .foregroundStyle(isCurrent ? Theme.allowed : Theme.accent)
+                                .help(isCurrent ? "The Mac is on this network" : "")
+                                .accessibilityLabel("Current network")
+                                .accessibilityHidden(!isCurrent)
                             if renaming == network.id {
                                 TextField("Name", text: $newName)
                                     .textFieldStyle(.roundedBorder)

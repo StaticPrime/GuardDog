@@ -20,6 +20,9 @@ struct FilterLinkError: LocalizedError, Equatable {
     let message: String
     init(_ message: String) { self.message = message }
     var errorDescription: String? { message }
+
+    static let notConnected = FilterLinkError("GuardDog isn’t connected to its network filter.")
+    static let unexpected = FilterLinkError("GuardDog’s network filter answered something unexpected.")
 }
 
 /// The connection to the filter's XPC service. The filter must be signed by the team that signed this app, and macOS
@@ -189,6 +192,8 @@ final class SampleFilterLink: FilterLink {
     private var sampleBackups: [BackupInfo: FilterBackup] = [:]
     /// What the DNS proxy did, made up.
     private var dns: DNSActivity
+    /// Until when locked changes go through, as the filter keeps it for each client.
+    private var unlockedUntil: Date?
 
     init(mode: FilterMode = .ask, presenter: ClientRole? = .app, hasChosenMode: Bool = true, rules: [Rule]? = nil) {
         self.presenter = presenter
@@ -338,6 +343,13 @@ final class SampleFilterLink: FilterLink {
 
     func send(_ request: FilterRequest) async throws -> FilterResponse {
         defer { flushSoon() }
+        // Settings ▸ Security's lock, as the filter applies it.
+        let current = core.currentSettings
+        let kinds = AdminLock.kinds(of: request, current: current)
+        if AdminLock.needsAdministrator(kinds, security: current.security) {
+            guard let until = unlockedUntil, until > Date() else { return .locked(AdminLock.prompt(for: kinds)) }
+            unlockedUntil = max(until, Date().addingTimeInterval(AdminLock.unlockedFor))
+        }
         do {
             switch request {
             case .status: return .status(status)
@@ -389,6 +401,15 @@ final class SampleFilterLink: FilterLink {
             case let .forgetEnded(ids): core.forgetEnded(ids)
             case .backup: return .backup(core.backup(appVersion: "1.0.0 (1)"))
             case .backups: return .backups(sampleBackups.keys.sorted { $0.name > $1.name })
+            case let .unlock(authorization):
+                guard !authorization.isEmpty else { return .failure("macOS didn’t confirm an administrator’s authorization.") }
+                unlockedUntil = Date().addingTimeInterval(AdminLock.unlockedFor)
+                return .access(unlockedUntil: unlockedUntil)
+            case .lock:
+                unlockedUntil = nil
+                return .access(unlockedUntil: nil)
+            case .access: return .access(unlockedUntil: unlockedUntil)
+            case .erase: core.restore(FilterBackup(created: Date(), appVersion: "1.0.0 (1)", rules: [], library: RuleLibrary(), settings: FilterSettings()))
             case let .restore(backup, _): core.restore(backup)
             case let .restoreBackup(name, _):
                 guard let backup = sampleBackups.first(where: { $0.key.name == name })?.value else { throw BackupError.noSuchBackup }

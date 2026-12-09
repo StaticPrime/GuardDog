@@ -205,6 +205,16 @@ public enum FilterRequest: Codable, Sendable, Equatable {
     case dnsLog(DNSLogQuery)
     /// Looks a name up through a server, as the DNS proxy would.
     case testDNS(DNSServer)
+    /// An administrator's authorization (`AuthorizationExternalForm` for `AdminLock.right`): this client may make
+    /// locked changes for a while.
+    case unlock(Data)
+    /// This client is done with locked changes.
+    case lock
+    /// What this client may do now: whether it's unlocked, and until when.
+    case access
+    /// Uninstalling, with "delete rules and history": the filter deletes everything it keeps and writes nothing more.
+    /// Always needs an administrator.
+    case erase
 }
 
 /// The filter's answer.
@@ -225,6 +235,13 @@ public enum FilterResponse: Codable, Sendable, Equatable {
     case dnsStatus(DNSStatusReport)
     case dnsLog([DNSLogEntry])
     case dnsTest(DNSTestResult)
+    /// The change needs an administrator (Settings ▸ Security): ask one, send `unlock`, and send the change again. Says
+    /// what the change is, for the dialog.
+    case locked(String)
+    /// The `guarddog` command isn't allowed (Settings ▸ Security).
+    case commandLineOff
+    /// What this client may do: unlocked until a time, or not (nil).
+    case access(unlockedUntil: Date?)
     case ok
     case failure(String)
 }

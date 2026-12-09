@@ -36,6 +36,8 @@ protocol DNSProxyConfiguring: AnyObject {
     func isEnabled() async throws -> Bool?
     /// The first time, macOS asks the person to allow GuardDog to add a DNS proxy.
     func setEnabled(_ on: Bool) async throws
+    /// Takes GuardDog's DNS proxy out of macOS's settings, for uninstalling.
+    func remove() async throws
 }
 
 /// Keeps macOS's DNS proxy setting in step with GuardDog's DNS settings, and says where it stands.
@@ -80,6 +82,14 @@ final class DNSProxySetup {
             log.error("The DNS proxy's setting couldn't be read: \(error.localizedDescription, privacy: .public)")
             standing = .failed(error.localizedDescription)
         }
+    }
+
+    /// Takes it out of macOS's settings altogether, for uninstalling.
+    func remove() async throws {
+        guard let configuration else { return }
+        try await configuration.remove()
+        wanted = false
+        standing = .off
     }
 
     /// Turns it on or off with macOS; throws when macOS (or the person) said no.
@@ -128,6 +138,13 @@ final class SystemDNSProxy: DNSProxyConfiguring {
         manager.isEnabled = on
         try await manager.saveToPreferences()
     }
+
+    func remove() async throws {
+        let manager = NEDNSProxyManager.shared()
+        try await manager.loadFromPreferences()
+        guard manager.providerProtocol?.providerBundleIdentifier == GuardDogBundles.filterIdentifier else { return }
+        try await manager.removeFromPreferences()
+    }
 }
 
 /// Without a filter: the sample's DNS proxy, on.
@@ -138,4 +155,5 @@ final class SampleDNSProxy: DNSProxyConfiguring {
 
     func isEnabled() async throws -> Bool? { enabled }
     func setEnabled(_ on: Bool) async throws { enabled = on }
+    func remove() async throws { enabled = nil }
 }

@@ -207,11 +207,12 @@ struct ActionCapsule: View {
             .overlay(alignment: .topTrailing) {
                 if needsReview {
                     Circle().fill(Theme.shield).frame(width: 7, height: 7).offset(x: 2, y: -2)
-                        .accessibilityLabel("To review")
                 }
             }
             .fixedSize()
-            .accessibilityElement(children: .combine)
+            // One label for the capsule: an overlay's own label may not be read with the text it sits on.
+            .accessibilityElement(children: .ignore)
+            .accessibilityLabel(needsReview ? "\(action.title), to review" : action.title)
     }
 
     private var color: Color {

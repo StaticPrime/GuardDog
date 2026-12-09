@@ -100,7 +100,9 @@ final class FilterDataProvider: NEFilterDataProvider {
         if offset == 0, let needed = FirstBytes.lengthNeeded(readBytes) { return NEFilterDataVerdict(passBytes: 0, peekBytes: needed) }
         if let found = FirstBytes.serverName(in: readBytes) {
             facts.remoteHostname = found.name
-            facts.hostnameSource = found.source
+            // A DNS answer that gave the address this name (since the connection started) vouches for it.
+            let vouched = facts.remote.map { service.names.names(for: $0.address).contains(found.name) } ?? false
+            facts.hostnameSource = vouched ? .dns : found.source
         }
         return decideFromData(facts, flow)
     }

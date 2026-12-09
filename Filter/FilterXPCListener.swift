@@ -57,9 +57,20 @@ final class FilterClientSession: NSObject, FilterServiceXPC, @unchecked Sendable
     private var storedGreeting: ClientHello?
     private var subscribed = false
     private var liveTraffic = false
+    /// Until when an administrator's say-so lets this client make locked changes (Settings ▸ Security).
+    private var unlockedUntil: Date?
+    /// The user the client runs as, as macOS says (not as the client says).
+    let userID: uid_t
 
     init(connection: NSXPCConnection) {
         self.connection = connection
+        userID = connection.effectiveUserIdentifier
+    }
+
+    /// Whether this client may make locked changes now: run as root (`sudo guarddog`), or unlocked by an administrator
+    /// lately.
+    var isAdministrator: Bool {
+        userID == 0 || lock.withLock { unlockedUntil.map { $0 > Date() } ?? false }
     }
 
     var isSubscribed: Bool { lock.withLock { subscribed } }
@@ -87,11 +98,12 @@ final class FilterClientSession: NSObject, FilterServiceXPC, @unchecked Sendable
             reply(XPCCodec.encode(FilterResponse.failure("The filter didn’t understand the request.")))
             return
         }
+        guard admit(request, from: hello, reply: reply) else { return }
         switch request {
         case .status:
             reply(XPCCodec.encode(FilterResponse.status(FilterService.shared.status())))
         case .snapshot:
-            reply(XPCCodec.encode(FilterResponse.snapshot(FilterService.shared.snapshot())))
+            reply(XPCCodec.encode(FilterResponse.snapshot(FilterService.shared.snapshot(for: viewer))))
         case let .setReportRate(rate):
             lock.withLock { liveTraffic = rate == .medium }
             FilterService.shared.clientChangedRate()
@@ -115,11 +127,11 @@ final class FilterClientSession: NSObject, FilterServiceXPC, @unchecked Sendable
         case let .setSettings(settings):
             change(reply, "Settings changed: mode \(settings.mode.rawValue)") { core.setSettings(settings) }
         case let .history(query):
-            reply(XPCCodec.encode(FilterService.shared.history(query)))
+            reply(XPCCodec.encode(FilterService.shared.history(query, for: viewer)))
         case let .chart(query):
             reply(XPCCodec.encode(FilterService.shared.chart(query)))
         case let .log(query):
-            reply(XPCCodec.encode(FilterService.shared.log(query)))
+            reply(XPCCodec.encode(FilterService.shared.log(query, for: viewer)))
         case let .forgetHistory(scope):
             log.info("History deleted for \(scope.isEverything ? "everything" : "\(scope.apps.count) apps and \(scope.hosts.count) hosts", privacy: .public)")
             reply(XPCCodec.encode(FilterService.shared.forgetHistory(scope)))
@@ -180,10 +192,53 @@ final class FilterClientSession: NSObject, FilterServiceXPC, @unchecked Sendable
             reply(XPCCodec.encode(FilterResponse.dnsLog(DNSProxy.shared.activity.entries(query))))
         case let .testDNS(server):
             DNSProxy.shared.test(server) { result in reply(XPCCodec.encode(FilterResponse.dnsTest(result))) }
+        case let .unlock(authorization):
+            guard AdminCheck.verify(authorization, right: AdminLock.right) else {
+                log.info("An unlock without an administrator's authorization was turned down")
+                reply(XPCCodec.encode(FilterResponse.failure("macOS didn’t confirm an administrator’s authorization.")))
+                return
+            }
+            let until = Date().addingTimeInterval(AdminLock.unlockedFor)
+            lock.withLock { unlockedUntil = until }
+            log.info("Unlocked by an administrator (the \(hello.role.rawValue, privacy: .public))")
+            reply(XPCCodec.encode(FilterResponse.access(unlockedUntil: until)))
+        case .lock:
+            lock.withLock { unlockedUntil = nil }
+            reply(XPCCodec.encode(FilterResponse.access(unlockedUntil: nil)))
+        case .access:
+            reply(XPCCodec.encode(FilterResponse.access(unlockedUntil: userID == 0 ? .distantFuture : lock.withLock { unlockedUntil })))
+        case .erase:
+            log.info("Erasing everything for uninstalling (the \(hello.role.rawValue, privacy: .public))")
+            reply(XPCCodec.encode(FilterService.shared.erase()))
         }
     }
 
+    /// Whether the request may go ahead: the command line only when Settings ▸ Security allows it, and a locked change
+    /// only from a client an administrator unlocked (each locked change keeps it unlocked a while longer). Answers for
+    /// the filter when it may not.
+    private func admit(_ request: FilterRequest, from hello: ClientHello, reply: @Sendable (Data) -> Void) -> Bool {
+        let settings = core.currentSettings
+        if hello.role == .commandLine, !settings.security.allowsCommandLine, userID != 0 {
+            reply(XPCCodec.encode(FilterResponse.commandLineOff))
+            return false
+        }
+        let kinds = AdminLock.kinds(of: request, current: settings)
+        guard AdminLock.needsAdministrator(kinds, security: settings.security) else { return true }
+        guard isAdministrator else {
+            log.info("A locked change (\(kinds.map(\.rawValue).sorted().joined(separator: ", "), privacy: .public)) waits for an administrator")
+            reply(XPCCodec.encode(FilterResponse.locked(AdminLock.prompt(for: kinds))))
+            return false
+        }
+        lock.withLock {
+            if let until = unlockedUntil { unlockedUntil = max(until, Date().addingTimeInterval(AdminLock.unlockedFor)) }
+        }
+        return true
+    }
+
     private var core: FilterCore { FilterService.shared.core }
+
+    /// Who the connections are shown to, when Settings ▸ Security hides other people's from them; nil otherwise.
+    private var viewer: uid_t? { core.currentSettings.security.hidesOtherUsers ? userID : nil }
 
     /// Makes a change the client asked for, says how it went, and acts on it at once.
     private func change(_ reply: @escaping @Sendable (Data) -> Void, _ summary: String, _ body: () throws -> Void) {

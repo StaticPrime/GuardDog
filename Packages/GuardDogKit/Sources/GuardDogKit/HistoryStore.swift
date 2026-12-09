@@ -42,6 +42,7 @@ public final class HistoryStore {
                 received INTEGER NOT NULL, connections INTEGER NOT NULL, denied INTEGER NOT NULL, PRIMARY KEY(hour, host)) WITHOUT ROWID;
             CREATE TABLE IF NOT EXISTS addresses(host INTEGER NOT NULL, address TEXT NOT NULL, port INTEGER NOT NULL,
                 transport TEXT NOT NULL, last INTEGER NOT NULL, PRIMARY KEY(host, address, port, transport)) WITHOUT ROWID;
+            CREATE TABLE IF NOT EXISTS users(host INTEGER NOT NULL, user INTEGER NOT NULL, PRIMARY KEY(host, user)) WITHOUT ROWID;
             """)
         try database.query("SELECT id, key, identity FROM apps") { row in
             guard let key = row.text(1), let data = row.blob(2), let identity = try? decoder.decode(ProcessIdentity.self, from: data) else { return }
@@ -80,6 +81,9 @@ public final class HistoryStore {
                         ON CONFLICT(host, address, port, transport) DO UPDATE SET last = max(last, excluded.last)
                         """, [.integer(host), .text(remote.address), .int(Int(remote.port)), .text(facts.transport.rawValue),
                               .integer(Int64(facts.started.timeIntervalSince1970))])
+                }
+                if let user = facts.userID {
+                    try database.run("INSERT OR IGNORE INTO users(host, user) VALUES (?, ?)", [.integer(host), .int(Int(user))])
                 }
             }
             for (id, change) in batch.changes {
@@ -144,13 +148,21 @@ public final class HistoryStore {
         return "(" + (ids.isEmpty ? "-1" : ids.joined(separator: ",")) + ")"
     }
 
+    /// The hosts only other people's programs reached, for Settings ▸ Security's "Hide other users' connections": SQL
+    /// that leaves them out. Programs macOS runs for itself (as root or a system account) count as no one's.
+    private func othersOnly(_ viewer: UInt32?) -> String {
+        guard let viewer, viewer != 0 else { return "" }
+        return " AND host NOT IN (SELECT host FROM users GROUP BY host HAVING max(user = \(viewer)) = 0 AND min(user) >= \(OtherUsers.firstPerson))"
+    }
+
     /// Whether minutes still cover a time; older times are read from the hours.
     private func minutesCover(_ start: Date) -> Bool {
         start >= clock().addingTimeInterval(-Double(Self.minuteDays) * 86_400)
     }
 
     /// The hosts that had connections or traffic in a time, with what they did in it.
-    public func hosts(_ query: HistoryQuery) throws -> [HistoryHost] {
+    /// With `hidingOthersFrom`, the hosts only other people's programs reached are left out.
+    public func hosts(_ query: HistoryQuery, hidingOthersFrom viewer: UInt32? = nil) throws -> [HistoryHost] {
         let useMinutes = minutesCover(query.interval.start)
         let unit: Double = useMinutes ? 60 : 3_600
         let (table, column) = useMinutes ? ("minutes", "minute") : ("hours", "hour")
@@ -161,9 +173,9 @@ public final class HistoryStore {
             WHERE \(column) >= ? AND \(column) < ?
             """
         if let filter = hostFilter(query.scope) { sql += " AND host IN \(filter)" }
-        sql += " GROUP BY host"
+        sql += othersOnly(viewer) + " GROUP BY host"
         var found: [Int64: HistoryHost] = [:]
-        try database.query(sql, [.integer(from), .integer(to)], cached: query.scope.isEverything) { row in
+        try database.query(sql, [.integer(from), .integer(to)], cached: query.scope.isEverything && viewer == nil) { row in
             let id = row.integer(0)
             guard let key = hostsByID[id] else { return }
             let app = appIDs[key.app].flatMap { appsByID[$0] } ?? .unknown
@@ -229,17 +241,18 @@ public final class HistoryStore {
         return buckets
     }
 
-    /// The connections that started in a time, newest first.
-    public func log(_ query: LogQuery) throws -> [LoggedConnection] {
+    /// The connections that started in a time, newest first. With `hidingOthersFrom`, those to hosts only other
+    /// people's programs reached are left out.
+    public func log(_ query: LogQuery, hidingOthersFrom viewer: UInt32? = nil) throws -> [LoggedConnection] {
         var sql = """
             SELECT flow, host, via, started, ended, address, port, transport, sent, received, action, reason, rule FROM connections
             WHERE started >= ? AND started < ?
             """
         if let filter = hostFilter(query.scope) { sql += " AND host IN \(filter)" }
-        sql += " ORDER BY started DESC LIMIT ?"
+        sql += othersOnly(viewer) + " ORDER BY started DESC LIMIT ?"
         var found: [LoggedConnection] = []
         try database.query(sql, [.real(query.interval.start.timeIntervalSince1970), .real(query.interval.end.timeIntervalSince1970),
-                                 .int(query.limit)], cached: query.scope.isEverything) { row in
+                                 .int(query.limit)], cached: query.scope.isEverything && viewer == nil) { row in
             guard let id = row.text(0).flatMap(UUID.init(uuidString:)), let key = hostsByID[row.integer(1)] else { return }
             let app = appIDs[key.app].flatMap { appsByID[$0] } ?? .unknown
             let remote = row.text(5).map { NetworkEndpoint(address: $0, port: UInt16(clamping: row.int(6))) }
@@ -259,13 +272,13 @@ public final class HistoryStore {
     public func forget(_ scope: HistoryScope) throws {
         try database.transaction {
             if scope.isEverything {
-                try database.execute("DELETE FROM connections; DELETE FROM minutes; DELETE FROM hours; DELETE FROM addresses; DELETE FROM hosts;")
+                try database.execute("DELETE FROM connections; DELETE FROM minutes; DELETE FROM hours; DELETE FROM addresses; DELETE FROM users; DELETE FROM hosts;")
                 hostIDs = [:]
                 hostsByID = [:]
                 return
             }
             guard let filter = hostFilter(scope) else { return }
-            for table in ["connections", "minutes", "hours", "addresses"] {
+            for table in ["connections", "minutes", "hours", "addresses", "users"] {
                 try database.query("DELETE FROM \(table) WHERE host IN \(filter)", cached: false) { _ in }
             }
             try database.query("DELETE FROM hosts WHERE id IN \(filter)", cached: false) { _ in }

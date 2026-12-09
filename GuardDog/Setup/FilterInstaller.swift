@@ -29,10 +29,12 @@ protocol FilterInstalling: AnyObject {
     var onFilterSettingChanged: (() -> Void)? { get set }
     func extensionState() async -> ExtensionState
     func activate() async throws -> ActivationResult
-    func deactivate() async throws
+    @discardableResult func deactivate() async throws -> ActivationResult
     func isFilterEnabled() async -> Bool
     /// Turns the filter on. The first time, macOS asks the person to allow GuardDog to filter network content.
     func enableFilter() async throws
+    /// Takes GuardDog's filter out of macOS's settings, for uninstalling.
+    func removeFilter() async throws
 }
 
 /// The real thing: `OSSystemExtensionRequest` and `NEFilterManager`.
@@ -94,8 +96,8 @@ final class SystemFilterInstaller: FilterInstalling {
         try await run(OSSystemExtensionRequest.activationRequest(forExtensionWithIdentifier: GuardDogBundles.filterIdentifier, queue: .main))
     }
 
-    func deactivate() async throws {
-        _ = try await run(OSSystemExtensionRequest.deactivationRequest(forExtensionWithIdentifier: GuardDogBundles.filterIdentifier, queue: .main))
+    @discardableResult func deactivate() async throws -> ActivationResult {
+        try await run(OSSystemExtensionRequest.deactivationRequest(forExtensionWithIdentifier: GuardDogBundles.filterIdentifier, queue: .main))
     }
 
     private func run(_ request: OSSystemExtensionRequest) async throws -> ActivationResult {
@@ -145,6 +147,13 @@ final class SystemFilterInstaller: FilterInstalling {
         manager.isEnabled = true
         try await manager.saveToPreferences()
     }
+
+    func removeFilter() async throws {
+        let manager = NEFilterManager.shared()
+        try await manager.loadFromPreferences()
+        guard manager.providerConfiguration?.filterDataProviderBundleIdentifier == GuardDogBundles.filterIdentifier else { return }
+        try await manager.removeFromPreferences()
+    }
 }
 
 /// A system-extension request's delegate, which hands what macOS says to closures on the main thread (the requests are
@@ -193,7 +202,11 @@ final class SampleFilterInstaller: FilterInstalling {
         state = .enabled(build: "1")
         return .completed
     }
-    func deactivate() async throws { state = .notInstalled }
+    @discardableResult func deactivate() async throws -> ActivationResult {
+        state = .notInstalled
+        return .completed
+    }
     func isFilterEnabled() async -> Bool { filterEnabled }
     func enableFilter() async throws { filterEnabled = true }
+    func removeFilter() async throws { filterEnabled = false }
 }

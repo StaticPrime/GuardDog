@@ -87,6 +87,9 @@ final class FilterService: @unchecked Sendable {
     private var downloading: Set<UUID> = []
     private var filing = false
     private var lastBackupCheck = Date.distantPast
+    /// GuardDog is being uninstalled and its data was deleted: nothing is written again, though macOS may keep the
+    /// filter running until the Mac restarts.
+    private var isErased = false
 
     let startedAt = Date()
 
@@ -206,7 +209,7 @@ final class FilterService: @unchecked Sendable {
         do {
             let data = data ?? Data()
             let content = try SubscriptionContent.read(data, for: target)
-            try? store.saveSubscription(target.id, data: data)
+            if !lock.withLock({ isErased }) { try? store.saveSubscription(target.id, data: data) }
             core.subscriptionUpdated(target.id, content: content, at: now)
             core.rebuildBlocklistIndex()
         } catch {
@@ -266,7 +269,7 @@ final class FilterService: @unchecked Sendable {
     /// Once a day, a backup of its own; the last seven are kept.
     private func backUpIfDue() {
         let now = Date()
-        guard !backups.hasBackup(on: now) else { return }
+        guard !lock.withLock({ isErased }), !backups.hasBackup(on: now) else { return }
         do {
             try backups.write(backup(), now: now)
             rulesLog.info("Backed up the rules")
@@ -278,6 +281,27 @@ final class FilterService: @unchecked Sendable {
     private static var versionText: String {
         let info = Bundle.main.infoDictionary ?? [:]
         return "\(info["CFBundleShortVersionString"] as? String ?? "") (\(info["CFBundleVersion"] as? String ?? ""))"
+    }
+
+    /// Uninstalling with "delete rules and history": stops writing, then deletes the folder with the rules, settings,
+    /// lists, backups and history. What's in memory still decides until the filter is removed.
+    func erase() -> FilterResponse {
+        lock.withLock {
+            isErased = true
+            unsavedRules = nil
+            unsavedUse = nil
+        }
+        historyQueue.sync { history = nil }
+        // Anything being written there now finishes first.
+        workQueue.sync {}
+        do {
+            if FileManager.default.fileExists(atPath: store.directory.path) { try FileManager.default.removeItem(at: store.directory) }
+            rulesLog.info("Deleted the rules, settings and history for uninstalling")
+            return .ok
+        } catch {
+            rulesLog.error("The rules and history couldn’t be deleted: \(error.localizedDescription, privacy: .public)")
+            return .failure("GuardDog’s rules and history couldn’t be deleted: \(error.localizedDescription)")
+        }
     }
 
     /// The filter is stopping: what's held is let go by the fallback, and the rules are written down.
@@ -544,9 +568,11 @@ final class FilterService: @unchecked Sendable {
                             dns: DNSProxy.shared.activity.report().state)
     }
 
-    /// The connections open now and those closed lately, newest last.
-    func snapshot() -> [FlowRecord] {
-        lock.withLock { closedLately.suffix(Self.closedKept) + open.values.sorted { $0.facts.started < $1.facts.started } }
+    /// The connections open now and those closed lately, newest last. With a `viewer`, other people's are left out.
+    func snapshot(for viewer: uid_t? = nil) -> [FlowRecord] {
+        let records: [FlowRecord] = lock.withLock { Array(closedLately.suffix(Self.closedKept)) + open.values.sorted { $0.facts.started < $1.facts.started } }
+        guard let viewer else { return records }
+        return records.filter { !OtherUsers.isHidden($0.facts.userID, from: viewer) }
     }
 
     // MARK: History
@@ -577,8 +603,8 @@ final class FilterService: @unchecked Sendable {
         }
     }
 
-    func history(_ query: HistoryQuery) -> FilterResponse {
-        askHistory { .history(try $0.hosts(query)) }
+    func history(_ query: HistoryQuery, for viewer: uid_t? = nil) -> FilterResponse {
+        askHistory { .history(try $0.hosts(query, hidingOthersFrom: viewer)) }
     }
 
     /// Steps under a minute come from the last 15 minutes kept second by second; longer ones from the history.
@@ -587,8 +613,8 @@ final class FilterService: @unchecked Sendable {
         return askHistory { .chart(try $0.chart(query)) }
     }
 
-    func log(_ query: LogQuery) -> FilterResponse {
-        askHistory { .log(try $0.log(query)) }
+    func log(_ query: LogQuery, for viewer: uid_t? = nil) -> FilterResponse {
+        askHistory { .log(try $0.log(query, hidingOthersFrom: viewer)) }
     }
 
     /// Deletes some hosts' history, and lets go of their connections closed lately.
@@ -628,21 +654,24 @@ final class FilterService: @unchecked Sendable {
         let (coreEvents, resolutions) = core.drain()
         apply(resolutions)
         let changes = core.takeChanges()
-        if let settings = changes.settings {
+        let erased = lock.withLock { isErased }
+        if !erased, let settings = changes.settings {
             do { try store.save(settings: settings) } catch { rulesLog.error("The settings couldn’t be saved: \(error.localizedDescription, privacy: .public)") }
         }
-        if let library = changes.library {
+        if !erased, let library = changes.library {
             do { try store.save(library: library) } catch { rulesLog.error("The library couldn’t be saved: \(error.localizedDescription, privacy: .public)") }
             let kept = Set(library.blocklists.map(\.id) + library.groups.filter(\.isRemote).map(\.id))
             workQueue.async { self.store.removeSubscriptions(except: kept) }
             // A list added or changed is downloaded at once (once the filter has been up a moment).
             if ticks >= 20 { downloadDue() }
         }
-        if let ended = changes.ended { try? store.save(ended: ended) }
-        if let rules = changes.rules { lock.withLock { unsavedRules = rules } }
-        if let use = changes.entryUse { lock.withLock { unsavedUse = use } }
-        saveRules(force: false)
-        fileBlocklistsIfNeeded()
+        if !erased {
+            if let ended = changes.ended { try? store.save(ended: ended) }
+            if let rules = changes.rules { lock.withLock { unsavedRules = rules } }
+            if let use = changes.entryUse { lock.withLock { unsavedUse = use } }
+            saveRules(force: false)
+            fileBlocklistsIfNeeded()
+        }
 
         let (events, receivers): ([FilterEvent], [FilterClientSession]) = lock.withLock {
             var events = pendingEvents + pendingTraffic.values.sorted { $0.at < $1.at }.map(FilterEvent.traffic) + coreEvents
@@ -655,8 +684,23 @@ final class FilterService: @unchecked Sendable {
             return (events, clients.values.filter(\.isSubscribed))
         }
         guard !events.isEmpty, !receivers.isEmpty else { return }
-        let data = XPCCodec.encode(events)
-        for client in receivers { client.deliver(data) }
+        guard core.currentSettings.security.hidesOtherUsers else {
+            let data = XPCCodec.encode(events)
+            for client in receivers { client.deliver(data) }
+            return
+        }
+        // Settings ▸ Security hides other people's connections: each person gets the events about their own.
+        let users = lock.withLock {
+            var users: [UUID: uid_t] = [:]
+            for record in closedLately.suffix(Self.closedKept) + open.values { users[record.facts.id] = record.facts.userID }
+            return users
+        }
+        var sent: [uid_t: Data] = [:]
+        for client in receivers {
+            let data = sent[client.userID] ?? XPCCodec.encode(OtherUsers.visible(events, to: client.userID) { users[$0] })
+            sent[client.userID] = data
+            client.deliver(data)
+        }
     }
 
     private func saveRules(force: Bool) {

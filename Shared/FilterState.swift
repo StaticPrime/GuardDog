@@ -26,6 +26,14 @@ final class FilterState {
     @ObservationIgnored var onNotice: ((FilterNotice) -> Void)?
     /// Whether the rules and settings have come from the filter.
     private(set) var isLoaded = false
+    /// Until when the filter lets this client make the changes Settings ▸ Security locks without asking an
+    /// administrator again; nil when it doesn't. `.distantFuture` when this client runs as root.
+    private(set) var unlockedUntil: Date?
+    /// Asks an administrator for the say-so a locked change needs (macOS's dialog, saying `prompt`), and runs the body
+    /// with it in the form the filter checks. The self-test stands in for the dialog.
+    @ObservationIgnored var askAdministrator: (_ prompt: String, _ body: (Data) async throws -> Void) async throws -> Void = { prompt, body in
+        try await AdminAuthorization.run(right: AdminLock.right, prompt: prompt, body)
+    }
 
     @ObservationIgnored private(set) var link: FilterLink?
     @ObservationIgnored private(set) var compiled = CompiledRules([])
@@ -45,6 +53,7 @@ final class FilterState {
             if case let .settings(settings) = try await link.send(.settings) { self.settings = settings }
             if case let .alerts(alerts) = try await link.send(.alerts) { self.alerts = alerts }
             if case let .library(library) = try await link.send(.library) { self.library = library }
+            if case let .access(until) = try await link.send(.access) { unlockedUntil = until }
             isLoaded = true
         } catch {
             log.error("Reading the rules failed: \(error.localizedDescription, privacy: .public)")
@@ -55,6 +64,7 @@ final class FilterState {
         link = nil
         alerts = []
         isLoaded = false
+        unlockedUntil = nil
     }
 
     /// Takes in what the filter says changed.
@@ -152,18 +162,17 @@ final class FilterState {
 
     /// A page of blocklist entries.
     func entries(_ query: BlocklistEntryQuery) async throws -> BlocklistEntryPage {
-        guard let link else { throw FilterLinkError("GuardDog isn’t connected to its network filter.") }
+        guard let link else { throw FilterLinkError.notConnected }
         switch try await link.send(.blocklistEntries(query)) {
         case let .blocklistEntries(page): return page
         case let .failure(message): throw FilterLinkError(message)
-        default: throw FilterLinkError("GuardDog’s network filter answered something unexpected.")
+        default: throw FilterLinkError.unexpected
         }
     }
 
     /// Asks the filter something that answers with a value.
     func ask(_ request: FilterRequest) async throws -> FilterResponse {
-        guard let link else { throw FilterLinkError("GuardDog isn’t connected to its network filter.") }
-        let response = try await link.send(request)
+        let response = try await send(request)
         if case let .failure(message) = response { throw FilterLinkError(message) }
         return response
     }
@@ -202,11 +211,61 @@ final class FilterState {
     }
 
     func perform(_ request: FilterRequest) async throws {
-        guard let link else { throw FilterLinkError("GuardDog isn’t connected to its network filter.") }
-        switch try await link.send(request) {
+        switch try await send(request) {
         case .ok: break
         case let .failure(message): throw FilterLinkError(message)
-        default: throw FilterLinkError("GuardDog’s network filter answered something unexpected.")
+        default: throw FilterLinkError.unexpected
         }
+    }
+
+    // MARK: The administrator lock
+
+    /// Whether locked changes go through now without asking.
+    var isUnlocked: Bool { unlockedUntil.map { $0 > Date() } ?? false }
+
+    /// Sends a request. When Settings ▸ Security locks what it changes, asks an administrator, then sends it again.
+    private func send(_ request: FilterRequest) async throws -> FilterResponse {
+        guard let link else { throw FilterLinkError.notConnected }
+        let kinds = AdminLock.kinds(of: request, current: settings)
+        var response = try await link.send(request)
+        if case let .locked(prompt) = response {
+            try await unlock(prompt: prompt)
+            response = try await link.send(request)
+        }
+        switch response {
+        case .locked: throw FilterLinkError("The change needs an administrator.")
+        case .commandLineOff: throw FilterLinkError("The network filter doesn’t take changes from the command line.")
+        default: break
+        }
+        // The filter keeps the lock open a while after each locked change, as here.
+        if let until = unlockedUntil, until > Date(), until != .distantFuture, AdminLock.needsAdministrator(kinds, security: settings.security) {
+            unlockedUntil = max(until, Date().addingTimeInterval(AdminLock.unlockedFor))
+        }
+        return response
+    }
+
+    /// Asks an administrator and tells the filter: for a few minutes, locked changes from here go through without
+    /// asking. Throws `AdminAuthorization.Canceled` when the dialog is closed.
+    func unlock(prompt: String = "GuardDog wants to make changes an administrator has locked.") async throws {
+        guard let link else { throw FilterLinkError.notConnected }
+        try await askAdministrator(prompt) { form in
+            switch try await link.send(.unlock(form)) {
+            case let .access(until): self.unlockedUntil = until
+            case let .failure(message): throw FilterLinkError(message)
+            default: throw FilterLinkError.unexpected
+            }
+        }
+    }
+
+    /// Locks again at once: the next locked change asks.
+    func lockNow() async {
+        guard let link, case let .access(until)? = try? await link.send(.lock) else { return }
+        unlockedUntil = until
+    }
+
+    /// How long locked changes go through, as the filter has it.
+    func refreshAccess() async {
+        guard let link, case let .access(until)? = try? await link.send(.access) else { return }
+        unlockedUntil = until
     }
 }

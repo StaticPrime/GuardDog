@@ -67,9 +67,10 @@ enum NewNetworkPanel {
         let closer = SheetCloser()
         let host = NSHostingController(rootView: NewNetworkView(network: network, state: state, closer: closer))
         host.sizingOptions = .preferredContentSize
-        let panel = NSPanel(contentViewController: host)
+        let panel = KeyablePanel(contentViewController: host)
         panel.title = "New Network"
         panel.styleMask = [.titled, .closable, .nonactivatingPanel]
+        panel.becomesKeyOnlyIfNeeded = false
         panel.level = .floating
         panel.collectionBehavior = [.canJoinAllSpaces, .fullScreenAuxiliary]
         panel.identifier = NSUserInterfaceItemIdentifier("GuardDogNewNetwork")
@@ -79,6 +80,9 @@ enum NewNetworkPanel {
             panel.setFrameTopLeftPoint(NSPoint(x: screen.maxX - panel.frame.width - 16, y: screen.maxY - 16))
         }
         panel.orderFrontRegardless()
+        // Like a connection alert, it takes the keyboard without bringing its app forward, so Return saves and Esc
+        // answers Not Now.
+        panel.makeKey()
         Self.panel = panel
     }
 }

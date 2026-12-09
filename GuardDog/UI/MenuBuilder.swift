@@ -41,6 +41,8 @@ enum MenuBuilder {
         let helpItem = NSMenuItem(title: "Help", action: nil, keyEquivalent: "")
         let helpMenu = NSMenu(title: "Help")
         helpMenu.addItem(item("Keyboard Shortcuts", #selector(W.showKeyboardShortcuts(_:)), "/", symbol: "keyboard"))
+        helpMenu.addItem(.separator())
+        helpMenu.addItem(item("Uninstall GuardDog…", #selector(AppDelegate.uninstallGuardDog(_:)), symbol: "trash"))
         helpItem.submenu = helpMenu
         main.addItem(helpItem)
         NSApp.helpMenu = helpMenu
@@ -120,6 +122,7 @@ enum MenuBuilder {
             item("Show Map", #selector(W.toggleMap(_:)), "m", [.command, .shift], symbol: "map"),
             item("Show Log", #selector(W.toggleLog(_:)), "l", symbol: "list.bullet.rectangle.portrait"),
             groupByItem(),
+            sortByItem(),
             .separator(),
             item("Show Sidebar", #selector(NSSplitViewController.toggleSidebar(_:)), "s", [.command, .control]),
             item("Show Inspector", #selector(W.toggleInspector(_:)), "i", [.command, .control]),
@@ -139,19 +142,54 @@ enum MenuBuilder {
         return item
     }
 
+    /// View ▸ Sort By ▸ Name, Traffic, Connections, Last Active: the connection list's order, as its column titles set
+    /// it.
+    private static func sortByItem() -> NSMenuItem {
+        let item = NSMenuItem(title: "Sort By", action: nil, keyEquivalent: "")
+        let menu = NSMenu(title: "Sort By")
+        let orders: [(String, TrafficOrder)] = [("Name", .name), ("Traffic", .traffic), ("Connections", .connections), ("Last Active", .lastActivity)]
+        for (title, order) in orders {
+            let entry = self.item(title, #selector(W.sortConnections(_:)))
+            entry.representedObject = order.rawValue
+            menu.addItem(entry)
+        }
+        item.submenu = menu
+        return item
+    }
+
+    /// The Connection menu: what the list's context menu does, from the keyboard.
     private static func connectionItems() -> [NSMenuItem] {
         [
             item("Allow", #selector(W.allowSelection(_:)), "a", [.command, .option], symbol: "checkmark.circle"),
             item("Deny", #selector(W.denySelection(_:)), "d", [.command, .option], symbol: "xmark.circle"),
             item("Allow for 5 Minutes", #selector(W.allowSelectionForAWhile(_:))),
             item("Deny for 5 Minutes", #selector(W.denySelectionForAWhile(_:))),
+            item("Allow for 1 Hour", #selector(W.allowSelectionForAnHour(_:))),
+            item("Deny for 1 Hour", #selector(W.denySelectionForAnHour(_:))),
+            item("Allow Until Logout", #selector(W.allowSelectionUntilLogout(_:))),
+            item("Deny Until Logout", #selector(W.denySelectionUntilLogout(_:))),
             .separator(),
             item("Show Rules", #selector(W.showRulesForSelection(_:)), "r"),
             item("Focus on This", #selector(W.focusOnSelection(_:)), "f", [.command, .option], symbol: "scope"),
             .separator(),
+            copyItem(),
+            item("Show in Finder", #selector(W.showSelectionInFinder(_:)), symbol: "folder"),
+            .separator(),
             item("Hide Connections…", #selector(W.hideSelection(_:)), symbol: "eye.slash"),
             item("Remove from List…", #selector(W.removeSelectionFromList(_:)), symbol: "trash"),
         ]
+    }
+
+    /// Connection ▸ Copy ▸ Domain, IP Address, Path. (Edit ▸ Copy copies the name.)
+    private static func copyItem() -> NSMenuItem {
+        let item = NSMenuItem(title: "Copy", action: nil, keyEquivalent: "")
+        item.image = NSImage(systemSymbolName: "doc.on.doc", accessibilityDescription: nil)
+        let menu = NSMenu(title: "Copy")
+        menu.addItem(self.item("Domain", #selector(W.copySelectionDomain(_:))))
+        menu.addItem(self.item("IP Address", #selector(W.copySelectionAddresses(_:))))
+        menu.addItem(self.item("Path", #selector(W.copySelectionPath(_:))))
+        item.submenu = menu
+        return item
     }
 
     private static func filterItems() -> [NSMenuItem] {

@@ -237,6 +237,7 @@ struct RulesView: View {
                     }
                     if row.rule.priority == .high {
                         Image(systemName: "arrow.up.circle.fill").font(.system(size: 10)).foregroundStyle(Theme.accent).help("High priority")
+                            .accessibilityLabel("High priority")
                     }
                 }
                 .opacity(row.rule.isEnabled ? 1 : 0.5)
@@ -246,6 +247,7 @@ struct RulesView: View {
                 HStack(spacing: 5) {
                     Image(systemName: RuleText.direction(row.rule.direction)).font(.system(size: 10)).foregroundStyle(Theme.textSecondary)
                         .help(row.rule.direction.title)
+                        .accessibilityLabel(row.rule.direction.title)
                     Text(row.connections).lineLimit(1).truncationMode(.middle)
                 }
                 .opacity(row.rule.isEnabled ? 1 : 0.5)
@@ -253,7 +255,10 @@ struct RulesView: View {
             .width(min: 140, ideal: 240)
             TableColumn("Group · Profile", value: \.place) { row in
                 HStack(spacing: 4) {
-                    if row.isSubscribed { Image(systemName: "lock.fill").font(.system(size: 9)).foregroundStyle(Theme.textTertiary) }
+                    if row.isSubscribed {
+                        Image(systemName: "lock.fill").font(.system(size: 9)).foregroundStyle(Theme.textTertiary)
+                            .accessibilityLabel("Subscribed, can’t be changed")
+                    }
                     Text(row.place).foregroundStyle(Theme.textSecondary).lineLimit(1)
                 }
             }
@@ -315,21 +320,14 @@ struct RuleMenu: View {
             if changeable.contains(where: { $0.priority == .normal }) { Button("Raise Priority") { actions.setPriority(ids, .high) } }
             if changeable.contains(where: { $0.priority == .high }) { Button("Lower Priority") { actions.setPriority(ids, .normal) } }
         }
-        if actions.canFile(ids, copy: false) {
-            Menu("Move to Group") {
-                Button("No Group") { actions.file(ids, in: .group(nil), copy: false) }
-                ForEach(library.groups.filter { $0.kind == .local }) { group in
-                    Button(group.name) { actions.file(ids, in: .group(group.id), copy: false) }
-                }
-            }
-            if !library.profiles.isEmpty {
-                Menu("Move to Profile") {
-                    Button("Every Profile") { actions.file(ids, in: .profile(nil), copy: false) }
-                    ForEach(library.profiles) { profile in
-                        Button(profile.name) { actions.file(ids, in: .profile(profile.id), copy: false) }
-                    }
-                }
-            }
+        // Copy To does from the keyboard what dragging with ⌥ to the sidebar does.
+        let canMove = actions.canFile(ids, copy: false)
+        let canCopy = actions.canFile(ids, copy: true)
+        if canMove { groupMenu("Move to Group", copy: false) }
+        if canCopy { groupMenu("Copy to Group", copy: true) }
+        if !library.profiles.isEmpty {
+            if canMove { profileMenu("Move to Profile", copy: false) }
+            if canCopy { profileMenu("Copy to Profile", copy: true) }
         }
         Divider()
         if rules.contains(where: { !$0.isEnabled }) {
@@ -342,6 +340,24 @@ struct RuleMenu: View {
         if !changeable.isEmpty {
             Divider()
             Button("Delete…") { actions.delete(changeable.map(\.id)) }
+        }
+    }
+
+    private func groupMenu(_ title: String, copy: Bool) -> some View {
+        Menu(title) {
+            Button("No Group") { actions.file(ids, in: .group(nil), copy: copy) }
+            ForEach(app.state.library.groups.filter { $0.kind == .local }) { group in
+                Button(group.name) { actions.file(ids, in: .group(group.id), copy: copy) }
+            }
+        }
+    }
+
+    private func profileMenu(_ title: String, copy: Bool) -> some View {
+        Menu(title) {
+            Button("Every Profile") { actions.file(ids, in: .profile(nil), copy: copy) }
+            ForEach(app.state.library.profiles) { profile in
+                Button(profile.name) { actions.file(ids, in: .profile(profile.id), copy: copy) }
+            }
         }
     }
 }

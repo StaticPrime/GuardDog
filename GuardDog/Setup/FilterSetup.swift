@@ -138,6 +138,18 @@ final class FilterSetup {
         start()
     }
 
+    /// Uninstalling: the filter comes out of macOS's settings, then its system extension is removed (macOS asks for an
+    /// administrator's password). Nothing connects again afterwards. Says whether the Mac must restart to finish.
+    func uninstall() async throws -> ActivationResult {
+        generation += 1
+        link?.disconnect()
+        link = nil
+        onDisconnected?()
+        state = .notInstalled
+        try await installer.removeFilter()
+        return try await installer.deactivate()
+    }
+
     /// System Settings, where the filter is allowed: Login Items & Extensions on macOS 15 and later, Privacy & Security
     /// before.
     func openSystemSettings() {

@@ -1,3 +1,4 @@
+import Accessibility
 import Charts
 import GuardDogKit
 import SwiftUI
@@ -96,8 +97,12 @@ struct TrafficChart: View {
         .overlay(alignment: .topTrailing) {
             if let hovered, !compact { HoverFigures(bucket: hovered, step: step, showsDenied: showsDenied) }
         }
+        // One element, not one for each bar; VoiceOver reads its series from the chart descriptor, step by step or as
+        // an audio graph.
         .accessibilityElement(children: .ignore)
         .accessibilityLabel(accessibilitySummary)
+        .accessibilityChartDescriptor(TrafficChartDescriptor(buckets: buckets, interval: interval, step: step, showsDenied: showsDenied,
+                                                             summary: accessibilitySummary))
     }
 
     private var shownRange: DateInterval? {
@@ -142,6 +147,51 @@ struct TrafficChart: View {
         let sent = buckets.reduce(0) { $0 + $1.counts.sent }, received = buckets.reduce(0) { $0 + $1.counts.received }
         if showsDenied { return "Traffic chart: \(buckets.reduce(0) { $0 + $1.counts.denied }) connections denied" }
         return "Traffic chart: \(ChartText.bytes(sent)) sent, \(ChartText.bytes(received)) received"
+    }
+}
+
+/// The chart for VoiceOver: data sent and received (or connections denied) as series over the time shown.
+private nonisolated struct TrafficChartDescriptor: AXChartDescriptorRepresentable {
+    let buckets: [ChartBucket]
+    let interval: DateInterval
+    let step: TimeInterval
+    let showsDenied: Bool
+    let summary: String
+
+    func makeChartDescriptor() -> AXChartDescriptor {
+        let step = step
+        let xAxis = AXNumericDataAxisDescriptor(title: "Time", range: interval.start.timeIntervalSince1970...interval.end.timeIntervalSince1970,
+                                                gridlinePositions: []) { seconds in
+            let date = Date(timeIntervalSince1970: seconds)
+            return step < 86_400 ? date.formatted(date: .omitted, time: step < 60 ? .standard : .shortened) : date.formatted(date: .abbreviated, time: .omitted)
+        }
+        let points = { (value: (HistoryCounts) -> UInt64) in
+            buckets.map { AXDataPoint(x: $0.start.addingTimeInterval(step / 2).timeIntervalSince1970, y: Double(value($0.counts))) }
+        }
+        if showsDenied {
+            let most = Double(buckets.map(\.counts.denied).max() ?? 0)
+            let yAxis = AXNumericDataAxisDescriptor(title: "Connections denied", range: 0...max(1, most), gridlinePositions: []) { "\(Int($0)) denied" }
+            return AXChartDescriptor(title: "Denied connections", summary: summary, xAxis: xAxis, yAxis: yAxis,
+                                     series: [AXDataSeriesDescriptor(name: "Denied", isContinuous: false, dataPoints: points { UInt64($0.denied) })])
+        }
+        let most = Double(buckets.map { max($0.counts.sent, $0.counts.received) }.max() ?? 0)
+        let yAxis = AXNumericDataAxisDescriptor(title: "Data", range: 0...max(1, most), gridlinePositions: []) { bytes in
+            ByteCountFormatter.string(fromByteCount: Int64(bytes), countStyle: .file)
+        }
+        return AXChartDescriptor(title: "Traffic", summary: summary, xAxis: xAxis, yAxis: yAxis, series: [
+            AXDataSeriesDescriptor(name: "Sent", isContinuous: false, dataPoints: points(\.sent)),
+            AXDataSeriesDescriptor(name: "Received", isContinuous: false, dataPoints: points(\.received)),
+        ])
+    }
+
+    /// The chart changes as traffic comes in: the descriptor VoiceOver holds takes the new figures.
+    func updateChartDescriptor(_ descriptor: AXChartDescriptor) {
+        let fresh = makeChartDescriptor()
+        descriptor.title = fresh.title
+        descriptor.summary = fresh.summary
+        descriptor.xAxis = fresh.xAxis
+        descriptor.yAxis = fresh.yAxis
+        descriptor.series = fresh.series
     }
 }
 

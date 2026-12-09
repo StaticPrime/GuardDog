@@ -262,6 +262,7 @@ struct CatalogView: View {
             }
             .listStyle(.inset)
             .frame(height: 400)
+            .accessibilityLabel("Blocklists to add")
             Divider()
             HStack {
                 Button("Add Another Address…") {

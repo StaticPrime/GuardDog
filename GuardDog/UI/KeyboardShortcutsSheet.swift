@@ -1,29 +1,37 @@
 import AppKit
 import SwiftUI
 
-/// Help ▸ Keyboard Shortcuts: every shortcut, by where it works.
+/// Help ▸ Keyboard Shortcuts: every shortcut, by where it works. It lists every key equivalent the menu bar has
+/// (`MenuBuilder`) beyond the usual ones (Undo, Cut, Copy, Paste, Hide, Quit), and the connection alert's keys
+/// (`AlertPanelController`).
 @MainActor
 enum KeyboardShortcutsSheet {
     static let groups: [(String, [(String, String)])] = [
-        ("Monitor", [
+        ("Connections", [
             ("Search apps, hosts, addresses and rules", "⌘F"), ("Open or close an app’s hosts", "→ / ←, or double-click"),
             ("Copy the chosen host’s or app’s name", "⌘C"), ("Allow the chosen app or host", "⌥⌘A"),
             ("Deny the chosen app or host", "⌥⌘D"), ("Show the rules for the chosen app", "⌘R"),
             ("Focus the list on the chosen row", "⌥⌘F"), ("Show or hide the map", "⇧⌘M"), ("Show or hide the log", "⌘L"),
         ]),
         ("Rules", [
-            ("New rule", "⌘N"), ("Edit the chosen rule", "Double-click"), ("Delete the chosen rules", "Delete"),
+            ("New rule", "⌘N"), ("Edit the chosen rule", "Return or double-click"), ("Delete the chosen rules", "Delete"),
+            ("Open the chosen group, profile or blocklist", "Return or double-click"),
+            ("Rename the chosen network", "Return or double-click"), ("Cancel renaming", "Esc"),
+            ("Import rules", "⇧⌘I"), ("Export rules", "⇧⌘E"),
         ]),
         ("Connection Alerts", [
-            ("Allow", "Return"), ("Deny", "Esc or ⌘."), ("Once, until quit, until logout, until restart", "O, Q, L, R"),
-            ("Forever", "1 or F"), ("Any server, the domain, the narrowest choice", "A, N, S"), ("Minimize the alert", "⌘M"),
+            ("Allow", "Return"), ("Deny", "Esc or ⌘."), ("Widen or narrow the connections it covers", "↑ / ↓"),
+            ("Any server, the domain, the narrowest choice", "A, N, S"), ("Once, until quit, until logout, until restart", "O, Q, L, R"),
+            ("Forever", "1 or F"), ("Minimize the alert", "⌘M"),
         ]),
         ("Filter", [
             ("Ask", "⌥⌘1"), ("Allow Silently", "⌥⌘2"), ("Deny Silently", "⌥⌘3"),
         ]),
         ("Windows", [
-            ("Monitor", "⌘1"), ("Rules", "⌘2"), ("To Review", "⌘3"), ("Show or hide the sidebar", "⌃⌘S"), ("Show or hide the inspector", "⌃⌘I"), ("The main window", "⌘0"),
-            ("Full screen", "⌃⌘F"), ("Settings", "⌘,"), ("Keyboard Shortcuts", "⌘/"),
+            ("Monitor", "⌘1"), ("Rules", "⌘2"), ("To Review", "⌘3"), ("Blocklists", "⌘4"), ("Networks", "⌘5"), ("Clean Up", "⌘6"),
+            ("DNS", "⌘7"), ("Show or hide the sidebar", "⌃⌘S"), ("Show or hide the inspector", "⌃⌘I"), ("The main window", "⌘0"),
+            ("Minimize the window", "⌘M"), ("Close the window", "⌘W"), ("Full screen", "⌃⌘F"), ("Settings", "⌘,"),
+            ("Keyboard Shortcuts", "⌘/"),
         ]),
     ]
 
@@ -67,6 +75,13 @@ private struct ShortcutsView: View {
                 Spacer()
                 Button("Done") { closer.close() }
                     .keyboardShortcut(.defaultAction)
+                    // Esc closes it too: a button can have only one key, so an unseen one has Esc.
+                    .background {
+                        Button("Close") { closer.close() }
+                            .keyboardShortcut(.cancelAction)
+                            .opacity(0)
+                            .accessibilityHidden(true)
+                    }
             }
             .padding(12)
         }

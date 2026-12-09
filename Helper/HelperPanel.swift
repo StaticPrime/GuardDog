@@ -275,6 +275,7 @@ struct HelperPanelView: View {
             .menuIndicator(.hidden)
             .fixedSize()
             .help("GuardDog Helper opens again when you log in. Settings ▸ General can turn it off.")
+            .accessibilityLabel("More")
         }
         .padding(.horizontal, 10)
         .padding(.vertical, 8)
@@ -337,6 +338,7 @@ private struct TemporaryRow: View {
             }
             Spacer(minLength: 6)
             Button("Cancel", action: cancel).controlSize(.small)
+                .accessibilityLabel("Cancel: \(rule.sentence)")
         }
     }
 
@@ -356,6 +358,7 @@ private struct TemporaryRow: View {
 private struct PanelButton: View {
     let title: String
     let symbol: String
+    /// How many rules wait for review, shown in a badge.
     var badge = 0
     let action: () -> Void
 
@@ -375,6 +378,7 @@ private struct PanelButton: View {
             .font(.gd(11.5, .medium))
         }
         .controlSize(.small)
+        .accessibilityLabel(badge > 0 ? "\(title), \(badge) to review" : title)
     }
 }
 

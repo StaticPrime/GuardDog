@@ -199,8 +199,9 @@ final class SidebarController: NSViewController, NSOutlineViewDataSource, NSOutl
             return cell
         case .allConnections:
             let cell = sidebarCell(outlineView)
+            let open = monitor.totals.open
             cell.configure(title: "All Connections", image: NSImage(systemSymbolName: "network", accessibilityDescription: nil),
-                           badge: monitor.totals.open, symbol: true)
+                           badge: open, symbol: true, spoken: open > 0 ? ["\(open) open"] : [])
             return cell
         case let .rules(scope):
             let cell = sidebarCell(outlineView)
@@ -210,13 +211,14 @@ final class SidebarController: NSViewController, NSOutlineViewDataSource, NSOutl
             case .temporary: state.temporaryCount
             }
             cell.configure(title: scope.title, image: NSImage(systemSymbolName: scope.symbol, accessibilityDescription: nil), badge: count,
-                           symbol: true, badgeColor: scope == .toReview && count > 0 ? Theme.shieldTextNS : nil)
+                           symbol: true, badgeColor: scope == .toReview && count > 0 ? Theme.shieldTextNS : nil,
+                           spoken: count > 0 ? [SidebarCell.count(count, "rule", "rules")] : [])
             return cell
         case .app:
             let cell = sidebarCell(outlineView)
             if let summary = node.summary {
                 cell.configure(title: summary.identity.displayName, image: AppIcons.icon(for: summary.identity), badge: summary.openConnections,
-                               symbol: false)
+                               symbol: false, spoken: summary.openConnections > 0 ? ["\(summary.openConnections) open"] : [])
                 cell.toolTip = summary.identity.path
             }
             return cell
@@ -240,31 +242,41 @@ final class SidebarController: NSViewController, NSOutlineViewDataSource, NSOutl
         case let .ruleGroup(id):
             guard let group = library.group(id) else { return }
             let failed = group.subscription?.lastError != nil
-            cell.configure(title: group.name, image: symbol(SidebarSymbols.group(group)), badge: state.rules.count { $0.groupID == id }, symbol: true,
-                           badgeColor: failed ? Theme.dangerNS : nil, dimmed: !group.isEnabled)
+            let rules = state.rules.count { $0.groupID == id }
+            cell.configure(title: group.name, image: symbol(SidebarSymbols.group(group)), badge: rules, symbol: true,
+                           badgeColor: failed ? Theme.dangerNS : nil, dimmed: !group.isEnabled,
+                           spoken: [rules > 0 ? SidebarCell.count(rules, "rule", "rules") : nil, group.isEnabled ? nil : "off",
+                                    failed ? "update failed" : nil].compactMap { $0 })
             cell.toolTip = group.subscription?.lastError.map { "Couldn’t update: \($0)" }
         case .blocklists:
             cell.configure(title: "Blocklists", image: symbol(SidebarSymbols.blocklists), badge: 0, symbol: true)
         case let .blocklist(id):
             guard let list = library.blocklist(id) else { return }
+            let failed = list.subscription.lastError != nil
             cell.configure(title: list.name, image: symbol(SidebarSymbols.blocklist), badge: 0, symbol: true,
-                           badgeText: list.subscription.lastError != nil ? "!" : (list.entryCount > 0 ? SidebarCell.compact(list.entryCount) : nil),
-                           badgeColor: list.subscription.lastError != nil ? Theme.dangerNS : nil, dimmed: !list.isEnabled)
+                           badgeText: failed ? "!" : (list.entryCount > 0 ? SidebarCell.compact(list.entryCount) : nil),
+                           badgeColor: failed ? Theme.dangerNS : nil, dimmed: !list.isEnabled,
+                           spoken: [list.entryCount > 0 ? SidebarCell.count(list.entryCount, "entry", "entries") : nil, list.isEnabled ? nil : "off",
+                                    failed ? "update failed" : nil].compactMap { $0 })
             cell.toolTip = list.subscription.lastError.map { "Couldn’t update: \($0)" }
         case .profiles:
             cell.configure(title: "Profiles", image: symbol(SidebarSymbols.profiles), badge: 0, symbol: true,
-                           badgeText: state.activeProfile?.name, badgeColor: Theme.successNS)
+                           badgeText: state.activeProfile?.name, badgeColor: Theme.successNS,
+                           spoken: state.activeProfile.map { ["\($0.name) is on"] } ?? [])
         case let .profile(id):
             guard let profile = library.profile(id) else { return }
             let isOn = state.settings.activeProfileID == id
             cell.configure(title: profile.name, image: symbol(isOn ? "checkmark.circle.fill" : SidebarSymbols.profile), badge: 0, symbol: true,
-                           badgeText: isOn ? "On" : nil, badgeColor: Theme.successNS)
+                           badgeText: isOn ? "On" : nil, badgeColor: Theme.successNS, spoken: isOn ? ["on"] : [])
         case .networks:
-            cell.configure(title: "Networks", image: symbol(SidebarSymbols.networks), badge: library.networks.count, symbol: true)
+            let count = library.networks.count
+            cell.configure(title: "Networks", image: symbol(SidebarSymbols.networks), badge: count, symbol: true,
+                           spoken: count > 0 ? ["\(count) known"] : [])
             cell.toolTip = library.currentNetwork.map { "Now on \($0.name)" }
         case .dns:
             let on = state.settings.dns.isOn
-            cell.configure(title: "DNS", image: symbol(SidebarSymbols.dns), badge: 0, symbol: true, badgeText: on ? nil : "Off")
+            cell.configure(title: "DNS", image: symbol(SidebarSymbols.dns), badge: 0, symbol: true, badgeText: on ? nil : "Off",
+                           spoken: on ? [] : ["off"])
             cell.toolTip = on ? "GuardDog’s DNS proxy answers every app’s lookups" : "GuardDog’s DNS proxy is off"
         default:
             break
@@ -367,6 +379,9 @@ final class SidebarCell: NSTableCellView {
         badge.textColor = .secondaryLabelColor
         badge.alignment = .right
         badge.setContentCompressionResistancePriority(.required, for: .horizontal)
+        // The cell's own label says what the icon and the badge show.
+        icon.setAccessibilityElement(false)
+        badge.setAccessibilityElement(false)
         for view in [icon, title, badge] {
             view.translatesAutoresizingMaskIntoConstraints = false
             addSubview(view)
@@ -386,17 +401,23 @@ final class SidebarCell: NSTableCellView {
 
     required init?(coder: NSCoder) { fatalError("init(coder:) is not supported") }
 
+    /// `spoken` is what VoiceOver says after the name, in words: the badge's count, and what its color and the dimmed
+    /// name show ("off", "update failed").
     func configure(title text: String, image: NSImage?, badge count: Int, symbol: Bool, badgeText: String? = nil, badgeColor: NSColor? = nil,
-                   dimmed: Bool = false) {
+                   dimmed: Bool = false, spoken: [String] = []) {
         title.stringValue = text
         title.textColor = dimmed ? .secondaryLabelColor : .labelColor
         icon.image = image
         icon.contentTintColor = symbol ? Theme.accentNS : nil
         icon.alphaValue = dimmed ? 0.5 : 1
-        let value = badgeText ?? (count > 0 ? "\(count)" : "")
-        badge.stringValue = value
+        badge.stringValue = badgeText ?? (count > 0 ? "\(count)" : "")
         badge.textColor = badgeColor ?? .secondaryLabelColor
-        setAccessibilityLabel(value.isEmpty ? text : "\(text), \(value)")
+        setAccessibilityLabel(([text] + spoken).joined(separator: ", "))
+    }
+
+    /// "1 rule", "12 rules".
+    static func count(_ count: Int, _ one: String, _ many: String) -> String {
+        count == 1 ? "1 \(one)" : "\(count.formatted()) \(many)"
     }
 
     /// A large count, briefly: 950, 12K, 1.2M.

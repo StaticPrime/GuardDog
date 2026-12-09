@@ -202,24 +202,25 @@ final class HelperDelegate: NSObject, NSApplicationDelegate {
     func updateIcon() {
         guard let button = statusItem?.button else { return }
         let symbol: String
-        let description: String
+        let status: String
         let settings = state.settings
         if model.connection != .connected {
             symbol = "shield"
-            description = "GuardDog: the network filter isn’t reachable"
+            status = "the network filter isn’t reachable"
         } else if !state.alerts(for: .helper).isEmpty {
             symbol = "exclamationmark.shield.fill"
-            description = "GuardDog: a connection is waiting for your answer"
+            status = "a connection is waiting for your answer"
         } else if !settings.filterSwitch.isOn(at: Date()) {
             symbol = "shield.slash"
-            description = "GuardDog: the filter is off"
+            status = "the filter is off"
         } else if state.mode == .ask {
             symbol = "shield.lefthalf.filled"
-            description = "GuardDog: asking about new connections"
+            status = "asking about new connections"
         } else {
             symbol = "shield"
-            description = "GuardDog: \(state.mode.title.lowercased())"
+            status = state.mode.title.lowercased()
         }
+        let description = "GuardDog: \(status)"
         if preferences.iconStyle == .glyphAndMeter {
             button.image = MeterIcon.image(symbol: symbol, description: description, sent: traffic.rate.sent, received: traffic.rate.received)
         } else {
@@ -231,6 +232,10 @@ final class HelperDelegate: NSObject, NSApplicationDelegate {
         button.contentTintColor = flashing ? .systemRed : nil
         button.appearsDisabled = model.connection != .connected
         button.toolTip = description
+        // VoiceOver reads the item's name, then its state, which changes with the icon (an image's description alone
+        // isn't announced again when the image changes).
+        button.setAccessibilityLabel("GuardDog")
+        button.setAccessibilityValue(status)
     }
 
     @objc private func togglePanel(_ sender: Any?) {
@@ -265,6 +270,8 @@ final class HelperDelegate: NSObject, NSApplicationDelegate {
         Task {
             do {
                 try await body()
+            } catch is AdminAuthorization.Canceled {
+                // The administrator dialog was closed: nothing changed, and nothing to say.
             } catch {
                 let alert = NSAlert()
                 alert.alertStyle = .warning

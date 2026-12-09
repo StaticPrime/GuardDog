@@ -52,14 +52,17 @@ final class AlertPresenter {
             controller?.hide()
             return
         }
+        var isNew = false
         if let current = model.alert, let updated = mine.first(where: { $0.id == current.id }) {
             model.alert = updated
         } else {
             model.begin(first, settings: state.settings)
+            isNew = true
         }
         let controller = controller ?? AlertPanelController(model: model)
         self.controller = controller
         controller.show()
+        if isNew { controller.announce(first) }
     }
 }
 
@@ -198,6 +201,8 @@ final class AlertPanelController: NSWindowController {
         panel.becomesKeyOnlyIfNeeded = false
         panel.identifier = NSUserInterfaceItemIdentifier("GuardDogAlert")
         panel.setAccessibilityLabel("Connection Alert")
+        // A borderless panel is otherwise just a window to VoiceOver: a dialog is something waiting for an answer.
+        panel.setAccessibilitySubrole(.dialog)
         super.init(window: panel)
         let host = NSHostingView(rootView: AlertPanelView(model: model))
         host.sizingOptions = [.intrinsicContentSize]
@@ -224,6 +229,17 @@ final class AlertPanelController: NSWindowController {
         }
     }
 
+    /// Tells VoiceOver about a new alert: the panel doesn't take the focus from the app in front, so VoiceOver wouldn't
+    /// otherwise notice it. Only once an alert, not each time it changes.
+    func announce(_ alert: PendingAlert) {
+        let facts = alert.facts
+        let app = facts.app.displayName
+        let remote = facts.remoteHostname.map(DomainName.unicode) ?? facts.remote?.address ?? "an unknown address"
+        let sentence = facts.direction == .incoming ? "\(remote) wants to connect to \(app)" : "\(app) wants to connect to \(remote)"
+        NSAccessibility.post(element: panel, notification: .announcementRequested,
+                             userInfo: [.announcement: sentence, .priority: NSAccessibilityPriorityLevel.high.rawValue])
+    }
+
     func hide() {
         guard isShowing else { return }
         isShowing = false
@@ -242,11 +258,17 @@ final class AlertPanelController: NSWindowController {
         if panel.frame != frame { panel.setFrame(frame, display: true) }
     }
 
-    /// The letters that choose a lifetime or a scope, and ↑ ↓; never while the notes are being written.
+    /// ⌘. to deny; the letters that choose a lifetime or a scope, and ↑ ↓, never while the notes are being written.
     private func startKeys() {
         keyMonitor = NSEvent.addLocalMonitorForEvents(matching: .keyDown) { [weak self] event in
             let handled = MainActor.assumeIsolated { () -> Bool in
-                guard let self, event.window === self.panel, !(self.panel.firstResponder is NSTextView) else { return false }
+                guard let self, event.window === self.panel else { return false }
+                // ⌘. denies, as Esc does, even while the notes are being written.
+                if event.modifierFlags.contains(.command), event.charactersIgnoringModifiers == ".", !self.model.isMinimized {
+                    self.model.answer(.deny)
+                    return true
+                }
+                guard !(self.panel.firstResponder is NSTextView) else { return false }
                 if event.modifierFlags.contains(.command), event.charactersIgnoringModifiers == "m" {
                     self.model.isMinimized.toggle()
                     return true
@@ -524,8 +546,10 @@ private struct AlertContent: View {
     }
 
     @ViewBuilder private func identityRows(_ identity: ProcessIdentity) -> some View {
+        // What one of macOS's own programs is for, from the notes inside GuardDog (nothing is looked up online).
+        if let note = ProcessNotes.note(for: identity) { PropertyRow(label: "What it is", value: note) }
         PropertyRow(label: "Path", value: identity.path.isEmpty ? "Not known" : identity.path, monospaced: true)
-        PropertyRow(label: "Signed by", value: identity.signer.title, tint: identity.signer.isTrusted ? Theme.textPrimary : Theme.warning)
+        PropertyRow(label: "Signed by", value: identity.signer.verifiedTitle, tint: identity.signer.isTrusted ? Theme.textPrimary : Theme.warning)
         if let team = identity.teamID { PropertyRow(label: "Team", value: team, monospaced: true) }
         if let signingID = identity.signingID { PropertyRow(label: "Identifier", value: signingID, monospaced: true) }
     }
@@ -544,6 +568,8 @@ private struct AlertContent: View {
                         .accessibilityHidden(true)
                     VStack(alignment: .leading, spacing: 3) {
                         Text(warning.title).font(.gd(12.5, .semibold))
+                            // The icon's red says a warning is serious; VoiceOver says it in words.
+                            .accessibilityLabel(warning.isSerious ? "Serious: \(warning.title)" : warning.title)
                         Text(warning.message).font(.gd(12)).foregroundStyle(Theme.textSecondary).fixedSize(horizontal: false, vertical: true)
                         if case .codeChanged = warning {
                             HStack(spacing: 6) {
@@ -584,7 +610,7 @@ private struct AlertContent: View {
             Button("Deny") { model.answer(.deny) }
                 .keyboardShortcut(.cancelAction)
                 .controlSize(.large)
-                .help("Deny (Esc)")
+                .help("Deny (Esc or ⌘.)")
             Button("Allow") { model.answer(.allow) }
                 .keyboardShortcut(.defaultAction)
                 .controlSize(.large)

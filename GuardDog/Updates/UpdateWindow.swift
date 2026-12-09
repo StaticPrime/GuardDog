@@ -156,6 +156,7 @@ struct UpdateView: View {
                 if model.canCancel {
                     Button("Cancel") { model.onCancel() }
                         .controlSize(.small)
+                        .keyboardShortcut(.cancelAction)
                 }
             }
             .frame(height: 22)
@@ -232,6 +233,8 @@ struct UpdateBannerView: View {
                         .foregroundStyle(Theme.accentText)
                         .pointingHand()
                         .help(update.isFromAppStore ? "Open \(appName) in the App Store" : "Download and install version \(update.version.description)")
+                        // "Click Here" means nothing out of its sentence, which VoiceOver may read apart from it.
+                        .accessibilityLabel(update.isFromAppStore ? "Update in the App Store" : "Update to version \(update.version.description)")
                     Text("to update.")
                         .foregroundStyle(Theme.onSelection)
                 }

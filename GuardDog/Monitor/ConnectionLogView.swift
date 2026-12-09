@@ -39,6 +39,7 @@ struct ConnectionLogView: View {
                     TableColumn("Remote") { entry in
                         HStack(spacing: 4) {
                             Text(entry.key.direction == .incoming ? "←" : "→").foregroundStyle(Theme.textTertiary)
+                                .accessibilityLabel(entry.key.direction == .incoming ? "Incoming" : "Outgoing")
                             Text(DomainName.unicode(entry.key.name))
                                 .font(IPAddress(entry.key.name) == nil ? .gd(11.5) : .code(11))
                                 .lineLimit(1).truncationMode(.middle)
@@ -53,6 +54,7 @@ struct ConnectionLogView: View {
                     TableColumn("Data") { entry in
                         Text("↑\(ChartText.bytes(entry.sent)) ↓\(ChartText.bytes(entry.received))")
                             .font(.gd(11)).foregroundStyle(Theme.textSecondary).monospacedDigit()
+                            .accessibilityLabel("Sent \(ChartText.bytes(entry.sent)), received \(ChartText.bytes(entry.received))")
                     }
                     .width(min: 90, ideal: 120)
                     TableColumn("Verdict") { entry in
@@ -65,10 +67,10 @@ struct ConnectionLogView: View {
                 }
                 .tableStyle(.inset(alternatesRowBackgrounds: true))
                 .environment(\.defaultMinListRowHeight, 20)
+                .accessibilityLabel("Connection log")
             }
         }
         .background(Theme.surface)
-        .accessibilityLabel("Connection log")
     }
 
     private var title: String {

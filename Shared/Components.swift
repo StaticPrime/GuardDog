@@ -1,4 +1,5 @@
 import AppKit
+import GuardDogKit
 import SwiftUI
 
 /// A round icon button with a hover highlight.
@@ -62,6 +63,8 @@ struct BarButton: View {
         .onHover { hovering = $0 }
         .help(help)
         .accessibilityLabel(title ?? help)
+        // Its highlight says it's on; VoiceOver hears it as chosen.
+        .accessibilityAddTraits(isOn ? .isSelected : [])
     }
 
     private var background: Color {
@@ -224,4 +227,10 @@ struct StatTile: View {
         .overlay(RoundedRectangle(cornerRadius: 8, style: .continuous).strokeBorder(Theme.divider))
         .accessibilityElement(children: .combine)
     }
+}
+
+extension SignerKind {
+    /// The signer, and for a signature that doesn't prove who made the program, that it isn't verified: said in words,
+    /// not only by the warning color. "Not signed" says it already.
+    var verifiedTitle: String { isTrusted || self == .unsigned ? title : "\(title) (not verified)" }
 }

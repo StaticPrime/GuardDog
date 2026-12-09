@@ -287,6 +287,14 @@ final class ConnectionListController: NSViewController, NSOutlineViewDataSource,
         settings.order = column.order
     }
 
+    /// View ▸ Sort By: the order clicking a column's title sets, shown on that column's title.
+    func sort(by order: TrafficOrder) {
+        monitor.order = order
+        settings.order = order
+        guard let column = Column.allCases.first(where: { $0.sorts && $0.order == order }) else { return }
+        outlineView.sortDescriptors = [NSSortDescriptor(key: column.rawValue, ascending: column == .name)]
+    }
+
     func outlineView(_ outlineView: NSOutlineView, rowViewForItem item: Any) -> NSTableRowView? {
         MonitorRowView()
     }
@@ -623,6 +631,8 @@ final class MeterCell: NSTableCellView {
     init() {
         super.init(frame: .zero)
         identifier = Self.identifier
+        setAccessibilityElement(true)
+        setAccessibilityRole(.levelIndicator)
     }
 
     required init?(coder: NSCoder) { fatalError("init(coder:) is not supported") }
@@ -674,6 +684,8 @@ final class NameCell: NSTableCellView {
         detail.font = .systemFont(ofSize: 11)
         title.setContentCompressionResistancePriority(.defaultHigh, for: .horizontal)
         detail.setContentCompressionResistancePriority(.defaultLow, for: .horizontal)
+        // The cell's own label names the row: the icon would only add "image".
+        icon.setAccessibilityElement(false)
         for view in [icon, title, detail] {
             view.translatesAutoresizingMaskIntoConstraints = false
             addSubview(view)

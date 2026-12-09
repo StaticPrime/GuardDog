@@ -98,4 +98,9 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
     @objc func showAboutWindow(_ sender: Any?) { AboutWindowController.show() }
 
     @objc func showSettings(_ sender: Any?) { SettingsWindowController.show(app) }
+
+    /// Help ▸ Uninstall GuardDog….
+    @objc func uninstallGuardDog(_ sender: Any?) {
+        Uninstaller(app: app).confirm(in: NSApp.keyWindow ?? app.mainWindow?.window)
+    }
 }

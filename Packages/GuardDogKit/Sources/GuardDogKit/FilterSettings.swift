@@ -133,11 +133,14 @@ public struct FilterSettings: Codable, Hashable, Sendable {
     public var unknownNetwork: UnknownNetworkAction
     /// GuardDog's DNS proxy.
     public var dns: DNSSettings
+    /// Settings ▸ Security.
+    public var security: SecuritySettings
 
     public init(mode: FilterMode = .allowSilently, filterSwitch: FilterSwitch = .on, fallback: FallbackAction = .allow,
                 defaultLifetime: AlertLifetime = .forever, defaultRemote: AlertRemoteDefault = .domain, autoAnswer: AutoAnswer? = nil,
                 hasChosenMode: Bool = false, historyRetention: HistoryRetention = .month, activeProfileID: UUID? = nil,
-                unknownNetwork: UnknownNetworkAction = .nothing, dns: DNSSettings = DNSSettings()) {
+                unknownNetwork: UnknownNetworkAction = .nothing, dns: DNSSettings = DNSSettings(),
+                security: SecuritySettings = SecuritySettings()) {
         self.mode = mode
         self.filterSwitch = filterSwitch
         self.fallback = fallback
@@ -149,11 +152,12 @@ public struct FilterSettings: Codable, Hashable, Sendable {
         self.activeProfileID = activeProfileID
         self.unknownNetwork = unknownNetwork
         self.dns = dns
+        self.security = security
     }
 
     private enum CodingKeys: String, CodingKey {
         case mode, filterSwitch, fallback, defaultLifetime, defaultRemote, autoAnswer, hasChosenMode, historyRetention, activeProfileID,
-             unknownNetwork, dns
+             unknownNetwork, dns, security
     }
 
     /// Reads settings kept by an earlier version too: what it didn't keep takes its default.
@@ -171,5 +175,6 @@ public struct FilterSettings: Codable, Hashable, Sendable {
         activeProfileID = try? values.decodeIfPresent(UUID.self, forKey: .activeProfileID)
         unknownNetwork = (try? values.decodeIfPresent(UnknownNetworkAction.self, forKey: .unknownNetwork)) ?? defaults.unknownNetwork
         dns = (try? values.decodeIfPresent(DNSSettings.self, forKey: .dns)) ?? defaults.dns
+        security = (try? values.decodeIfPresent(SecuritySettings.self, forKey: .security)) ?? defaults.security
     }
 }

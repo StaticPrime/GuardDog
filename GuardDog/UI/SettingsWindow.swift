@@ -3,7 +3,8 @@ import GuardDogKit
 import SwiftUI
 
 /// GuardDog ▸ Settings: General (the network filter, the mode, GuardDog Helper and updates), Alerts, Monitor (the list,
-/// the history and the map), Profiles & Networks, and Menu Bar (GuardDog Helper's icon and notifications).
+/// the history and the map), Profiles & Networks, DNS, Menu Bar (GuardDog Helper's icon and notifications), and
+/// Security (the administrator lock, server names, other users and the command line).
 final class SettingsWindowController: NSWindowController {
     private static var shared: SettingsWindowController?
 
@@ -14,6 +15,7 @@ final class SettingsWindowController: NSWindowController {
         case profiles
         case dns
         case menuBar
+        case security
 
         var title: String {
             switch self {
@@ -23,6 +25,7 @@ final class SettingsWindowController: NSWindowController {
             case .profiles: "Profiles & Networks"
             case .dns: "DNS"
             case .menuBar: "Menu Bar"
+            case .security: "Security"
             }
         }
 
@@ -34,6 +37,7 @@ final class SettingsWindowController: NSWindowController {
             case .profiles: SidebarSymbols.profiles
             case .dns: SidebarSymbols.dns
             case .menuBar: "menubar.rectangle"
+            case .security: "lock.shield"
             }
         }
 
@@ -45,6 +49,7 @@ final class SettingsWindowController: NSWindowController {
             case .profiles: AnyView(ProfileSettings(app: app).settingsPane())
             case .dns: AnyView(DNSSettingsPane(app: app).settingsPane())
             case .menuBar: AnyView(MenuBarSettings(app: app).settingsPane())
+            case .security: AnyView(SecuritySettingsPane(app: app).settingsPane())
             }
         }
     }
@@ -94,7 +99,7 @@ extension View {
 /// Bindings to the filter's settings: reading the settings as GuardDog last heard them, and asking the filter to change
 /// them (an alert says so if it couldn't).
 @MainActor
-private struct FilterSettingsBindings {
+struct FilterSettingsBindings {
     let app: AppModel
 
     subscript<Value>(_ keyPath: WritableKeyPath<FilterSettings, Value>) -> Binding<Value> {
@@ -328,23 +333,68 @@ private struct MonitorSettings: View {
                     .foregroundStyle(.secondary)
             }
             Section {
-                LabeledContent("My location", value: locationText)
-                if app.settings.myLocation != nil {
-                    HStack {
-                        Spacer()
-                        Button("Use My Region’s Country") { app.settings.myLocation = nil }
+                let countries = mapCountries
+                if countries.isEmpty {
+                    LabeledContent("My location", value: locationText)
+                    if app.settings.myLocation != nil {
+                        HStack {
+                            Spacer()
+                            Button("Use My Region’s Country") { app.settings.myLocation = nil }
+                        }
+                    }
+                } else {
+                    // A country can be chosen here as well as on the map, which needs a pointer.
+                    Picker("My location", selection: Binding(get: { locationChoice(countries) }, set: { choose($0, countries) })) {
+                        Text(regionTitle).tag(Self.regionChoice)
+                        if locationChoice(countries) == Self.placeChoice { Text(locationText).tag(Self.placeChoice) }
+                        Divider()
+                        ForEach(countries, id: \.code) { Text(Countries.name($0.code)).tag($0.code) }
                     }
                 }
             } header: {
                 Text("Map")
             } footer: {
-                Text("The map’s lines start where you are: the country set in System Settings ▸ General ▸ Language & Region, or a place you choose by Control-clicking the map. Where servers are comes from a database inside GuardDog, so nothing is looked up online.")
+                Text("The map’s lines start where you are: the country set in System Settings ▸ General ▸ Language & Region, a country you choose here, or a place you choose by Control-clicking the map. Where servers are comes from a database inside GuardDog, so nothing is looked up online.")
                     .font(.gd(11.5))
                     .foregroundStyle(.secondary)
             }
         }
         .formStyle(.grouped)
         .frame(width: 520)
+    }
+
+    private static let regionChoice = ""
+    private static let placeChoice = "place"
+
+    /// The map's countries, by name, each once.
+    private var mapCountries: [WorldMap.Country] {
+        var seen = Set<String>()
+        return (app.monitor.geo.map?.countries ?? [])
+            .filter { $0.code.count == 2 && $0.label.count == 2 && seen.insert($0.code).inserted }
+            .sorted { Countries.name($0.code).localizedStandardCompare(Countries.name($1.code)) == .orderedAscending }
+    }
+
+    private var regionTitle: String {
+        Locale.current.region.map { "My region’s country (\(Countries.name($0.identifier)))" } ?? "My region’s country"
+    }
+
+    /// The region's country, a country chosen here (its middle), or a place chosen on the map.
+    private func locationChoice(_ countries: [WorldMap.Country]) -> String {
+        guard let place = app.settings.myLocation, place.count == 2 else { return Self.regionChoice }
+        return countries.first { Self.middle(of: $0) == place }?.code ?? Self.placeChoice
+    }
+
+    private func choose(_ choice: String, _ countries: [WorldMap.Country]) {
+        switch choice {
+        case Self.regionChoice: app.settings.myLocation = nil
+        case Self.placeChoice: break
+        default: app.settings.myLocation = countries.first { $0.code == choice }.map(Self.middle)
+        }
+    }
+
+    /// Where a country's lines start: where its name goes on the map, as a place chosen on the map is kept.
+    private static func middle(of country: WorldMap.Country) -> [Double] {
+        country.label.map { ($0 * 100).rounded() / 100 }
     }
 
     private var locationText: String {

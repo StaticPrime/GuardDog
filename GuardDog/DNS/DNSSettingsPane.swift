@@ -123,6 +123,7 @@ struct DNSSettingsPane: View {
                 Text(index == 0 ? "First" : "Second").font(.gd(11)).foregroundStyle(Theme.textTertiary)
                 Button("Test") { test(server) }
                     .disabled(tests[server] == .running)
+                    .accessibilityLabel("Test \(server.name)")
                 IconButton(symbol: "minus.circle", help: "Remove \(server.name)", size: 22, iconSize: 12) {
                     app.changeDNS { $0.servers.removeAll { $0 == server } }
                 }

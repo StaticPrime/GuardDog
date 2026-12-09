@@ -67,8 +67,10 @@ enum SelfTest {
         // After the alert: a profile that denies silently decides the alerts waiting.
         await checkOrganizing(app, controller)
         await checkDNS(delegate, app, controller)
+        await checkSecurity(app, controller)
         await checkModes(delegate, app, controller)
         await checkWindows(app, controller)
+        await checkUninstall(app)
     }
 
     // MARK: The toolbar and menus
@@ -117,7 +119,11 @@ enum SelfTest {
                              #selector(MainWindowController.groupByDomain(_:)), #selector(MainWindowController.groupByCountry(_:)),
                              #selector(MainWindowController.focusOnSelection(_:)), #selector(MainWindowController.hideSelection(_:)),
                              #selector(MainWindowController.removeSelectionFromList(_:)), #selector(MainWindowController.searchFor(_:)),
-                             #selector(MainWindowController.showDNS(_:))]
+                             #selector(MainWindowController.showDNS(_:)), #selector(MainWindowController.allowSelectionForAnHour(_:)),
+                             #selector(MainWindowController.denySelectionForAnHour(_:)), #selector(MainWindowController.allowSelectionUntilLogout(_:)),
+                             #selector(MainWindowController.denySelectionUntilLogout(_:)), #selector(MainWindowController.copySelectionDomain(_:)),
+                             #selector(MainWindowController.copySelectionAddresses(_:)), #selector(MainWindowController.copySelectionPath(_:)),
+                             #selector(MainWindowController.showSelectionInFinder(_:)), #selector(MainWindowController.sortConnections(_:))]
         check("the main window answers its menu commands", windowActions.allSatisfy { MainWindowController.instancesRespond(to: $0) })
     }
 
@@ -242,13 +248,20 @@ enum SelfTest {
         let settings = NSApp.windows.first { $0.identifier?.rawValue == "GuardDogSettings" }
         check("Settings opens", settings?.isVisible == true)
         let tabs = (settings?.contentViewController as? NSTabViewController)?.tabViewItems.map(\.label) ?? []
-        check("Settings has General, Alerts, Monitor, Profiles & Networks, DNS and Menu Bar",
-              tabs == ["General", "Alerts", "Monitor", "Profiles & Networks", "DNS", "Menu Bar"], tabs.joined(separator: ", "))
+        check("Settings has General, Alerts, Monitor, Profiles & Networks, DNS, Menu Bar and Security",
+              tabs == ["General", "Alerts", "Monitor", "Profiles & Networks", "DNS", "Menu Bar", "Security"], tabs.joined(separator: ", "))
         settings?.close()
 
         controller.showKeyboardShortcuts(nil)
         check("Keyboard Shortcuts opens over the window", await waitFor { controller.window?.attachedSheet != nil })
-        if let sheet = controller.window?.attachedSheet { controller.window?.endSheet(sheet) }
+        if let sheet = controller.window?.attachedSheet {
+            // Esc closes it, as Done does.
+            let escape = NSEvent.keyEvent(with: .keyDown, location: .zero, modifierFlags: [], timestamp: 0, windowNumber: sheet.windowNumber,
+                                          context: nil, characters: "\u{1B}", charactersIgnoringModifiers: "\u{1B}", isARepeat: false, keyCode: 53)
+            if let escape { _ = sheet.performKeyEquivalent(with: escape) }
+            check("Esc closes Keyboard Shortcuts", await waitFor { controller.window?.attachedSheet == nil })
+            if let sheet = controller.window?.attachedSheet { controller.window?.endSheet(sheet) }
+        }
 
         let wasCollapsed = controller.inspectorItem.isCollapsed
         controller.toggleInspector(nil)

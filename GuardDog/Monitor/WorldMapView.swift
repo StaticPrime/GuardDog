@@ -46,7 +46,8 @@ struct WorldMapView: View {
                 }
             }
             .background(Theme.canvas)
-            .accessibilityElement(children: .ignore)
+            // For VoiceOver, the map is its countries: each a button that does what clicking it does.
+            .accessibilityChildren { countryButtons }
             .accessibilityLabel("World map")
             .accessibilityValue(accessibilitySummary)
         } else {
@@ -66,6 +67,7 @@ struct WorldMapView: View {
             entry.allowed += host.verdicts.allowed
             entry.denied += host.verdicts.denied
             entry.hosts += 1
+            entry.connections += host.totalConnections
             let rate = monitor.rates[host.id]
             if host.openConnections > 0 || (rate.map { $0.sent + $0.received > 0 } ?? false) { entry.isActive = true }
             stats[code] = entry
@@ -146,10 +148,31 @@ struct WorldMapView: View {
         map.country(atUnitX: (point.x - frame.minX) / frame.width, y: (point.y - frame.minY) / frame.height)
     }
 
+    /// How many countries are active, idle and denied (as the lines' colors show), which were denied, and the busiest.
     private var accessibilitySummary: String {
         let stats = countryStats
+        guard !stats.isEmpty else { return "No countries" }
+        let denied = stats.filter { $0.value.isDeniedOnly }.map { Countries.name($0.key) }.sorted()
+        let active = stats.values.count { !$0.isDeniedOnly && $0.isActive }
+        let idle = stats.count - active - denied.count
+        var parts = [stats.count == 1 ? "1 country" : "\(stats.count) countries", "\(active) active", "\(idle) idle"]
+        parts.append(denied.isEmpty ? "none denied" : "\(denied.count) denied: " + denied.joined(separator: ", "))
         let names = stats.sorted { $0.value.bytes > $1.value.bytes }.prefix(5).map { Countries.name($0.key) }
-        return stats.isEmpty ? "No countries" : "\(stats.count) countries, the most traffic with " + names.joined(separator: ", ")
+        var summary = parts.joined(separator: ", ") + ". The most traffic with " + names.joined(separator: ", ")
+        if let code = monitor.countryFilter { summary += ". Only \(Countries.name(code))’s connections are listed" }
+        return summary
+    }
+
+    /// The countries on the map, the busiest first: name, connections and state. Choosing one lists only its
+    /// connections; choosing it again lists them all.
+    @ViewBuilder private var countryButtons: some View {
+        let stats = countryStats.sorted { $0.value.bytes > $1.value.bytes }
+        ForEach(stats, id: \.key) { code, entry in
+            let state = entry.isDeniedOnly ? "denied" : (entry.isActive ? "active" : "idle")
+            let connections = entry.connections == 1 ? "1 connection" : "\(entry.connections) connections"
+            Button("\(Countries.name(code)), \(connections), \(state)") { monitor.toggleCountryFilter(code) }
+                .accessibilityAddTraits(monitor.countryFilter == code ? .isSelected : [])
+        }
     }
 }
 
@@ -159,6 +182,7 @@ struct CountryStats {
     var allowed = 0
     var denied = 0
     var hosts = 0
+    var connections = 0
     var isActive = false
 
     var isDeniedOnly: Bool { denied > 0 && allowed == 0 }

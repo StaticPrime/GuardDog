@@ -266,6 +266,44 @@ final class MainWindowController: NSWindowController, NSWindowDelegate, NSToolba
     @objc func denySelection(_ sender: Any?) { actions.decide(monitorSelection, .deny) }
     @objc func allowSelectionForAWhile(_ sender: Any?) { actions.decide(monitorSelection, .allow, duration: 300) }
     @objc func denySelectionForAWhile(_ sender: Any?) { actions.decide(monitorSelection, .deny, duration: 300) }
+    /// Connection ▸ Allow and Deny for 1 Hour and Until Logout, as the list's context menu has them.
+    @objc func allowSelectionForAnHour(_ sender: Any?) { actions.decide(monitorSelection, .allow, duration: 3_600) }
+    @objc func denySelectionForAnHour(_ sender: Any?) { actions.decide(monitorSelection, .deny, duration: 3_600) }
+    @objc func allowSelectionUntilLogout(_ sender: Any?) { actions.decideUntilLogout(monitorSelection, .allow) }
+    @objc func denySelectionUntilLogout(_ sender: Any?) { actions.decideUntilLogout(monitorSelection, .deny) }
+
+    /// The row chosen in the list, for Connection ▸ Copy and Show in Finder.
+    private var selectedNode: TrafficNode? { monitorSelection.flatMap { app.monitor.node(for: $0) } }
+
+    /// The chosen host's or domain's domain; none for a host known only by its address.
+    private var selectedDomain: String? {
+        guard let node = selectedNode else { return nil }
+        if let host = node.host { return IPAddress(host.name) == nil ? host.domain : nil }
+        if case let .domain(domain) = node.kind { return domain }
+        return nil
+    }
+
+    private var selectedAddresses: [String] { selectedNode?.host?.addresses ?? [] }
+
+    /// The chosen row's program, when GuardDog knows where it is.
+    private var selectedProgram: ProcessIdentity? {
+        monitorSelection?.app.flatMap { app.monitor.identity($0) }.flatMap { $0.path.isEmpty ? nil : $0 }
+    }
+
+    /// Connection ▸ Copy ▸ Domain, IP Address and Path, and Show in Finder.
+    @objc func copySelectionDomain(_ sender: Any?) { copyText(selectedDomain) }
+    @objc func copySelectionAddresses(_ sender: Any?) { copyText(selectedAddresses.joined(separator: "\n")) }
+    @objc func copySelectionPath(_ sender: Any?) { copyText(selectedProgram?.path) }
+    @objc func showSelectionInFinder(_ sender: Any?) {
+        guard let program = selectedProgram else { return }
+        NSWorkspace.shared.activateFileViewerSelecting([URL(fileURLWithPath: program.appPath ?? program.path)])
+    }
+
+    private func copyText(_ text: String?) {
+        guard let text, !text.isEmpty else { return }
+        NSPasteboard.general.clearContents()
+        NSPasteboard.general.setString(text, forType: .string)
+    }
 
     /// File ▸ New Rule (⌘N).
     @objc func newRule(_ sender: Any?) { actions.newRule() }
@@ -335,6 +373,12 @@ final class MainWindowController: NSWindowController, NSWindowDelegate, NSToolba
     private func group(_ grouping: TrafficGrouping) {
         app.monitor.grouping = grouping
         app.settings.grouping = grouping
+    }
+
+    /// View ▸ Sort By ▸ Name, Traffic, Connections, Last Active.
+    @objc func sortConnections(_ sender: NSMenuItem) {
+        guard let order = (sender.representedObject as? String).flatMap(TrafficOrder.init(rawValue:)) else { return }
+        content.list.sort(by: order)
     }
 
     /// View ▸ Monitor (⌘1), Rules (⌘2), To Review (⌘3).
@@ -415,9 +459,17 @@ final class MainWindowController: NSWindowController, NSWindowDelegate, NSToolba
     func canPerform(_ action: Selector?) -> Bool {
         let running = app.setup.state.isRunning && app.state.isLoaded
         switch action {
-        case #selector(allowSelection(_:)), #selector(denySelection(_:)), #selector(allowSelectionForAWhile(_:)), #selector(denySelectionForAWhile(_:)):
+        case #selector(allowSelection(_:)), #selector(denySelection(_:)), #selector(allowSelectionForAWhile(_:)), #selector(denySelectionForAWhile(_:)),
+             #selector(allowSelectionForAnHour(_:)), #selector(denySelectionForAnHour(_:)), #selector(allowSelectionUntilLogout(_:)),
+             #selector(denySelectionUntilLogout(_:)):
             guard running, let selection = monitorSelection else { return false }
             return actions.rule(for: selection, action: .allow, duration: nil) != nil
+        case #selector(copySelectionDomain(_:)):
+            return selectedDomain != nil
+        case #selector(copySelectionAddresses(_:)):
+            return !selectedAddresses.isEmpty
+        case #selector(copySelectionPath(_:)), #selector(showSelectionInFinder(_:)):
+            return selectedProgram != nil
         case #selector(hideSelection(_:)):
             guard running, let selection = monitorSelection else { return false }
             return actions.rule(for: selection, action: .hide, duration: nil) != nil
@@ -428,7 +480,7 @@ final class MainWindowController: NSWindowController, NSWindowDelegate, NSToolba
         case #selector(removeSelectionFromList(_:)):
             return running && monitorSelection != nil
         case #selector(toggleMap(_:)), #selector(toggleLog(_:)), #selector(groupByApp(_:)), #selector(groupByDomain(_:)),
-             #selector(groupByCountry(_:)), #selector(searchFor(_:)):
+             #selector(groupByCountry(_:)), #selector(sortConnections(_:)), #selector(searchFor(_:)):
             return app.setup.state.isRunning
         case #selector(setModeAsk(_:)), #selector(setModeAllowSilently(_:)), #selector(setModeDenySilently(_:)):
             // While a profile sets the mode, it's the profile's to change.
@@ -480,6 +532,8 @@ final class MainWindowController: NSWindowController, NSWindowDelegate, NSToolba
         case #selector(groupByApp(_:)): menuItem.state = app.monitor.grouping == .app ? .on : .off
         case #selector(groupByDomain(_:)): menuItem.state = app.monitor.grouping == .domain ? .on : .off
         case #selector(groupByCountry(_:)): menuItem.state = app.monitor.grouping == .country ? .on : .off
+        case #selector(sortConnections(_:)): menuItem.state = (menuItem.representedObject as? String) == app.monitor.order.rawValue ? .on : .off
+        case #selector(copySelectionAddresses(_:)): menuItem.title = selectedAddresses.count > 1 ? "IP Addresses" : "IP Address"
         default: break
         }
         return canPerform(menuItem.action)

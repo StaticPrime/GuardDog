@@ -63,6 +63,9 @@ public enum AlertWarning: Codable, Hashable, Sendable {
     case noHostname
     /// The program's code changed since rules were made for it: they no longer apply.
     case codeChanged(previous: ProcessIdentity)
+    /// The server's name came from the connection's own first bytes, and no DNS answer gave the address for it. With
+    /// Settings ▸ Security's "Verify server names", rules for the name can deny it but not allow it.
+    case unverifiedName(String)
 
     public var title: String {
         switch self {
@@ -71,6 +74,7 @@ public enum AlertWarning: Codable, Hashable, Sendable {
         case .internationalName: "International name"
         case .noHostname: "No host name"
         case .codeChanged: "Code changed"
+        case .unverifiedName: "Unverified name"
         }
     }
 
@@ -92,6 +96,8 @@ public enum AlertWarning: Codable, Hashable, Sendable {
             "GuardDog knows only the server's address, not the name the app asked for."
         case let .codeChanged(previous):
             "\(previous.displayName)'s code is no longer signed the way it was when its rules were made (it was \(previous.signer.title.lowercased())), so they don't apply. If you didn't just update it, it may have been tampered with."
+        case let .unverifiedName(name):
+            "The app named the server \(name) itself, and no DNS lookup gave this address for that name. Because Verify server names is on, rules for the name can deny this connection but not allow it."
         }
     }
 

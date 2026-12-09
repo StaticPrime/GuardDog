@@ -19,6 +19,8 @@ final class RuleActions {
         Task {
             do {
                 try await body()
+            } catch is AdminAuthorization.Canceled {
+                // The administrator dialog was closed: nothing changed, and nothing to say.
             } catch {
                 let alert = NSAlert()
                 alert.alertStyle = .warning
@@ -201,9 +203,9 @@ final class RuleActions {
         alert.addButton(withTitle: "Cancel")
         alert.buttons.first?.hasDestructiveAction = true
         confirm(alert) { [weak self] in
-            guard let self, let link = state.link else { return }
+            guard let self else { return }
             run("The history couldn’t be deleted.") {
-                if case let .failure(message) = try await link.send(.forgetHistory(scope)) { throw FilterLinkError(message) }
+                try await self.state.perform(.forgetHistory(scope))
                 self.app.monitor.forget(scope)
             }
         }
@@ -218,9 +220,9 @@ final class RuleActions {
         alert.addButton(withTitle: "Cancel")
         alert.buttons.first?.hasDestructiveAction = true
         let done: (NSApplication.ModalResponse) -> Void = { [weak self] response in
-            guard response == .alertFirstButtonReturn, let self, let link = state.link else { return }
+            guard response == .alertFirstButtonReturn, let self else { return }
             run("The history couldn’t be deleted.") {
-                if case let .failure(message) = try await link.send(.forgetHistory(.everything)) { throw FilterLinkError(message) }
+                try await self.state.perform(.forgetHistory(.everything))
                 self.app.monitor.forget(.everything)
             }
         }
