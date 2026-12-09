@@ -132,6 +132,14 @@ public final class FilterCore: @unchecked Sendable {
     public var currentAlerts: [PendingAlert] { lock.withLock { sortedAlerts() } }
 
     /// The rules that apply to a connection, the one that decides first.
+    /// Whether a Hide rule covers a connection: it's then left out of the history and the Monitor.
+    public func hides(_ facts: FlowFacts) -> Bool {
+        lock.withLock {
+            let now = clock()
+            return compiled.hides(facts) { self.lasts($0, for: facts, at: now) }
+        }
+    }
+
     public func matchingRules(_ facts: FlowFacts) -> [RuleMatch] {
         lock.withLock {
             let now = clock()
@@ -194,6 +202,7 @@ public final class FilterCore: @unchecked Sendable {
                 case .allow: return .allow(FlowVerdict(.allowed, .rule, rule: match.rule.id))
                 case .deny: return .deny(FlowVerdict(.denied, .rule, rule: match.rule.id))
                 case .ask: askRule = match.rule.id
+                case .hide: break
                 }
             }
             let changed = askRule == nil ? changedIdentity(of: facts.app) : nil
@@ -213,7 +222,7 @@ public final class FilterCore: @unchecked Sendable {
     }
 
     /// A DNS lookup by macOS's resolver, made for every app: never held or dropped, or every app's names would fail.
-    static func isResolverLookup(_ facts: FlowFacts) -> Bool {
+    public static func isResolverLookup(_ facts: FlowFacts) -> Bool {
         let resolver = facts.via ?? facts.app
         guard resolver.path == "/usr/sbin/mDNSResponder", resolver.signer == .apple, facts.direction == .outgoing else { return false }
         return facts.servicePort == 53 || facts.servicePort == 853
@@ -506,9 +515,24 @@ public final class FilterCore: @unchecked Sendable {
             insert(new.map { rule -> Rule in
                 var rule = rule
                 if indexByID[rule.id] != nil { rule.id = UUID() }
+                rule.lifetime = completed(rule.lifetime)
                 return rule
             })
             reconsiderAlerts(at: clock())
+        }
+    }
+
+    /// A client can't tell this boot or a person's login session: a rule it makes to last until a logout or a restart
+    /// comes without them (empty), and the filter fills them in.
+    private func completed(_ lifetime: RuleLifetime) -> RuleLifetime {
+        switch lifetime {
+        case let .untilLogout(session, boot) where boot.isEmpty:
+            let found = session.sessionID.isEmpty ? environment.loginSession(of: session.userID) : nil
+            return .untilLogout(found ?? session, bootSession: environment.bootSession)
+        case let .untilRestart(boot) where boot.isEmpty:
+            return .untilRestart(bootSession: environment.bootSession)
+        default:
+            return lifetime
         }
     }
 

@@ -1,7 +1,8 @@
+import Charts
 import GuardDogKit
 import SwiftUI
 
-/// The inspector: what's chosen in the list, card by card. With nothing chosen, a summary of everything.
+/// The inspector: what's chosen in the list, card by card. With nothing chosen, a summary of everything shown.
 struct InspectorView: View {
     let app: AppModel
     private var monitor: MonitorModel { app.monitor }
@@ -11,29 +12,10 @@ struct InspectorView: View {
             VStack(alignment: .leading, spacing: 12) {
                 if monitor.sidebar.isRules {
                     RulesInspector(app: app)
+                } else if let selection = monitor.selection, let node = monitor.node(for: selection) {
+                    SelectionCards(app: app, node: node)
                 } else {
-                    switch monitor.selection {
-                    case let .app(id)?:
-                        if let summary = monitor.app(id) {
-                            AppCards(app: summary, flows: monitor.flows(for: .app(id)))
-                            RuleCards(app: app, title: "Rules for this app", rules: app.state.rules(about: summary.identity).map { ($0, false) },
-                                      verdicts: summary.verdicts)
-                        } else {
-                            summary
-                        }
-                    case let .host(appID, hostID)?:
-                        if let summary = monitor.app(appID), let host = monitor.host(app: appID, host: hostID) {
-                            let selection = MonitorSelection.host(app: appID, host: hostID)
-                            HostCards(app: summary, host: host, flows: monitor.flows(for: selection))
-                            let matches = monitor.latestFacts(for: selection).map { app.state.matchingRules($0) } ?? []
-                            RuleCards(app: app, title: "Rules that apply", rules: matches.enumerated().map { ($1.rule, $0 == 0) },
-                                      verdicts: host.verdicts)
-                        } else {
-                            summary
-                        }
-                    case nil:
-                        summary
-                    }
+                    MonitorSummary(app: app)
                 }
             }
             .padding(12)
@@ -41,69 +23,274 @@ struct InspectorView: View {
         .background(Theme.canvas)
         .accessibilityLabel("Inspector")
     }
+}
 
-    private var summary: some View {
-        let busiest = monitor.allApps.sorted { $0.sent + $0.received > $1.sent + $1.received }.prefix(5)
-        return VStack(alignment: .leading, spacing: 12) {
-            InspectorCard(title: "Everything") {
-                PropertyRow(label: "Apps", value: "\(monitor.allApps.count)")
-                PropertyRow(label: "Connections", value: "\(monitor.connectionCount) (\(monitor.totals.open) open)")
-                if case let .running(status) = app.setup.state, status.connectionsDenied > 0 {
-                    PropertyRow(label: "Denied", value: "\(status.connectionsDenied) since the filter started", tint: Theme.denied)
-                }
+/// Everything the list shows: totals, the busiest apps, domains and countries, and what needs attention.
+private struct MonitorSummary: View {
+    let app: AppModel
+    private var monitor: MonitorModel { app.monitor }
+
+    var body: some View {
+        let hosts = monitor.hosts
+        let denied = hosts.reduce(0) { $0 + $1.verdicts.denied }
+        let incoming = hosts.filter { $0.direction == .incoming }.reduce(0) { $0 + $1.totalConnections }
+        let busiest = monitor.apps.sorted { $0.sent + $0.received > $1.sent + $1.received }.prefix(5)
+        let domains = Self.top(hosts) { $0.domain }
+        let countries = Self.top(hosts.filter { $0.geo?.country != nil }) { $0.geo?.country ?? "" }
+        VStack(alignment: .leading, spacing: 12) {
+            InspectorCard(title: monitor.showsHistory ? "Everything shown" : "Everything now") {
+                PropertyRow(label: "Time", value: monitor.showsHistory ? MonitorChartPanel.describe(monitor.timeRange) : "The last hour, live")
+                PropertyRow(label: "Apps", value: "\(monitor.apps.count)")
+                PropertyRow(label: "Connections", value: monitor.showsHistory ? "\(monitor.connectionCount)"
+                                                                               : "\(monitor.connectionCount) (\(monitor.totals.open) open)")
+                PropertyRow(label: "Sent", value: ByteText.string(monitor.totals.sent), tint: Theme.textPrimary)
+                PropertyRow(label: "Received", value: ByteText.string(monitor.totals.received))
+                if denied > 0 { PropertyRow(label: "Denied", value: denied == 1 ? "1 connection" : "\(denied) connections", tint: Theme.denied) }
+                if incoming > 0 { PropertyRow(label: "Incoming", value: incoming == 1 ? "1 connection" : "\(incoming) connections") }
                 if !app.state.alerts.isEmpty {
                     PropertyRow(label: "Waiting", value: "\(app.state.alerts.count) to answer", tint: Theme.accentText)
                 }
                 if app.state.reviewCount > 0 {
                     PropertyRow(label: "To review", value: app.state.reviewCount == 1 ? "1 rule" : "\(app.state.reviewCount) rules", tint: Theme.toReview)
                 }
-                PropertyRow(label: "Sent", value: ByteText.string(monitor.totals.sent), tint: Theme.textPrimary)
-                PropertyRow(label: "Received", value: ByteText.string(monitor.totals.received))
             }
             if !busiest.isEmpty {
-                InspectorCard(title: "Most traffic") {
+                InspectorCard(title: "Most traffic: apps") {
                     ForEach(Array(busiest), id: \.id) { app in
-                        HStack(spacing: 8) {
+                        TopLine(title: app.identity.displayName, bytes: app.sent + app.received) {
                             Image(nsImage: AppIcons.icon(for: app.identity)).resizable().frame(width: 16, height: 16)
-                            Text(app.identity.displayName).font(.gd(12)).lineLimit(1)
-                            Spacer()
-                            Text(ByteText.string(app.sent + app.received)).font(.gd(11.5)).foregroundStyle(Theme.textSecondary).monospacedDigit()
                         }
-                        .accessibilityElement(children: .combine)
                     }
                 }
             }
-            Text("Choose an app or a host to see more about it.")
+            if !domains.isEmpty {
+                InspectorCard(title: "Most traffic: domains") {
+                    ForEach(domains, id: \.0) { domain, bytes in
+                        TopLine(title: DomainName.unicode(domain), bytes: bytes) {
+                            Image(systemName: "globe").foregroundStyle(Theme.icon).frame(width: 16, height: 16)
+                        }
+                    }
+                }
+            }
+            if !countries.isEmpty {
+                InspectorCard(title: "Most traffic: countries") {
+                    ForEach(countries, id: \.0) { code, bytes in
+                        TopLine(title: Countries.name(code), bytes: bytes) {
+                            Text(Countries.flag(code)).frame(width: 16, height: 16)
+                        }
+                    }
+                }
+            }
+            Text("Choose an app, a domain or a host to see more about it.")
                 .font(.gd(11.5))
                 .foregroundStyle(Theme.textTertiary)
                 .padding(.horizontal, 4)
         }
     }
+
+    /// The five busiest by some key, with their bytes.
+    static func top(_ hosts: [HostSummary], by key: (HostSummary) -> String) -> [(String, UInt64)] {
+        var totals: [String: UInt64] = [:]
+        for host in hosts { totals[key(host), default: 0] += host.sent + host.received }
+        return totals.filter { !$0.key.isEmpty && $0.value > 0 }
+            .sorted { $0.value > $1.value || ($0.value == $1.value && $0.key < $1.key) }
+            .prefix(5).map { ($0.key, $0.value) }
+    }
+}
+
+/// A line of a "most traffic" card: an icon, a name and its bytes.
+private struct TopLine<Icon: View>: View {
+    let title: String
+    let bytes: UInt64
+    @ViewBuilder let icon: () -> Icon
+
+    var body: some View {
+        HStack(spacing: 8) {
+            icon().accessibilityHidden(true)
+            Text(title).font(.gd(12)).lineLimit(1).truncationMode(.middle)
+            Spacer()
+            Text(ByteText.string(bytes)).font(.gd(11.5)).foregroundStyle(Theme.textSecondary).monospacedDigit()
+        }
+        .accessibilityElement(children: .combine)
+    }
+}
+
+/// What's chosen: an app, a domain, a country, a group or a host.
+private struct SelectionCards: View {
+    let app: AppModel
+    let node: TrafficNode
+    private var monitor: MonitorModel { app.monitor }
+
+    var body: some View {
+        switch node.kind {
+        case let .app(key):
+            if let identity = monitor.identity(key) { AppCards(identity: identity, node: node, flows: monitor.flows(for: node.scope)) }
+        case let .host(host):
+            if let identity = monitor.identity(host.app) { HostCards(identity: identity, host: host, flows: monitor.flows(for: node.scope)) }
+        case .domain, .country, .group:
+            GroupCards(node: node, monitor: monitor)
+        }
+        TrafficCard(node: node, chart: monitor.chart, live: !monitor.showsHistory)
+        rules
+    }
+
+    @ViewBuilder private var rules: some View {
+        switch node.kind {
+        case let .app(key):
+            if let identity = monitor.identity(key) {
+                RuleCards(app: app, title: "Rules for this app", rules: app.state.rules(about: identity).map { ($0, false) }, verdicts: node.verdicts)
+            }
+        case .host:
+            let matches = monitor.latestFacts(for: node.scope).map { app.state.matchingRules($0) } ?? []
+            RuleCards(app: app, title: "Rules that apply, first to last", rules: matches.enumerated().map { ($1.rule, $0 == 0) },
+                      verdicts: node.verdicts)
+        default:
+            if node.scope.app != nil {
+                let matches = monitor.latestFacts(for: node.scope).map { app.state.matchingRules($0) } ?? []
+                RuleCards(app: app, title: "Rules that apply, first to last", rules: matches.enumerated().map { ($1.rule, $0 == 0) },
+                          verdicts: node.verdicts)
+            } else {
+                // Several apps: the rules that decided their connections.
+                RuleCards(app: app, title: "Rules that decided", rules: node.verdicts.ruleIDs.compactMap { app.state.rule($0) }.map { ($0, false) },
+                          verdicts: node.verdicts, canMakeRule: node.scope.country == nil)
+            }
+        }
+    }
+}
+
+/// A domain, a country or a group: what it is, and its busiest hosts.
+private struct GroupCards: View {
+    let node: TrafficNode
+    let monitor: MonitorModel
+
+    var body: some View {
+        let hosts = monitor.hosts(in: node.scope).sorted { $0.sent + $0.received > $1.sent + $1.received }
+        HStack(spacing: 10) {
+            header
+            VStack(alignment: .leading, spacing: 2) {
+                Text(title).font(.gd(15, .semibold)).foregroundStyle(Theme.textPrimary).textSelection(.enabled)
+                Text(subtitle(hosts)).font(.gd(11.5)).foregroundStyle(Theme.textSecondary)
+            }
+        }
+        .padding(.horizontal, 4)
+        if case let .domain(domain) = node.kind, DomainName.unicode(domain) != domain {
+            InspectorCard(title: "Domain") {
+                PropertyRow(label: "Shown as", value: DomainName.unicode(domain))
+                PropertyRow(label: "Spelled", value: domain, monospaced: true)
+            }
+        }
+        InspectorCard(title: hosts.count > 6 ? "Busiest hosts" : "Hosts") {
+            ForEach(hosts.prefix(6)) { host in
+                HStack(spacing: 6) {
+                    Circle().fill(host.verdicts.denied > 0 && host.verdicts.allowed == 0 ? Theme.denied : Theme.allowed)
+                        .frame(width: 6, height: 6).accessibilityHidden(true)
+                    Text(DomainName.unicode(host.name)).font(IPAddress(host.name) == nil ? .gd(11.5) : .code(11)).lineLimit(1).truncationMode(.middle)
+                    Spacer(minLength: 4)
+                    Text(ByteText.string(host.sent + host.received)).font(.gd(11)).foregroundStyle(Theme.textSecondary).monospacedDigit()
+                }
+                .accessibilityElement(children: .combine)
+            }
+            if hosts.count > 6 { Text("and \(hosts.count - 6) more").font(.gd(11.5)).foregroundStyle(Theme.textSecondary) }
+        }
+    }
+
+    @ViewBuilder private var header: some View {
+        switch node.kind {
+        case let .country(code) where !code.isEmpty:
+            Text(Countries.flag(code)).font(.system(size: 30)).accessibilityHidden(true)
+        default:
+            Image(systemName: symbol).font(.system(size: 28, weight: .light)).foregroundStyle(Theme.accent).accessibilityHidden(true)
+        }
+    }
+
+    private var symbol: String {
+        switch node.kind {
+        case .group(.incoming): "arrow.down.left.circle"
+        case .group(.localNetwork): "house"
+        case .country: "mappin.slash"
+        default: "globe"
+        }
+    }
+
+    private var title: String {
+        switch node.kind {
+        case let .domain(domain): DomainName.unicode(domain)
+        case let .country(code): code.isEmpty ? "No known place" : Countries.name(code)
+        case let .group(group): group.title
+        default: ""
+        }
+    }
+
+    private func subtitle(_ hosts: [HostSummary]) -> String {
+        let apps = Set(hosts.map(\.app)).count
+        let hostText = hosts.count == 1 ? "1 host" : "\(hosts.count) hosts"
+        if let app = node.scope.app, let identity = monitor.identity(app) { return "\(hostText) reached by \(identity.displayName)" }
+        return apps == 1 ? "\(hostText), 1 app" : "\(hostText), \(apps) apps"
+    }
+}
+
+/// What's chosen's traffic: a small chart of the page shown, and its totals.
+private struct TrafficCard: View {
+    let node: TrafficNode
+    let chart: [ChartBucket]
+    let live: Bool
+
+    var body: some View {
+        InspectorCard(title: "Traffic") {
+            if chart.contains(where: { $0.counts.sent > 0 || $0.counts.received > 0 }) {
+                Sparkline(buckets: chart).padding(.bottom, 2)
+            }
+            PropertyRow(label: "Connections", value: live ? "\(node.totalConnections) (\(node.openConnections) open)" : "\(node.totalConnections)")
+            PropertyRow(label: "Sent", value: ByteText.string(node.sent), tint: Theme.sent)
+            PropertyRow(label: "Received", value: ByteText.string(node.received), tint: Theme.shieldText)
+            PropertyRow(label: "First seen", value: node.firstSeen.formatted(date: .abbreviated, time: .standard))
+            PropertyRow(label: "Last active", value: live && node.openConnections > 0 ? "Now" : node.lastActivity.formatted(date: .abbreviated, time: .standard))
+        }
+    }
+}
+
+/// Sent above the line, received below, across the chart's page.
+struct Sparkline: View {
+    let buckets: [ChartBucket]
+    var height: CGFloat = 40
+
+    var body: some View {
+        Chart {
+            ForEach(buckets, id: \.start) { bucket in
+                AreaMark(x: .value("Time", bucket.start), y: .value("Bytes", Double(bucket.counts.sent)), series: .value("Way", "Sent"))
+                    .foregroundStyle(Theme.sent.opacity(0.75))
+                    .interpolationMethod(.monotone)
+                AreaMark(x: .value("Time", bucket.start), y: .value("Bytes", -Double(bucket.counts.received)), series: .value("Way", "Received"))
+                    .foregroundStyle(Theme.received.opacity(0.75))
+                    .interpolationMethod(.monotone)
+            }
+        }
+        .chartXAxis(.hidden)
+        .chartYAxis(.hidden)
+        .chartLegend(.hidden)
+        .frame(height: height)
+        .accessibilityLabel("Traffic over time")
+        .accessibilityValue("Sent \(ByteText.string(buckets.reduce(0) { $0 + $1.counts.sent })), received \(ByteText.string(buckets.reduce(0) { $0 + $1.counts.received }))")
+    }
 }
 
 /// An app: who made it and whether its signature proves it, and what it has done.
 private struct AppCards: View {
-    let app: AppSummary
+    let identity: ProcessIdentity
+    let node: TrafficNode
     let flows: [LiveFlow]
 
     var body: some View {
         HStack(spacing: 10) {
-            Image(nsImage: AppIcons.icon(for: app.identity)).resizable().frame(width: 40, height: 40).accessibilityHidden(true)
+            Image(nsImage: AppIcons.icon(for: identity)).resizable().frame(width: 40, height: 40).accessibilityHidden(true)
             VStack(alignment: .leading, spacing: 2) {
-                Text(app.identity.displayName).font(.gd(15, .semibold)).foregroundStyle(Theme.textPrimary)
-                Text(app.identity.signer.title).font(.gd(11.5)).foregroundStyle(app.identity.signer.isTrusted ? Theme.textSecondary : Theme.warning)
+                Text(identity.displayName).font(.gd(15, .semibold)).foregroundStyle(Theme.textPrimary)
+                Text("\(identity.signer.title) · \(node.hostCount == 1 ? "1 host" : "\(node.hostCount) hosts")")
+                    .font(.gd(11.5)).foregroundStyle(identity.signer.isTrusted ? Theme.textSecondary : Theme.warning)
             }
         }
         .padding(.horizontal, 4)
-        IdentityCard(title: "App", identity: app.identity)
-        InspectorCard(title: "Traffic") {
-            PropertyRow(label: "Connections", value: "\(app.totalConnections) (\(app.openConnections) open)")
-            PropertyRow(label: "Hosts", value: "\(app.hosts.count)")
-            PropertyRow(label: "Sent", value: ByteText.string(app.sent))
-            PropertyRow(label: "Received", value: ByteText.string(app.received))
-            PropertyRow(label: "First seen", value: app.firstSeen.formatted(date: .abbreviated, time: .standard))
-            PropertyRow(label: "Last active", value: app.openConnections > 0 ? "Now" : app.lastActivity.formatted(date: .abbreviated, time: .standard))
-        }
+        IdentityCard(title: "App", identity: identity)
         let helpers = Set(flows.compactMap(\.facts.via)).sorted { $0.displayName < $1.displayName }
         ForEach(helpers, id: \.key) { helper in
             IdentityCard(title: "Connects through", identity: helper)
@@ -113,50 +300,51 @@ private struct AppCards: View {
 
 /// A host: where it is, how the app reached it, and the connections to it.
 private struct HostCards: View {
-    let app: AppSummary
+    let identity: ProcessIdentity
     let host: HostSummary
     let flows: [LiveFlow]
 
     var body: some View {
         HStack(spacing: 10) {
-            Image(systemName: host.direction == .incoming ? "arrow.down.left.circle" : "globe")
+            Image(systemName: host.direction == .incoming ? "arrow.down.left.circle" : (host.scope == .localNetwork ? "house" : "globe"))
                 .font(.system(size: 28, weight: .light))
                 .foregroundStyle(Theme.accent)
                 .accessibilityHidden(true)
             VStack(alignment: .leading, spacing: 2) {
-                Text(host.name).font(.gd(15, .semibold)).foregroundStyle(Theme.textPrimary).textSelection(.enabled)
-                Text(host.direction == .incoming ? "Connected to \(app.identity.displayName)" : "Reached by \(app.identity.displayName)")
+                Text(DomainName.unicode(host.name)).font(.gd(15, .semibold)).foregroundStyle(Theme.textPrimary).textSelection(.enabled)
+                Text(host.direction == .incoming ? "Connected to \(identity.displayName)" : "Reached by \(identity.displayName)")
                     .font(.gd(11.5)).foregroundStyle(Theme.textSecondary)
             }
         }
         .padding(.horizontal, 4)
         InspectorCard(title: "Host") {
             PropertyRow(label: "Name", value: IPAddress(host.name) == nil ? host.name : "Not known")
+            if IPAddress(host.name) == nil, host.domain != host.name { PropertyRow(label: "Domain", value: host.domain) }
             PropertyRow(label: host.addresses.count == 1 ? "Address" : "Addresses", value: host.addresses.joined(separator: "\n"), monospaced: true)
-            PropertyRow(label: "Where", value: Self.scope(host.scope))
+            PropertyRow(label: "Network", value: Self.scope(host.scope))
+            if let geo = host.geo {
+                if let country = geo.country { PropertyRow(label: "Country", value: "\(Countries.flag(country)) \(Countries.name(country))") }
+                if let organization = geo.organization { PropertyRow(label: "Network of", value: organization) }
+                if let asn = geo.asn { PropertyRow(label: "AS number", value: "AS\(asn)", monospaced: true) }
+            }
             PropertyRow(label: "Direction", value: host.direction == .incoming ? "Incoming" : "Outgoing")
             PropertyRow(label: host.ports.count == 1 ? "Port" : "Ports", value: host.ports.map(String.init).joined(separator: ", "), monospaced: true)
             PropertyRow(label: "Protocol", value: host.transports.map(\.title).joined(separator: ", "))
             if !host.viaNames.isEmpty { PropertyRow(label: "Through", value: host.viaNames.joined(separator: "\n")) }
         }
-        InspectorCard(title: "Traffic") {
-            PropertyRow(label: "Connections", value: "\(host.totalConnections) (\(host.openConnections) open)")
-            PropertyRow(label: "Sent", value: ByteText.string(host.sent))
-            PropertyRow(label: "Received", value: ByteText.string(host.received))
-            PropertyRow(label: "First seen", value: host.firstSeen.formatted(date: .abbreviated, time: .standard))
-            PropertyRow(label: "Last active", value: host.openConnections > 0 ? "Now" : host.lastActivity.formatted(date: .abbreviated, time: .standard))
-        }
-        InspectorCard(title: "Latest connections") {
-            ForEach(flows.prefix(8)) { flow in
-                HStack(spacing: 6) {
-                    Circle().fill(flow.isOpen ? Theme.success : Theme.textTertiary).frame(width: 6, height: 6).accessibilityHidden(true)
-                    Text(flow.facts.started.formatted(date: .omitted, time: .standard)).font(.gd(11.5)).monospacedDigit()
-                    Text(flow.facts.remote?.address ?? "").font(.code(11)).foregroundStyle(Theme.textSecondary).lineLimit(1).truncationMode(.middle)
-                    Spacer(minLength: 4)
-                    Text(ByteText.string(flow.sent + flow.received)).font(.gd(11)).foregroundStyle(Theme.textSecondary).monospacedDigit()
+        if !flows.isEmpty {
+            InspectorCard(title: "Latest connections") {
+                ForEach(flows.prefix(8)) { flow in
+                    HStack(spacing: 6) {
+                        Circle().fill(flow.isOpen ? Theme.success : Theme.textTertiary).frame(width: 6, height: 6).accessibilityHidden(true)
+                        Text(flow.facts.started.formatted(date: .omitted, time: .standard)).font(.gd(11.5)).monospacedDigit()
+                        Text(flow.facts.remote?.address ?? "").font(.code(11)).foregroundStyle(Theme.textSecondary).lineLimit(1).truncationMode(.middle)
+                        Spacer(minLength: 4)
+                        Text(ByteText.string(flow.sent + flow.received)).font(.gd(11)).foregroundStyle(Theme.textSecondary).monospacedDigit()
+                    }
+                    .accessibilityElement(children: .combine)
+                    .accessibilityValue(flow.isOpen ? "Open" : "Closed")
                 }
-                .accessibilityElement(children: .combine)
-                .accessibilityValue(flow.isOpen ? "Open" : "Closed")
             }
         }
     }
@@ -197,6 +385,7 @@ private struct RuleCards: View {
     /// The rules, each with whether it's the one that decides.
     let rules: [(Rule, Bool)]
     let verdicts: VerdictTally
+    var canMakeRule = true
 
     var body: some View {
         InspectorCard(title: title) {
@@ -213,7 +402,9 @@ private struct RuleCards: View {
             ForEach(rules, id: \.0.id) { rule, decides in
                 RuleLine(app: app, rule: rule, decides: decides)
             }
-            BarButton(title: "New Rule…", symbol: "plus", help: "A new rule, shaped like what’s chosen (⌘N)") { app.actions.newRule() }
+            if canMakeRule {
+                BarButton(title: "New Rule…", symbol: "plus", help: "A new rule, shaped like what’s chosen (⌘N)") { app.actions.newRule() }
+            }
         }
     }
 
@@ -291,6 +482,7 @@ private struct RulesInspector: View {
                 PropertyRow(label: "Allow", value: "\(rules.count { $0.action == .allow })", tint: Theme.allowed)
                 PropertyRow(label: "Deny", value: "\(rules.count { $0.action == .deny })", tint: Theme.denied)
                 PropertyRow(label: "Ask", value: "\(rules.count { $0.action == .ask })")
+                if rules.contains(where: { $0.action == .hide }) { PropertyRow(label: "Hide", value: "\(rules.count { $0.action == .hide })") }
                 PropertyRow(label: "To review", value: "\(app.state.reviewCount)", tint: Theme.toReview)
                 PropertyRow(label: "Temporary", value: "\(app.state.temporaryCount)")
                 PropertyRow(label: "Off", value: "\(rules.count { !$0.isEnabled })")

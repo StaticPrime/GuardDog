@@ -2,14 +2,20 @@ import AppKit
 import GuardDogKit
 import SwiftUI
 
-/// The middle of the window: the update banner, then the connections or the rules, or the setup until the network
-/// filter runs.
-final class MonitorContentController: NSViewController {
+/// The middle of the window: the update banner, then the connections (the chart, the filter bar, the list, and the
+/// drawer with the map or the log) or the rules, or the setup until the network filter runs.
+final class MonitorContentController: NSViewController, NSSplitViewDelegate {
     let app: AppModel
     let list: ConnectionListController
     private let stack = NSStackView()
+    /// The chart and the filter bar, over the list.
+    private var monitorTop: NSHostingView<MonitorTop>?
+    /// The list, with the drawer under it.
+    private let listSplit = NSSplitView()
+    private var drawerHost: NSHostingView<MonitorDrawer>?
     private var setupHost: NSHostingView<SetupView>?
     private(set) var rulesHost: NSHostingView<RulesView>?
+    static let drawerAutosaveName = "GuardDogDrawerSplit"
 
     init(app: AppModel) {
         self.app = app
@@ -31,15 +37,35 @@ final class MonitorContentController: NSViewController {
         header.setContentCompressionResistancePriority(.required, for: .vertical)
         stack.addArrangedSubview(header)
         header.widthAnchor.constraint(equalTo: stack.widthAnchor).isActive = true
+
+        let top = NSHostingView(rootView: MonitorTop(monitor: app.monitor, settings: app.settings))
+        top.sizingOptions = [.intrinsicContentSize]
+        top.setContentHuggingPriority(.required, for: .vertical)
+        top.setContentCompressionResistancePriority(.required, for: .vertical)
+        stack.addArrangedSubview(top)
+        top.widthAnchor.constraint(equalTo: stack.widthAnchor).isActive = true
+        monitorTop = top
+
+        listSplit.isVertical = false
+        listSplit.dividerStyle = .thin
+        listSplit.delegate = self
         addChild(list)
-        stack.addArrangedSubview(list.view)
-        list.view.widthAnchor.constraint(equalTo: stack.widthAnchor).isActive = true
-        list.view.setContentHuggingPriority(.defaultLow, for: .vertical)
+        listSplit.addArrangedSubview(list.view)
+        let drawer = NSHostingView(rootView: MonitorDrawer(monitor: app.monitor, settings: app.settings))
+        drawer.sizingOptions = []
+        listSplit.addArrangedSubview(drawer)
+        drawerHost = drawer
+        listSplit.setHoldingPriority(.defaultLow, forSubviewAt: 0)
+        listSplit.setHoldingPriority(.defaultHigh, forSubviewAt: 1)
+        stack.addArrangedSubview(listSplit)
+        listSplit.widthAnchor.constraint(equalTo: stack.widthAnchor).isActive = true
+        listSplit.setContentHuggingPriority(.defaultLow, for: .vertical)
         view = stack
         showWhatFits()
         follow(self, read: { controller in
             _ = controller.app.setup.state.isRunning
             _ = controller.app.monitor.sidebar.isRules
+            _ = controller.app.settings.drawer
         }, changed: { $0.showWhatFits() })
     }
 
@@ -47,7 +73,8 @@ final class MonitorContentController: NSViewController {
     private func showWhatFits() {
         let running = app.setup.state.isRunning
         let rules = running && app.monitor.sidebar.isRules
-        list.view.isHidden = !running || rules
+        listSplit.isHidden = !running || rules
+        monitorTop?.isHidden = !running || rules
         if running {
             setupHost?.removeFromSuperview()
             setupHost = nil
@@ -60,6 +87,37 @@ final class MonitorContentController: NSViewController {
             rulesHost?.removeFromSuperview()
             rulesHost = nil
         }
+        showDrawer(app.settings.drawer)
+    }
+
+    private var drawerHeight: CGFloat = 260
+
+    /// Opens the drawer at the map or the log, or closes it.
+    private func showDrawer(_ tab: DrawerTab?) {
+        guard let drawerHost else { return }
+        app.monitor.logVisible = tab == .log && !listSplit.isHidden
+        let open = tab != nil
+        guard open == drawerHost.isHidden || listSplit.bounds.height == 0 else { return }
+        if !open, !drawerHost.isHidden { drawerHeight = max(140, drawerHost.frame.height) }
+        drawerHost.isHidden = !open
+        listSplit.adjustSubviews()
+        if open {
+            listSplit.layoutSubtreeIfNeeded()
+            let height = listSplit.bounds.height
+            if height > 0 { listSplit.setPosition(max(120, height - drawerHeight), ofDividerAt: 0) }
+        }
+    }
+
+    func splitView(_ splitView: NSSplitView, constrainMinCoordinate proposedMinimumPosition: CGFloat, ofSubviewAt dividerIndex: Int) -> CGFloat {
+        max(proposedMinimumPosition, 120)
+    }
+
+    func splitView(_ splitView: NSSplitView, constrainMaxCoordinate proposedMaximumPosition: CGFloat, ofSubviewAt dividerIndex: Int) -> CGFloat {
+        min(proposedMaximumPosition, splitView.bounds.height - 120)
+    }
+
+    func splitView(_ splitView: NSSplitView, shouldHideDividerAt dividerIndex: Int) -> Bool {
+        drawerHost?.isHidden ?? true
     }
 
     private func add<V: View>(_ host: NSHostingView<V>) -> NSHostingView<V> {
@@ -67,6 +125,29 @@ final class MonitorContentController: NSViewController {
         host.widthAnchor.constraint(equalTo: stack.widthAnchor).isActive = true
         host.setContentHuggingPriority(.defaultLow, for: .vertical)
         return host
+    }
+}
+
+/// The chart and the filter bar.
+struct MonitorTop: View {
+    let monitor: MonitorModel
+    let settings: AppSettings
+
+    var body: some View {
+        VStack(spacing: 0) {
+            MonitorChartPanel(monitor: monitor)
+            MonitorFilterBar(monitor: monitor, settings: settings)
+            if let problem = monitor.historyProblem, monitor.showsHistory {
+                HStack(spacing: 6) {
+                    Image(systemName: "exclamationmark.triangle.fill").foregroundStyle(Theme.warning)
+                    Text("The history couldn’t be read: \(problem)").font(.gd(11.5)).foregroundStyle(Theme.textSecondary)
+                    Spacer()
+                }
+                .padding(.horizontal, 14)
+                .frame(height: 26)
+                .background(Theme.bar)
+            }
+        }
     }
 }
 
@@ -86,7 +167,7 @@ struct MonitorHeader: View {
                     Spacer(minLength: 8)
                     TrafficFigure(symbol: "arrow.up", label: "Sent", bytes: monitor.totals.sent, color: Theme.sent)
                     TrafficFigure(symbol: "arrow.down", label: "Received", bytes: monitor.totals.received, color: Theme.received)
-                    Text("\(monitor.totals.open) open")
+                    Text(openText)
                         .font(.gd(12))
                         .foregroundStyle(Theme.textSecondary)
                         .monospacedDigit()
@@ -102,9 +183,13 @@ struct MonitorHeader: View {
     private var title: String {
         switch monitor.sidebar {
         case .allConnections: monitor.search.isEmpty ? "All Connections" : "Matching “\(monitor.search)”"
-        case let .app(id): monitor.app(id)?.identity.displayName ?? "All Connections"
+        case let .app(id): monitor.app(id)?.identity.displayName ?? monitor.identity(id)?.displayName ?? "All Connections"
         case let .rules(scope): scope.title
         }
+    }
+
+    private var openText: String {
+        monitor.showsHistory ? "\(monitor.connectionCount) connections" : "\(monitor.totals.open) open"
     }
 }
 
@@ -122,12 +207,5 @@ struct TrafficFigure: View {
         }
         .accessibilityElement(children: .combine)
         .accessibilityLabel("\(label) \(ByteText.string(bytes))")
-    }
-}
-
-/// Amounts of data as people read them: "1.2 MB".
-enum ByteText {
-    static func string(_ bytes: UInt64) -> String {
-        bytes == 0 ? "–" : ByteCountFormatter.string(fromByteCount: Int64(clamping: bytes), countStyle: .file)
     }
 }

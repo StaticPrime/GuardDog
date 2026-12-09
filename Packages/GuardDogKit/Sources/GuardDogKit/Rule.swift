@@ -6,12 +6,16 @@ import Foundation
 /// What a rule does with the connections it matches.
 public enum RuleAction: String, Codable, Sendable, CaseIterable {
     case allow, deny, ask
+    /// Decides nothing: the connections it covers are decided by the other rules as usual, and kept out of the
+    /// history and the Monitor.
+    case hide
 
     public var title: String {
         switch self {
         case .allow: "Allow"
         case .deny: "Deny"
         case .ask: "Ask"
+        case .hide: "Hide"
         }
     }
 }

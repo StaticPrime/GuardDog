@@ -355,3 +355,73 @@ struct RuleStoreTests {
         #expect(rule.id == id && rule.action == .deny && rule.remote == .any && rule.isEnabled && rule.lifetime == .forever)
     }
 }
+
+/// Hide rules: they decide nothing, and keep connections out of the history and the Monitor.
+struct HideRuleTests {
+    typealias F = RuleFixtures
+
+    @Test("a Hide rule never decides: catches it winning over an Allow or Deny")
+    func decidesNothing() throws {
+        let hide = F.rule(.any, .domains(["example.com"]), action: .hide, priority: .high)
+        let deny = F.rule(.program(ProgramMatch(identity: F.safari)), .any, action: .deny)
+        let rules = CompiledRules([hide, deny])
+        #expect(rules.decide(F.flow())?.rule.id == deny.id)
+        #expect(rules.matching(F.flow()).map(\.rule.id) == [deny.id])
+        #expect(CompiledRules([hide]).decide(F.flow()) == nil)
+    }
+
+    @Test("a Hide rule covers what it names, while it's enabled and lasts")
+    func hides() {
+        let hide = F.rule(.any, .domains(["example.com"]), action: .hide)
+        var disabled = F.rule(.program(ProgramMatch(identity: F.terminal)), .any, action: .hide)
+        disabled.isEnabled = false
+        let rules = CompiledRules([hide, disabled])
+        #expect(rules.hides(F.flow(host: "cdn.example.com")))
+        #expect(!rules.hides(F.flow(host: "example.org")))
+        #expect(!rules.hides(F.flow(app: F.terminal, host: "example.org")))
+        #expect(!rules.hides(F.flow(host: "cdn.example.com")) { _ in false })
+        #expect(rules.hidingRules(F.flow(host: "www.example.com")).map(\.id) == [hide.id])
+    }
+
+    @Test("the filter keeps deciding as usual for hidden connections, and says they're hidden")
+    func coreHides() {
+        let core = FilterCore(rules: [F.rule(.any, .hosts(["www.example.com"]), action: .hide)], settings: FilterSettings(mode: .denySilently),
+                              environment: FixedEnvironment(bootSession: "boot-1", sessions: [:]), clock: { F.t0 })
+        #expect(core.hides(F.flow()))
+        if case .deny = core.decide(F.flow(), presenter: nil) {} else { Issue.record("denied silently, as with no Hide rule") }
+    }
+}
+
+/// What phase 3 added to the messages and settings.
+struct HistoryMessageTests {
+    @Test("history questions and answers round-trip")
+    func roundTrips() throws {
+        let interval = DateInterval(start: Date(timeIntervalSince1970: 1_700_000_000), duration: 3_600)
+        let key = HostKey(app: RuleFixtures.safari.key, direction: .outgoing, name: "www.example.com")
+        let requests: [FilterRequest] = [.history(HistoryQuery(interval: interval, scope: HistoryScope(apps: ["a"]))),
+                                         .chart(ChartQuery(interval: interval, step: 60, scope: HistoryScope(hosts: [key]))),
+                                         .log(LogQuery(interval: interval, limit: 50)), .forgetHistory(.everything)]
+        for request in requests {
+            #expect(try XPCCodec.decode(FilterRequest.self, from: XPCCodec.encode(request)) == request)
+        }
+        let host = HistoryHost(key: key, app: RuleFixtures.safari, addresses: ["192.0.2.1"], ports: [443], transports: [.tcp], viaNames: [],
+                               counts: HistoryCounts(sent: 1, received: 2, connections: 3, denied: 1), ruleIDs: [UUID()],
+                               firstSeen: interval.start, lastActivity: interval.end)
+        let responses: [FilterResponse] = [.history([host]), .chart([ChartBucket(start: interval.start, counts: host.counts)]), .log([])]
+        for response in responses {
+            #expect(try XPCCodec.decode(FilterResponse.self, from: XPCCodec.encode(response)) == response)
+        }
+    }
+
+    @Test("settings from before the history kept it a month; a found name says where it came from")
+    func settingsAndNames() throws {
+        let old = Data(#"{"mode":"ask","filterSwitch":{"on":{}},"fallback":"deny"}"#.utf8)
+        let settings = try JSONDecoder().decode(FilterSettings.self, from: old)
+        #expect(settings.historyRetention == .month && settings.mode == .ask)
+        var facts = RuleFixtures.flow(host: nil)
+        #expect(facts.hostnameSource == nil)
+        facts = FlowFacts(id: facts.id, started: facts.started, direction: facts.direction, transport: facts.transport, remote: facts.remote,
+                          local: facts.local, remoteHostname: "www.example.com", app: facts.app, via: facts.via, pid: facts.pid, hostnameSource: .tls)
+        #expect(try JSONDecoder().decode(FlowFacts.self, from: JSONEncoder().encode(facts)).hostnameSource == .tls)
+    }
+}

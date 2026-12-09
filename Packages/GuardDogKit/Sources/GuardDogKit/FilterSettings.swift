@@ -125,10 +125,12 @@ public struct FilterSettings: Codable, Hashable, Sendable {
     public var autoAnswer: AutoAnswer?
     /// Whether the person has chosen a mode yet (GuardDog asks once, when its filter first runs).
     public var hasChosenMode: Bool
+    /// How long the history of connections is kept.
+    public var historyRetention: HistoryRetention
 
     public init(mode: FilterMode = .allowSilently, filterSwitch: FilterSwitch = .on, fallback: FallbackAction = .allow,
                 defaultLifetime: AlertLifetime = .forever, defaultRemote: AlertRemoteDefault = .domain, autoAnswer: AutoAnswer? = nil,
-                hasChosenMode: Bool = false) {
+                hasChosenMode: Bool = false, historyRetention: HistoryRetention = .month) {
         self.mode = mode
         self.filterSwitch = filterSwitch
         self.fallback = fallback
@@ -136,10 +138,11 @@ public struct FilterSettings: Codable, Hashable, Sendable {
         self.defaultRemote = defaultRemote
         self.autoAnswer = autoAnswer
         self.hasChosenMode = hasChosenMode
+        self.historyRetention = historyRetention
     }
 
     private enum CodingKeys: String, CodingKey {
-        case mode, filterSwitch, fallback, defaultLifetime, defaultRemote, autoAnswer, hasChosenMode
+        case mode, filterSwitch, fallback, defaultLifetime, defaultRemote, autoAnswer, hasChosenMode, historyRetention
     }
 
     /// Reads settings kept by an earlier version too: what it didn't keep takes its default.
@@ -153,5 +156,6 @@ public struct FilterSettings: Codable, Hashable, Sendable {
         defaultRemote = (try? values.decodeIfPresent(AlertRemoteDefault.self, forKey: .defaultRemote)) ?? defaults.defaultRemote
         autoAnswer = try? values.decodeIfPresent(AutoAnswer.self, forKey: .autoAnswer)
         hasChosenMode = (try? values.decodeIfPresent(Bool.self, forKey: .hasChosenMode)) ?? defaults.hasChosenMode
+        historyRetention = (try? values.decodeIfPresent(HistoryRetention.self, forKey: .historyRetention)) ?? defaults.historyRetention
     }
 }

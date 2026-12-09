@@ -223,7 +223,7 @@ public struct RuleRank: Comparable, Sendable {
         action = switch rule.action {
         case .deny: 2
         case .ask: 1
-        case .allow: 0
+        case .allow, .hide: 0
         }
         created = rule.created
         id = rule.id

@@ -23,12 +23,21 @@ public struct CompiledRules: Sendable {
         var isEmpty: Bool { hosts.isEmpty && domains.isEmpty && addresses.isEmpty && ranges.isEmpty && others.isEmpty }
     }
 
-    /// By the program's key (`ProcessIdentity.key`).
-    private var byKey: [String: Bucket] = [:]
-    /// By the program's path, for rules that don't check its signature.
-    private var byPath: [String: Bucket] = [:]
-    /// Rules about any process, signed processes, or macOS.
-    private var general = Bucket()
+    /// Rules filed by the programs they're about.
+    private struct Index: Sendable {
+        /// By the program's key (`ProcessIdentity.key`).
+        var byKey: [String: Bucket] = [:]
+        /// By the program's path, for rules that don't check its signature.
+        var byPath: [String: Bucket] = [:]
+        /// Rules about any process, signed processes, or macOS.
+        var general = Bucket()
+        var isEmpty = true
+    }
+
+    /// The rules that decide: Allow, Deny and Ask.
+    private var deciding = Index()
+    /// Hide rules, which decide nothing: they keep connections out of the history and the Monitor.
+    private var hiding = Index()
 
     /// Files the enabled rules; disabled ones are kept in `rules` but never match.
     public init(_ rules: [Rule]) {
@@ -41,14 +50,23 @@ public struct CompiledRules: Sendable {
         rules.append(contentsOf: new)
         for (offset, rule) in new.enumerated() where rule.isEnabled {
             let index = Int32(start + offset)
-            switch rule.process {
-            case let .program(program) where program.checksIdentity:
-                Self.file(rule, index, into: &byKey[program.identity.key, default: Bucket()])
-            case let .program(program):
-                Self.file(rule, index, into: &byPath[program.identity.path, default: Bucket()])
-            default:
-                Self.file(rule, index, into: &general)
+            if rule.action == .hide {
+                Self.file(rule, index, into: &hiding)
+            } else {
+                Self.file(rule, index, into: &deciding)
             }
+        }
+    }
+
+    private static func file(_ rule: Rule, _ index: Int32, into rules: inout Index) {
+        rules.isEmpty = false
+        switch rule.process {
+        case let .program(program) where program.checksIdentity:
+            file(rule, index, into: &rules.byKey[program.identity.key, default: Bucket()])
+        case let .program(program):
+            file(rule, index, into: &rules.byPath[program.identity.path, default: Bucket()])
+        default:
+            file(rule, index, into: &rules.general)
         }
     }
 
@@ -73,7 +91,7 @@ public struct CompiledRules: Sendable {
     /// The rule that decides a connection: the best of the enabled rules that match it and still last (`isActive`).
     public func decide(_ facts: FlowFacts, isActive: (Rule) -> Bool = { _ in true }) -> RuleMatch? {
         var best: RuleMatch?
-        forEachCandidate(facts) { index, score in
+        forEachCandidate(facts, in: deciding) { index, score in
             let rule = rules[Int(index)]
             guard Self.matchesBesidesRemote(rule, facts), isActive(rule) else { return }
             let rank = RuleRank(rule: rule, remoteScore: score)
@@ -85,7 +103,7 @@ public struct CompiledRules: Sendable {
     /// Every enabled rule that matches a connection and still lasts, the one that decides first.
     public func matching(_ facts: FlowFacts, isActive: (Rule) -> Bool = { _ in true }) -> [RuleMatch] {
         var found: [Int32: RuleMatch] = [:]
-        forEachCandidate(facts) { index, score in
+        forEachCandidate(facts, in: deciding) { index, score in
             let rule = rules[Int(index)]
             guard Self.matchesBesidesRemote(rule, facts), isActive(rule) else { return }
             let rank = RuleRank(rule: rule, remoteScore: score)
@@ -95,6 +113,29 @@ public struct CompiledRules: Sendable {
         return found.values.sorted { $1.rank < $0.rank }
     }
 
+    /// Whether an enabled Hide rule that still lasts covers a connection: it's then kept out of the history and the
+    /// Monitor, though it's still decided as usual.
+    public func hides(_ facts: FlowFacts, isActive: (Rule) -> Bool = { _ in true }) -> Bool {
+        guard !hiding.isEmpty else { return false }
+        var found = false
+        forEachCandidate(facts, in: hiding) { index, _ in
+            guard !found else { return }
+            let rule = rules[Int(index)]
+            if Self.matchesBesidesRemote(rule, facts), isActive(rule) { found = true }
+        }
+        return found
+    }
+
+    /// The Hide rules that cover a connection.
+    public func hidingRules(_ facts: FlowFacts, isActive: (Rule) -> Bool = { _ in true }) -> [Rule] {
+        var found: [Int32] = []
+        forEachCandidate(facts, in: hiding) { index, _ in
+            let rule = rules[Int(index)]
+            if !found.contains(index), Self.matchesBesidesRemote(rule, facts), isActive(rule) { found.append(index) }
+        }
+        return found.map { rules[Int($0)] }
+    }
+
     private static func matchesBesidesRemote(_ rule: Rule, _ facts: FlowFacts) -> Bool {
         rule.direction.matches(facts.direction) && (rule.transport == nil || rule.transport == facts.transport)
             && rule.ports.contains(facts.servicePort) && rule.process.matches(app: facts.app, via: facts.via)
@@ -102,12 +143,12 @@ public struct CompiledRules: Sendable {
 
     /// Calls `body` with each rule that could match the connection's other end, and the score of the entry that does.
     /// A rule may come more than once (a host under two of its domains), each time with its score.
-    private func forEachCandidate(_ facts: FlowFacts, _ body: (Int32, Int) -> Void) {
+    private func forEachCandidate(_ facts: FlowFacts, in index: Index, _ body: (Int32, Int) -> Void) {
         let host = facts.remoteHostname
         let address = facts.remoteAddress
-        var buckets: [Bucket] = [general]
-        if let bucket = byKey[facts.app.key] { buckets.append(bucket) }
-        if !facts.app.path.isEmpty, let bucket = byPath[facts.app.path] { buckets.append(bucket) }
+        var buckets: [Bucket] = [index.general]
+        if let bucket = index.byKey[facts.app.key] { buckets.append(bucket) }
+        if !facts.app.path.isEmpty, let bucket = index.byPath[facts.app.path] { buckets.append(bucket) }
         for bucket in buckets {
             if let host {
                 for index in bucket.hosts[host] ?? [] { body(index, RemoteScore.exact) }

@@ -5,8 +5,10 @@ public enum DomainName {
     /// The domain a name belongs to, the part someone registered: "www.example.com" → "example.com",
     /// "news.bbc.co.uk" → "bbc.co.uk". A name with no dot, or one that is itself a public suffix, is its own domain.
     ///
-    /// The suffixes are a short built-in list of the common ones under which names are registered at the third level.
+    /// The suffixes come from the Public Suffix List when it's been loaded (`PublicSuffixList.current`), else from a
+    /// short built-in list of the common ones under which names are registered at the third level.
     public static func registrable(_ host: String) -> String {
+        if let list = PublicSuffixList.current { return list.registrable(host) }
         let labels = host.split(separator: ".").map(String.init)
         guard labels.count > 2 else { return host }
         let lastTwo = labels.suffix(2).joined(separator: ".")
@@ -83,6 +85,47 @@ enum Punycode {
         var result = ""
         result.unicodeScalars.append(contentsOf: output)
         return result
+    }
+
+    /// Writes one label in Punycode, without the "xn--" prefix.
+    static func encode(_ input: String) -> String? {
+        let scalars = input.unicodeScalars.map { Int($0.value) }
+        var output = scalars.filter { $0 < 0x80 }.compactMap(UnicodeScalar.init).map(Character.init).map(String.init).joined()
+        let basicCount = output.count
+        var handled = basicCount
+        if basicCount > 0 { output += "-" }
+        var n = initialN, delta = 0, bias = initialBias
+        while handled < scalars.count {
+            guard let m = scalars.filter({ $0 >= n }).min() else { return nil }
+            let (step, overflow) = (m - n).multipliedReportingOverflow(by: handled + 1)
+            guard !overflow else { return nil }
+            delta += step
+            n = m
+            for scalar in scalars {
+                if scalar < n { delta += 1 }
+                guard scalar == n else { continue }
+                var q = delta
+                var k = base
+                while true {
+                    let t = k <= bias ? tMin : (k >= bias + tMax ? tMax : k - bias)
+                    if q < t { break }
+                    output.append(character(t + (q - t) % (base - t)))
+                    q = (q - t) / (base - t)
+                    k += base
+                }
+                output.append(character(q))
+                bias = adapt(delta, handled + 1, handled == basicCount)
+                delta = 0
+                handled += 1
+            }
+            delta += 1
+            n += 1
+        }
+        return output
+    }
+
+    private static func character(_ digit: Int) -> Character {
+        Character(UnicodeScalar(UInt8(digit < 26 ? digit + 0x61 : digit - 26 + 0x30)))
     }
 
     private static func digit(_ scalar: UnicodeScalar) -> Int? {

@@ -48,11 +48,17 @@ public struct VerdictTally: Sendable, Equatable {
     }
 }
 
-/// The connections to one host (or address) from one app, in one direction.
+/// The connections to one host (or address) from one app, in one direction: live ones from the filter's reports, or
+/// past ones from its history.
 public struct HostSummary: Sendable, Equatable, Identifiable {
+    /// The same as `HostKey.id`.
     public var id: String
+    /// The app's key (`ProcessIdentity.key`).
+    public var app: String
     /// The host's name, or its address when its name isn't known.
     public var name: String
+    /// The domain the name belongs to ("example.com" for "www.example.com"); the address itself for an address.
+    public var domain: String
     public var direction: FlowDirection
     public var addresses: [String]
     public var ports: [UInt16]
@@ -68,6 +74,61 @@ public struct HostSummary: Sendable, Equatable, Identifiable {
     public var received: UInt64
     public var firstSeen: Date
     public var lastActivity: Date
+    /// The users whose processes made the connections, when the filter said.
+    public var userIDs: [UInt32] = []
+    /// Where the host's address is (from the location database), filled in by the Monitor.
+    public var geo: GeoInfo?
+
+    public var key: HostKey { HostKey(app: app, direction: direction, name: name) }
+
+    /// Incoming connections, and those to the local network, are grouped on their own under their app.
+    public var group: TrafficGroup? {
+        if direction == .incoming { return .incoming }
+        if let scope, scope != .internet { return .localNetwork }
+        return nil
+    }
+
+    /// The first of its addresses on the internet: the one the location database is asked about.
+    public var internetAddress: String? {
+        addresses.first { IPAddress($0)?.scope == .internet }
+    }
+
+    public init(id: String, app: String, name: String, direction: FlowDirection, addresses: [String], ports: [UInt16],
+                transports: [TransportProtocol], scope: IPAddress.Scope?, viaNames: [String], verdicts: VerdictTally,
+                openConnections: Int, totalConnections: Int, sent: UInt64, received: UInt64, firstSeen: Date, lastActivity: Date,
+                userIDs: [UInt32] = []) {
+        self.id = id
+        self.app = app
+        self.name = name
+        self.domain = IPAddress(name) == nil ? DomainName.registrable(name) : name
+        self.direction = direction
+        self.addresses = addresses
+        self.ports = ports
+        self.transports = transports
+        self.scope = scope
+        self.viaNames = viaNames
+        self.verdicts = verdicts
+        self.openConnections = openConnections
+        self.totalConnections = totalConnections
+        self.sent = sent
+        self.received = received
+        self.firstSeen = firstSeen
+        self.lastActivity = lastActivity
+        self.userIDs = userIDs
+    }
+
+    /// A host as the history keeps it.
+    public init(_ history: HistoryHost) {
+        var verdicts = VerdictTally()
+        verdicts.denied = history.counts.denied
+        verdicts.allowed = max(0, history.counts.connections - history.counts.denied)
+        verdicts.ruleIDs = history.ruleIDs
+        self.init(id: history.key.id, app: history.key.app, name: history.key.name, direction: history.key.direction,
+                  addresses: history.addresses, ports: history.ports, transports: history.transports,
+                  scope: history.addresses.compactMap { IPAddress($0)?.scope }.first, viaNames: history.viaNames, verdicts: verdicts,
+                  openConnections: 0, totalConnections: history.counts.connections, sent: history.counts.sent,
+                  received: history.counts.received, firstSeen: history.firstSeen, lastActivity: history.lastActivity)
+    }
 }
 
 /// Everything one app did: its connections, host by host.
@@ -83,6 +144,30 @@ public struct AppSummary: Sendable, Equatable, Identifiable {
     public var received: UInt64
     public var firstSeen: Date
     public var lastActivity: Date
+
+    /// Sums up hosts app by app; `identities` gives each app's program.
+    public static func build(_ hosts: [HostSummary], identities: [String: ProcessIdentity], order: TrafficOrder = .name) -> [AppSummary] {
+        var byApp: [String: [HostSummary]] = [:]
+        for host in hosts { byApp[host.app, default: []].append(host) }
+        let apps = byApp.compactMap { key, hosts -> AppSummary? in
+            guard let identity = identities[key] else { return nil }
+            var verdicts = VerdictTally()
+            var rules = Set<UUID>()
+            for host in hosts {
+                verdicts.allowed += host.verdicts.allowed
+                verdicts.denied += host.verdicts.denied
+                verdicts.waiting += host.verdicts.waiting
+                for rule in host.verdicts.ruleIDs where rules.insert(rule).inserted { verdicts.ruleIDs.append(rule) }
+            }
+            return AppSummary(id: key, identity: identity, hosts: TrafficLedger.sorted(hosts, order), verdicts: verdicts,
+                              openConnections: hosts.reduce(0) { $0 + $1.openConnections },
+                              totalConnections: hosts.reduce(0) { $0 + $1.totalConnections },
+                              sent: hosts.reduce(0) { $0 + $1.sent }, received: hosts.reduce(0) { $0 + $1.received },
+                              firstSeen: hosts.map(\.firstSeen).min() ?? .distantPast,
+                              lastActivity: hosts.map(\.lastActivity).max() ?? .distantPast)
+        }
+        return TrafficLedger.sorted(apps, order)
+    }
 }
 
 /// How the Monitor orders apps and hosts.
@@ -158,6 +243,11 @@ public struct TrafficLedger: Sendable {
 
     public mutating func removeAll() { flows = [:] }
 
+    /// Lets go of the closed connections of some hosts ("Remove from List"); open ones stay, as they're still going.
+    public mutating func forget(_ scope: HistoryScope) {
+        flows = flows.filter { $0.value.isOpen || !scope.contains(HostKey($0.value.facts)) }
+    }
+
     // MARK: Summing up
 
     /// Bytes sent and received, and connections open, across every app.
@@ -165,54 +255,45 @@ public struct TrafficLedger: Sendable {
         flows.values.reduce((0, 0, 0)) { ($0.0 + $1.sent, $0.1 + $1.received, $0.2 + ($1.isOpen ? 1 : 0)) }
     }
 
-    /// The apps and their hosts. With `search`, only what matches it: an app whose name, path or signing identifier
-    /// matches keeps every host; otherwise an app keeps the hosts whose name or address matches, and goes if none do.
-    public func summaries(matching search: String = "", order: TrafficOrder = .name) -> [AppSummary] {
-        let term = search.trimmingCharacters(in: .whitespaces).lowercased()
-        var byApp: [String: [LiveFlow]] = [:]
-        for flow in flows.values { byApp[flow.facts.app.key, default: []].append(flow) }
-        var apps: [AppSummary] = []
-        for (key, appFlows) in byApp {
-            let identity = appFlows.max { $0.facts.started < $1.facts.started }!.facts.app
-            let appMatches = term.isEmpty || Self.matches(identity, term)
-            var byHost: [String: [LiveFlow]] = [:]
-            for flow in appFlows {
-                byHost[flow.facts.direction.rawValue + "|" + flow.facts.remoteName, default: []].append(flow)
-            }
-            var hosts = byHost.map { hostKey, hostFlows in Self.host(key + "|" + hostKey, hostFlows) }
-            if !appMatches {
-                hosts = hosts.filter { host in host.name.lowercased().contains(term) || host.addresses.contains { $0.contains(term) } }
-                if hosts.isEmpty { continue }
-            }
-            let kept = appMatches ? appFlows : appFlows.filter { flow in hosts.contains { $0.name == flow.facts.remoteName && $0.direction == flow.facts.direction } }
-            apps.append(AppSummary(id: key, identity: identity, hosts: Self.sorted(hosts, order), verdicts: VerdictTally(kept),
-                                   openConnections: kept.count { $0.isOpen }, totalConnections: kept.count,
-                                   sent: kept.reduce(0) { $0 + $1.sent }, received: kept.reduce(0) { $0 + $1.received },
-                                   firstSeen: kept.map(\.facts.started).min() ?? .distantPast,
-                                   lastActivity: kept.map(\.lastActivity).max() ?? .distantPast))
+    /// Every host the connections went to, summed up.
+    public func hosts() -> [HostSummary] {
+        var byHost: [String: [LiveFlow]] = [:]
+        for flow in flows.values { byHost[HostKey(flow.facts).id, default: []].append(flow) }
+        return byHost.map { id, flows in Self.host(id, flows) }
+    }
+
+    /// Each app's program, as its newest connection gave it.
+    public var identities: [String: ProcessIdentity] {
+        var newest: [String: FlowFacts] = [:]
+        for flow in flows.values where (newest[flow.facts.app.key]?.started ?? .distantPast) <= flow.facts.started {
+            newest[flow.facts.app.key] = flow.facts
         }
-        return Self.sorted(apps, order)
+        return newest.mapValues(\.app)
     }
 
-    private static func matches(_ identity: ProcessIdentity, _ term: String) -> Bool {
-        identity.displayName.lowercased().contains(term) || identity.path.lowercased().contains(term)
-            || (identity.signingID?.lowercased().contains(term) ?? false)
+    /// The apps and their hosts. With `search` (see `SearchQuery`), only what matches it: an app whose name, path or
+    /// signing identifier matches keeps every host; otherwise an app keeps the hosts that match, and goes if none do.
+    public func summaries(matching search: String = "", order: TrafficOrder = .name) -> [AppSummary] {
+        let identities = identities
+        let filter = MonitorFilter(search: SearchQuery(search))
+        return AppSummary.build(filter.apply(hosts(), identities: identities), identities: identities, order: order)
     }
 
-    private static func host(_ id: String, _ flows: [LiveFlow]) -> HostSummary {
+    static func host(_ id: String, _ flows: [LiveFlow]) -> HostSummary {
         let first = flows[0].facts
         let addresses = Set(flows.compactMap(\.facts.remote?.address))
         let scope = addresses.compactMap { IPAddress($0)?.scope }.first
-        return HostSummary(id: id, name: first.remoteName, direction: first.direction, addresses: addresses.sorted(),
+        return HostSummary(id: id, app: first.app.key, name: first.remoteName, direction: first.direction, addresses: addresses.sorted(),
                            ports: Set(flows.compactMap(\.facts.remote?.port)).sorted(),
                            transports: Set(flows.map(\.facts.transport)).sorted { $0.rawValue < $1.rawValue },
                            scope: scope, viaNames: Set(flows.compactMap(\.facts.via?.displayName)).sorted(), verdicts: VerdictTally(flows),
                            openConnections: flows.count { $0.isOpen }, totalConnections: flows.count,
                            sent: flows.reduce(0) { $0 + $1.sent }, received: flows.reduce(0) { $0 + $1.received },
-                           firstSeen: flows.map(\.facts.started).min()!, lastActivity: flows.map(\.lastActivity).max()!)
+                           firstSeen: flows.map(\.facts.started).min()!, lastActivity: flows.map(\.lastActivity).max()!,
+                           userIDs: Set(flows.compactMap(\.facts.userID)).sorted())
     }
 
-    private static func sorted(_ apps: [AppSummary], _ order: TrafficOrder) -> [AppSummary] {
+    static func sorted(_ apps: [AppSummary], _ order: TrafficOrder) -> [AppSummary] {
         apps.sorted { a, b in
             switch order {
             case .traffic where a.sent + a.received != b.sent + b.received: a.sent + a.received > b.sent + b.received
@@ -223,7 +304,7 @@ public struct TrafficLedger: Sendable {
         }
     }
 
-    private static func sorted(_ hosts: [HostSummary], _ order: TrafficOrder) -> [HostSummary] {
+    static func sorted(_ hosts: [HostSummary], _ order: TrafficOrder) -> [HostSummary] {
         hosts.sorted { a, b in
             switch order {
             case .traffic where a.sent + a.received != b.sent + b.received: a.sent + a.received > b.sent + b.received
@@ -235,7 +316,7 @@ public struct TrafficLedger: Sendable {
     }
 
     /// By name as Finder orders names, then by key so equal names keep one order.
-    private static func byName(_ a: String, _ b: String, _ idA: String, _ idB: String) -> Bool {
+    static func byName(_ a: String, _ b: String, _ idA: String, _ idB: String) -> Bool {
         let result = a.localizedStandardCompare(b)
         return result == .orderedSame ? idA < idB : result == .orderedAscending
     }

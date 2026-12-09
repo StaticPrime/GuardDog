@@ -9,6 +9,11 @@ import SwiftUI
 final class HelperDelegate: NSObject, NSApplicationDelegate {
     let state = FilterState()
     let model = HelperModel()
+    let traffic = HelperTraffic()
+    private(set) var preferences = HelperPreferences.load()
+    private lazy var notifier = HelperNotifier(records: Self.isSample)
+    /// The icon shows red until then, after a connection is denied.
+    private var flashUntil: Date?
     private(set) lazy var alerts = AlertPresenter(state: state, role: .helper) { destination in AppDestination.open(destination) }
     private var statusItem: NSStatusItem?
     private let popover = NSPopover()
@@ -16,7 +21,17 @@ final class HelperDelegate: NSObject, NSApplicationDelegate {
     private var retryDelay: TimeInterval = 2
     private let log = Logger(subsystem: GuardDogBundles.helperIdentifier, category: "Helper")
 
+    private static var isSample: Bool {
+        #if DEBUG
+        HelperDebug.usesSampleData
+        #else
+        false
+        #endif
+    }
+
     func applicationDidFinishLaunching(_ notification: Notification) {
+        // Domains are worked out with the Public Suffix List inside GuardDog's app, which this helper is inside of.
+        if let bundle = Bundle(url: FilterConnection.appBundleURL) { _ = PublicSuffixList.load(from: bundle) }
         let item = NSStatusBar.system.statusItem(withLength: NSStatusItem.squareLength)
         item.button?.target = self
         item.button?.action = #selector(togglePanel(_:))
@@ -24,20 +39,34 @@ final class HelperDelegate: NSObject, NSApplicationDelegate {
         statusItem = item
         popover.behavior = .transient
         popover.animates = true
-        popover.contentViewController = NSHostingController(rootView: HelperPanelView(state: state, model: model, helper: self))
+        popover.contentViewController = NSHostingController(rootView: HelperPanelView(state: state, model: model, traffic: traffic, helper: self))
         follow(self, read: { helper in
             _ = helper.state.settings
             _ = helper.state.alerts
             _ = helper.model.connection
         }, changed: { $0.updateIcon() })
-        updateIcon()
+        applyPreferences()
+        // GuardDog's Settings changed how the helper shows itself.
+        DistributedNotificationCenter.default().addObserver(forName: HelperPreferences.changedNotification, object: nil, queue: .main) { [weak self] _ in
+            MainActor.assumeIsolated { self?.reloadPreferences() }
+        }
         _ = alerts
         connect()
+        let meterTimer = Timer(timeInterval: 1, repeats: true) { [weak self] _ in
+            MainActor.assumeIsolated {
+                guard let self else { return }
+                self.traffic.tick()
+                if self.preferences.iconStyle == .glyphAndMeter { self.updateIcon() }
+            }
+        }
+        RunLoop.main.add(meterTimer, forMode: .common)
         // The filter comes back on after "Off for 5 Minutes" without saying so: the icon looks again every few seconds.
         let timer = Timer(timeInterval: 5, repeats: true) { [weak self] _ in
             MainActor.assumeIsolated {
-                self?.updateIcon()
-                self?.model.forgetOld()
+                guard let self else { return }
+                self.updateIcon()
+                self.model.forgetOld()
+                if self.popover.isShown { self.traffic.refresh(self.link) }
             }
         }
         RunLoop.main.add(timer, forMode: .common)
@@ -67,7 +96,9 @@ final class HelperDelegate: NSObject, NSApplicationDelegate {
         link.onEvents = { [weak self] events in
             guard let self else { return }
             state.apply(events)
+            noticeDenials(events)
             model.apply(events)
+            traffic.apply(events)
         }
         link.onLost = { [weak self] reason in self?.lost(reason) }
         Task {
@@ -99,6 +130,39 @@ final class HelperDelegate: NSObject, NSApplicationDelegate {
         DispatchQueue.main.asyncAfter(deadline: .now() + delay) { [weak self] in self?.connect() }
     }
 
+    // MARK: Preferences
+
+    private func reloadPreferences() {
+        let next = HelperPreferences.load()
+        guard next != preferences else { return }
+        preferences = next
+        applyPreferences()
+    }
+
+    /// The icon shown or hidden, a glyph or a glyph with a meter.
+    private func applyPreferences() {
+        statusItem?.isVisible = preferences.showsIcon
+        statusItem?.length = preferences.iconStyle == .glyphAndMeter ? NSStatusItem.variableLength : NSStatusItem.squareLength
+        updateIcon()
+    }
+
+    /// A denied connection flashes the icon and, if asked for, makes a notification.
+    private func noticeDenials(_ events: [FilterEvent]) {
+        notifier.notice(events, waiting: model.waiting, preferences: preferences)
+        guard preferences.flashesOnDeny, preferences.showsIcon else { return }
+        let denied = events.contains { event in
+            switch event {
+            case let .opened(_, verdict): verdict.action == .denied
+            case let .verdict(id, verdict): verdict.action == .denied && model.waiting[id] != nil
+            default: false
+            }
+        }
+        guard denied, (flashUntil ?? .distantPast) < Date() else { return }
+        flashUntil = Date().addingTimeInterval(0.8)
+        updateIcon()
+        DispatchQueue.main.asyncAfter(deadline: .now() + 0.85) { [weak self] in self?.updateIcon() }
+    }
+
     // MARK: The menu bar
 
     /// The icon: a shield half filled while GuardDog asks, plain while it decides silently, slashed while the filter is
@@ -124,9 +188,15 @@ final class HelperDelegate: NSObject, NSApplicationDelegate {
             symbol = "shield"
             description = "GuardDog: \(settings.mode.title.lowercased())"
         }
-        let image = NSImage(systemSymbolName: symbol, accessibilityDescription: description)
-        image?.isTemplate = true
-        button.image = image
+        if preferences.iconStyle == .glyphAndMeter {
+            button.image = MeterIcon.image(symbol: symbol, description: description, sent: traffic.rate.sent, received: traffic.rate.received)
+        } else {
+            let image = NSImage(systemSymbolName: symbol, accessibilityDescription: description)
+            image?.isTemplate = true
+            button.image = image
+        }
+        let flashing = (flashUntil ?? .distantPast) > Date()
+        button.contentTintColor = flashing ? .systemRed : nil
         button.appearsDisabled = model.connection != .connected
         button.toolTip = description
     }
@@ -136,12 +206,16 @@ final class HelperDelegate: NSObject, NSApplicationDelegate {
         if popover.isShown {
             popover.performClose(sender)
         } else {
+            traffic.refresh(link)
             popover.show(relativeTo: button.bounds, of: button, preferredEdge: .minY)
             popover.contentViewController?.view.window?.makeKey()
         }
     }
 
     func closePanel() { popover.performClose(nil) }
+
+    /// The link to the filter, for debug runs.
+    var currentLink: FilterLink? { link }
 
     /// Opens GuardDog's app somewhere, from the panel.
     func open(_ destination: AppDestination) {
@@ -204,7 +278,7 @@ final class HelperModel {
     var connection: Connection = .connecting
     private(set) var blocked: [Blocked] = []
     /// Connections held for an answer, until they're decided.
-    @ObservationIgnored private var waiting: [UUID: FlowFacts] = [:]
+    @ObservationIgnored private(set) var waiting: [UUID: FlowFacts] = [:]
     static let window: TimeInterval = 5 * 60
 
     /// What the filter remembers, as GuardDog Helper starts: the connections it denied in the last five minutes, and the

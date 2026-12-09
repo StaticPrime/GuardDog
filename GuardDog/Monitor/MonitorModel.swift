@@ -43,52 +43,136 @@ enum RulesScope: String, CaseIterable, Hashable {
     }
 }
 
-/// What the connection list has chosen: an app, or one of its hosts.
-enum MonitorSelection: Hashable {
-    case app(String)
-    case host(app: String, host: String)
+/// What the connection list has chosen: an app, a domain, a country, a group or a host.
+typealias MonitorSelection = TrafficScope
 
-    var appID: String {
+/// How much time the chart shows at once, and how finely.
+enum ChartPage: String, CaseIterable, Hashable {
+    case minute, fiveMinutes, hour, day, week, month, year
+
+    var duration: TimeInterval {
         switch self {
-        case let .app(id), let .host(id, _): id
+        case .minute: 60
+        case .fiveMinutes: 300
+        case .hour: 3_600
+        case .day: 86_400
+        case .week: 7 * 86_400
+        case .month: 30 * 86_400
+        case .year: 364 * 86_400
         }
+    }
+
+    /// One bar of the chart.
+    var step: TimeInterval {
+        switch self {
+        case .minute: 1
+        case .fiveMinutes: 5
+        case .hour: 60
+        case .day: 1_200
+        case .week: 7_200
+        case .month: 43_200
+        case .year: 7 * 86_400
+        }
+    }
+
+    var title: String {
+        switch self {
+        case .minute: "1 Min"
+        case .fiveMinutes: "5 Min"
+        case .hour: "1 Hour"
+        case .day: "1 Day"
+        case .week: "1 Week"
+        case .month: "1 Month"
+        case .year: "1 Year"
+        }
+    }
+
+    /// Whether the live list (the last hour of connections) covers the page when it ends now.
+    var isLive: Bool { duration <= 3_600 }
+
+    /// The page ending at `end` (or now), its end on a step's boundary so the bars stay put as time passes.
+    func interval(endingAt end: Date?, now: Date = Date()) -> DateInterval {
+        let last = end ?? now
+        let aligned = (last.timeIntervalSince1970 / step).rounded(.up) * step
+        let stop = Date(timeIntervalSince1970: aligned)
+        return DateInterval(start: stop.addingTimeInterval(-duration), end: stop)
     }
 }
 
-/// The Monitor: the connections the filter reports, summed up by app and host, as the sidebar, the list and the
-/// inspector show them. Events arrive often; what's shown is worked out again at most twice a second.
+/// The Monitor: the connections the filter reports, live or from its history, filtered by the search and the filter
+/// bar, arranged by app, domain or country, as the sidebar, the list, the chart, the map, the log and the inspector show
+/// them. Events arrive often; what's shown is worked out again at most twice a second.
 @Observable
 @MainActor
 final class MonitorModel {
     /// Every app, whatever the search: the sidebar's list.
     private(set) var allApps: [AppSummary] = []
-    /// The apps the list shows: the sidebar's choice, and what matches the search.
+    /// The apps the list shows: the sidebar's choice, and what passes the filter.
     private(set) var apps: [AppSummary] = []
+    /// The hosts the list shows, with where they are.
+    private(set) var hosts: [HostSummary] = []
+    /// The list's rows, arranged by `grouping`.
+    private(set) var nodes: [TrafficNode] = []
     /// Changes whenever what's shown does, for the AppKit views to reload.
     private(set) var revision = 0
     private(set) var totals: (sent: UInt64, received: UInt64, open: Int) = (0, 0, 0)
+    /// Bytes a second, sent and received, by host id: the live list's meters.
+    private(set) var rates: [String: (sent: Double, received: Double)] = [:]
+    /// The chart's bars for the page shown.
+    private(set) var chart: [ChartBucket] = []
+    /// The log: the connections that started in the time shown, newest first.
+    private(set) var log: [LoggedConnection] = []
+    /// Whether the list shows the history (a past page, a longer one, or a chosen range) rather than live connections.
+    private(set) var showsHistory = false
+    private(set) var isLoadingHistory = false
+    /// Why the history can't be shown, when it can't.
+    private(set) var historyProblem: String?
 
     var search = "" { didSet { if search != oldValue { refreshSoon(immediately: true) } } }
     var order: TrafficOrder = .name { didSet { if order != oldValue { refreshSoon(immediately: true) } } }
-    var sidebar: SidebarItem = .allConnections { didSet { if sidebar != oldValue { refreshSoon(immediately: true) } } }
-    var selection: MonitorSelection?
+    var grouping: TrafficGrouping = .app { didSet { if grouping != oldValue { refreshSoon(immediately: true) } } }
+    var direction: FlowDirection? { didSet { if direction != oldValue { filterChanged() } } }
+    var verdict: VerdictFilter = .all { didSet { if verdict != oldValue { filterChanged() } } }
+    var showsLocalNetwork = true { didSet { if showsLocalNetwork != oldValue { filterChanged() } } }
+    var showsOtherUsers = true { didSet { if showsOtherUsers != oldValue { filterChanged() } } }
+    var sidebar: SidebarItem = .allConnections { didSet { if sidebar != oldValue { filterChanged() } } }
+    var selection: MonitorSelection? { didSet { if selection != oldValue { selectionChanged() } } }
     /// The rules chosen in the Rules list.
     var ruleSelection: Set<UUID> = []
 
+    /// The chart's page, where it ends (nil: now), and the range dragged across it.
+    var page: ChartPage = .fiveMinutes { didSet { if page != oldValue { timeChanged() } } }
+    var pageEnd: Date? { didSet { if pageEnd != oldValue { timeChanged() } } }
+    var chosenRange: DateInterval? { didSet { if chosenRange != oldValue { timeChanged() } } }
+    /// Whether the log is on screen, so it's kept up to date.
+    var logVisible = false { didSet { if logVisible, !oldValue { reloadLog() } } }
+
+    /// How to reach the filter, to ask about its history.
+    @ObservationIgnored var link: FilterLink? { didSet { reloadAll() } }
+    /// Whether a rule is listed under To Review, for the filter bar's To Review.
+    @ObservationIgnored var needsReview: (UUID) -> Bool = { _ in false }
+    @ObservationIgnored let geo: GeoLookup
     @ObservationIgnored private var ledger = TrafficLedger()
+    @ObservationIgnored private var historyHosts: [HostSummary] = []
+    @ObservationIgnored private var historyIdentities: [String: ProcessIdentity] = [:]
+    @ObservationIgnored private var identities: [String: ProcessIdentity] = [:]
     @ObservationIgnored private var refreshScheduled = false
     @ObservationIgnored private var lastRefresh = Date.distantPast
-    @ObservationIgnored private var pruneTimer: Timer?
+    @ObservationIgnored private var timer: Timer?
+    @ObservationIgnored private var ticks = 0
+    @ObservationIgnored private var lastBytes: [String: (sent: UInt64, received: UInt64)] = [:]
+    @ObservationIgnored private var lastRateAt = Date.distantPast
+    @ObservationIgnored private var historyRequest = 0
+    @ObservationIgnored private var chartRequest = 0
+    @ObservationIgnored private var logRequest = 0
 
-    init() {
-        let timer = Timer(timeInterval: 60, repeats: true) { [weak self] _ in
-            MainActor.assumeIsolated {
-                self?.ledger.prune(now: Date())
-                self?.refreshSoon()
-            }
+    init(geo: GeoLookup = GeoLookup(database: nil, map: nil)) {
+        self.geo = geo
+        let timer = Timer(timeInterval: 1, repeats: true) { [weak self] _ in
+            MainActor.assumeIsolated { self?.tick() }
         }
         RunLoop.main.add(timer, forMode: .common)
-        pruneTimer = timer
+        self.timer = timer
     }
 
     // MARK: Taking in what the filter says
@@ -105,8 +189,175 @@ final class MonitorModel {
 
     func clear() {
         ledger.removeAll()
+        historyHosts = []
+        chart = []
+        log = []
         refreshSoon(immediately: true)
     }
+
+    /// Lets go of what's listed about some hosts, as their history is deleted ("Remove from List").
+    func forget(_ scope: HistoryScope) {
+        ledger.forget(scope)
+        historyHosts.removeAll { scope.contains($0.key) }
+        log.removeAll { scope.contains($0.key) }
+        selection = nil
+        refreshSoon(immediately: true)
+        reloadChart()
+    }
+
+    private func tick() {
+        ticks += 1
+        if ticks % 60 == 0 { ledger.prune(now: Date()) }
+        let atNow = pageEnd == nil && chosenRange == nil
+        // The chart moves with time while it shows now: every second for the shortest pages, else less often.
+        if atNow, ticks % (page.step < 60 ? 2 : 10) == 0 { reloadChart() }
+        if logVisible, atNow, ticks % 3 == 0 { reloadLog() }
+        if showsHistory, atNow, ticks % 15 == 0 { reloadHistory() }
+        if !showsHistory { refreshSoon() }
+    }
+
+    // MARK: Time
+
+    /// The time the list, the map and the log cover: the chosen range, else the chart's page.
+    var timeRange: DateInterval {
+        chosenRange ?? page.interval(endingAt: pageEnd)
+    }
+
+    /// Whether the chart can go back a page (the history goes back a year at most).
+    var canGoBack: Bool {
+        page.interval(endingAt: pageEnd).start > Date().addingTimeInterval(-366 * 86_400)
+    }
+
+    func pageBack() {
+        chosenRange = nil
+        pageEnd = page.interval(endingAt: pageEnd).start
+    }
+
+    func pageForward() {
+        chosenRange = nil
+        let next = page.interval(endingAt: pageEnd).end.addingTimeInterval(page.duration)
+        pageEnd = next >= Date() ? nil : next
+    }
+
+    func jumpToNow() {
+        chosenRange = nil
+        pageEnd = nil
+    }
+
+    private func timeChanged() {
+        let history = chosenRange != nil || pageEnd != nil || !page.isLive
+        if history != showsHistory { showsHistory = history }
+        if history { reloadHistory() } else { historyHosts = [] }
+        refreshSoon(immediately: true)
+        reloadChart()
+        reloadLog()
+    }
+
+    private func filterChanged() {
+        refreshSoon(immediately: true)
+        reloadChart()
+        reloadLog()
+    }
+
+    private func selectionChanged() {
+        reloadChart()
+        reloadLog()
+    }
+
+    private func reloadAll() {
+        timeChanged()
+    }
+
+    // MARK: Asking the filter
+
+    func reloadHistory() {
+        guard showsHistory, let link else { return }
+        historyRequest += 1
+        let request = historyRequest
+        let interval = timeRange
+        isLoadingHistory = true
+        Task {
+            let response = try? await link.send(.history(HistoryQuery(interval: interval)))
+            guard request == historyRequest else { return }
+            isLoadingHistory = false
+            switch response {
+            case let .history(found)?:
+                historyProblem = nil
+                historyHosts = found.map(HostSummary.init)
+                for host in found { historyIdentities[host.key.app] = host.app }
+            case let .failure(message)?:
+                historyProblem = message
+                historyHosts = []
+            default:
+                historyProblem = "GuardDog’s network filter didn’t answer."
+            }
+            refreshSoon(immediately: true)
+            // The chart's and the log's scope come from the hosts listed, which have just come.
+            if selection != nil || !search.isEmpty || isFiltered || sidebar != .allConnections {
+                reloadChart()
+                reloadLog()
+            }
+        }
+    }
+
+    /// The history's scope for what's chosen, else for what the filter lets through, else everything; nil when that is
+    /// no host at all (as while the history loads), which the history would read as everything.
+    private var chosenScope: HistoryScope? {
+        let scope: HistoryScope
+        if let selection {
+            scope = selection.historyScope(hosts)
+        } else if !search.isEmpty || isFiltered || sidebar != .allConnections {
+            scope = HistoryScope(hosts: hosts.map(\.key))
+        } else {
+            return .everything
+        }
+        return scope.isEverything ? nil : scope
+    }
+
+    /// Whether the filter bar narrows the list.
+    var isFiltered: Bool {
+        direction != nil || verdict != .all || !showsLocalNetwork || !showsOtherUsers
+    }
+
+    func reloadChart() {
+        guard let link else { return }
+        chartRequest += 1
+        let request = chartRequest
+        let interval = page.interval(endingAt: pageEnd)
+        guard let scope = chosenScope else {
+            chart = ChartQuery(interval: interval, step: page.step).starts.map { ChartBucket(start: $0, counts: HistoryCounts()) }
+            return
+        }
+        let query = ChartQuery(interval: interval, step: page.step, scope: scope)
+        Task {
+            guard case let .chart(buckets)? = try? await link.send(.chart(query)), request == chartRequest else { return }
+            chart = buckets
+        }
+    }
+
+    func reloadLog() {
+        guard logVisible, let link else { return }
+        logRequest += 1
+        let request = logRequest
+        let interval = showsHistory ? timeRange : DateInterval(start: Date().addingTimeInterval(-3_600), end: Date().addingTimeInterval(60))
+        let shown = Set(hosts.map(\.id))
+        let filtered = !search.isEmpty || isFiltered || sidebar != .allConnections
+        var scope = HistoryScope.everything
+        if let selection {
+            scope = selection.historyScope(hosts)
+            if scope.isEverything {
+                log = []
+                return
+            }
+        }
+        let query = LogQuery(interval: interval, scope: scope, limit: 1_000)
+        Task {
+            guard case let .log(entries)? = try? await link.send(.log(query)), request == logRequest else { return }
+            log = filtered ? entries.filter { shown.contains($0.key.id) } : entries
+        }
+    }
+
+    // MARK: Working out what's shown
 
     /// Works out what's shown again: at once, or within half a second of the last time.
     func refreshSoon(immediately: Bool = false) {
@@ -124,13 +375,68 @@ final class MonitorModel {
 
     private func refresh() {
         refreshScheduled = false
-        lastRefresh = Date()
-        allApps = ledger.summaries(order: .name)
-        var shown = ledger.summaries(matching: search, order: order)
-        if case let .app(key) = sidebar { shown = shown.filter { $0.id == key } }
-        apps = shown
-        totals = ledger.totals
+        let now = Date()
+        lastRefresh = now
+        let liveHosts = ledger.hosts()
+        identities = ledger.identities.merging(historyIdentities) { live, _ in live }
+        let base = geo.annotate(showsHistory ? historyHosts : liveHosts)
+        allApps = AppSummary.build(base, identities: identities, order: .name)
+        var scoped = base
+        if case let .app(key) = sidebar { scoped = scoped.filter { $0.app == key } }
+        let filter = MonitorFilter(search: SearchQuery(search), direction: direction, verdict: verdict, showLocalNetwork: showsLocalNetwork,
+                                   showOtherUsers: showsOtherUsers, currentUser: getuid())
+        hosts = filter.apply(scoped, identities: identities, needsReview: needsReview)
+        apps = AppSummary.build(hosts, identities: identities, order: order)
+        let identities = identities
+        nodes = TrafficTree.build(hosts, grouping: grouping, order: order) { identities[$0]?.displayName ?? $0 }
+        if showsHistory {
+            totals = hosts.reduce((0, 0, 0)) { ($0.0 + $1.sent, $0.1 + $1.received, 0) }
+        } else {
+            let all = ledger.totals
+            totals = hosts.count == base.count ? all : hosts.reduce((0, 0, 0)) { ($0.0 + $1.sent, $0.1 + $1.received, $0.2 + $1.openConnections) }
+        }
+        updateRates(liveHosts, now: now)
+        // (Not while the history loads: what's chosen may well be in it.)
+        if !isLoadingHistory, let selection, !hosts.contains(where: selection.contains), selection.host != nil || selection.country == nil {
+            // What was chosen isn't listed any more.
+            if case .app = sidebar, selection.isSingleApp {} else { self.selection = nil }
+        }
         revision += 1
+    }
+
+    /// Each host's bytes a second since the last time, smoothed.
+    private func updateRates(_ live: [HostSummary], now: Date) {
+        let elapsed = now.timeIntervalSince(lastRateAt)
+        guard elapsed >= 0.4 else { return }
+        var next: [String: (sent: Double, received: Double)] = [:]
+        var bytes: [String: (sent: UInt64, received: UInt64)] = [:]
+        for host in live {
+            bytes[host.id] = (host.sent, host.received)
+            guard let before = lastBytes[host.id], elapsed < 10 else { continue }
+            let sent = Double(host.sent > before.sent ? host.sent - before.sent : 0) / elapsed
+            let received = Double(host.received > before.received ? host.received - before.received : 0) / elapsed
+            let previous = rates[host.id] ?? (0, 0)
+            let smoothed = (sent: previous.sent * 0.4 + sent * 0.6, received: previous.received * 0.4 + received * 0.6)
+            if smoothed.sent >= 1 || smoothed.received >= 1 { next[host.id] = smoothed }
+        }
+        lastBytes = bytes
+        lastRateAt = now
+        rates = next
+    }
+
+    // MARK: Countries
+
+    /// The country the search is narrowed to (`country:fr`), if it is.
+    var countryFilter: String? {
+        SearchQuery(search).terms.first { $0.scope == .country && !$0.excluded && $0.value.count == 2 }?.value.uppercased()
+    }
+
+    /// The map's click: shows only a country's connections, or (clicking it again, or the sea) all of them.
+    func toggleCountryFilter(_ code: String?) {
+        let current = countryFilter
+        var words = search.split(separator: " ").map(String.init).filter { !$0.lowercased().hasPrefix("country:") }
+        if let code, code != current { words.append("country:" + code.lowercased()) }
+        search = words.joined(separator: " ")
     }
 
     // MARK: Looking things up
@@ -139,23 +445,56 @@ final class MonitorModel {
         apps.first { $0.id == id } ?? allApps.first { $0.id == id }
     }
 
+    func identity(_ appKey: String) -> ProcessIdentity? {
+        identities[appKey]
+    }
+
+    func host(_ id: String) -> HostSummary? {
+        hosts.first { $0.id == id }
+    }
+
     func host(app: String, host: String) -> HostSummary? {
-        self.app(app)?.hosts.first { $0.id == host }
+        self.host(host)
     }
 
-    /// The flows behind the selection, newest first: for the inspector.
-    func flows(for selection: MonitorSelection) -> [LiveFlow] {
-        let flows = ledger.flows.values.filter { $0.facts.app.key == selection.appID }
-        guard case let .host(_, hostID) = selection, let host = host(app: selection.appID, host: hostID) else {
-            return flows.sorted { $0.facts.started > $1.facts.started }
+    /// The hosts listed that are in a scope.
+    func hosts(in scope: TrafficScope) -> [HostSummary] {
+        hosts.filter(scope.contains)
+    }
+
+    /// The node for a scope, wherever it is in the list.
+    func node(for scope: TrafficScope) -> TrafficNode? {
+        for node in nodes {
+            if let found = node.flattened().first(where: { $0.scope == scope }) { return found }
         }
-        return flows.filter { $0.facts.remoteName == host.name && $0.facts.direction == host.direction }.sorted { $0.facts.started > $1.facts.started }
+        return nil
     }
 
-    var connectionCount: Int { ledger.flows.count }
+    /// The live connections behind a scope, newest first: for the inspector.
+    func flows(for scope: TrafficScope) -> [LiveFlow] {
+        let ids = Set(hosts(in: scope).map(\.id))
+        return ledger.flows.values.filter { ids.contains(HostKey($0.facts).id) || (scope.isSingleApp && $0.facts.app.key == scope.app) }
+            .sorted { $0.facts.started > $1.facts.started }
+    }
 
-    /// The newest connection behind the selection: what its rules are worked out for.
+    var connectionCount: Int { showsHistory ? hosts.reduce(0) { $0 + $1.totalConnections } : ledger.flows.count }
+
+    /// A connection like the ones to a host: its newest live one, or one made up from what the history keeps. What its
+    /// rules are worked out for.
+    func facts(for host: HostSummary) -> FlowFacts? {
+        if let live = ledger.flows.values.filter({ HostKey($0.facts).id == host.id }).max(by: { $0.facts.started < $1.facts.started }) {
+            return live.facts
+        }
+        guard let identity = identities[host.app] else { return nil }
+        let address = host.addresses.first ?? (IPAddress(host.name) != nil ? host.name : "0.0.0.0")
+        return FlowFacts(id: UUID(), started: host.lastActivity, direction: host.direction, transport: host.transports.first ?? .tcp,
+                         remote: NetworkEndpoint(address: address, port: host.ports.first ?? 0), local: nil,
+                         remoteHostname: IPAddress(host.name) == nil ? host.name : nil, app: identity, via: nil, pid: 0)
+    }
+
+    /// The newest connection behind a selection: what its rules are worked out for.
     func latestFacts(for selection: MonitorSelection) -> FlowFacts? {
-        flows(for: selection).first?.facts
+        guard let host = hosts(in: selection).max(by: { $0.lastActivity < $1.lastActivity }) else { return nil }
+        return facts(for: host)
     }
 }

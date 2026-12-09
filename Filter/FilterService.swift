@@ -4,9 +4,10 @@ import NetworkExtension
 import os
 
 /// What the filter knows and who it tells: the rules and the decisions (`FilterCore`), the connections open now and
-/// those closed lately, the programs behind them, the connections held for an answer, and the clients (GuardDog's app and
-/// its helper) that want to hear what happens. What happens is sent in batches, twice a second, so a busy Mac doesn't
-/// flood the clients; a new alert goes out at once.
+/// those closed lately, the programs behind them, the connections held for an answer, the names DNS gave addresses, the
+/// history, and the clients (GuardDog's app and its helper) that want to hear what happens. What happens is sent in
+/// batches, twice a second, so a busy Mac doesn't flood the clients; a new alert goes out at once. The history is
+/// written every two seconds, on a queue of its own.
 ///
 /// The filter's queue calls in for every connection; the XPC connections call in from theirs; a timer ticks on its own
 /// queue. Everything here is behind one lock, held briefly, and never held while the decisions' own lock is taken.
@@ -19,6 +20,14 @@ final class FilterService: @unchecked Sendable {
     private let lock = NSLock()
     private let flushQueue = DispatchQueue(label: "com.pugglesoft.GuardDog.Filter.events")
     private var flushTimer: DispatchSourceTimer?
+    private let historyLog = Logger(subsystem: "com.pugglesoft.GuardDog.Filter", category: "History")
+    private let historyQueue = DispatchQueue(label: "com.pugglesoft.GuardDog.Filter.history")
+    /// Only used on `historyQueue`; nil when the history couldn't be opened.
+    private var history: HistoryStore?
+    private var lastPrune = Date.distantPast
+
+    /// The names DNS answers gave addresses, seen in macOS's resolver's lookups.
+    let names = NameCache()
 
     let environment = SystemEnvironment()
     let core: FilterCore
@@ -38,6 +47,13 @@ final class FilterService: @unchecked Sendable {
     private var open: [UUID: FlowRecord] = [:]
     private var closedLately: [FlowRecord] = []
     private var held: [UUID: NEFilterFlow] = [:]
+    /// Held connections that were paused from a data callback, which are resumed with a data verdict.
+    private var heldFromData: Set<UUID> = []
+    /// Connections waiting for their first bytes, to be named by them before they're decided.
+    private var peeking: [UUID: FlowFacts] = [:]
+    /// The resolver's lookups, whose answers are read for names.
+    private var lookups: Set<UUID> = []
+    private var recorder = HistoryRecorder()
     private var pendingEvents: [FilterEvent] = []
     private var pendingTraffic: [UUID: FlowTraffic] = [:]
     private var clients: [ObjectIdentifier: FilterClientSession] = [:]
@@ -69,6 +85,15 @@ final class FilterService: @unchecked Sendable {
         core = FilterCore(rules: contents.rules, settings: contents.settings, environment: environment)
         consoleUser = environment.consoleUser()
         rulesLog.info("\(contents.rules.count) rules, mode \(contents.settings.mode.rawValue, privacy: .public), kept in \(self.store.directory.path, privacy: .public)")
+        if !PublicSuffixList.load(from: .main) { rulesLog.info("No Public Suffix List: domains come from the built-in list") }
+        let file = store.directory.appendingPathComponent("history.sqlite")
+        historyQueue.sync {
+            do {
+                history = try HistoryStore(file: file)
+            } catch {
+                historyLog.error("The history couldn’t be opened: \(error.localizedDescription, privacy: .public)")
+            }
+        }
     }
 
     // MARK: The filter's side
@@ -89,6 +114,7 @@ final class FilterService: @unchecked Sendable {
         core.releaseAll()
         flushQueue.sync { flush(timer: false) }
         saveRules(force: true)
+        historyQueue.sync { writeHistory() }
     }
 
     /// How often new connections report their traffic: about every second while someone watches, else every five.
@@ -142,10 +168,17 @@ final class FilterService: @unchecked Sendable {
         return resolved
     }
 
-    /// Decides a new connection, and keeps it: held (with `flow`, to resume it), open, or closed as it's denied.
-    func decide(_ facts: FlowFacts, flow: NEFilterFlow) -> CoreDecision {
+    /// Decides a new connection, and keeps it: held (with `flow`, to resume it), open, or closed as it's denied. One a
+    /// Hide rule covers is decided as usual, but kept out of the list, the clients' events and the history. `fromData`:
+    /// it's decided from a data callback (once its first bytes named it), so if it's held it's resumed with a data verdict.
+    func decide(_ facts: FlowFacts, flow: NEFilterFlow, fromData: Bool = false) -> CoreDecision {
         // Kept before deciding, so an answer that comes at once finds it.
-        lock.withLock { held[facts.id] = flow }
+        lock.withLock {
+            held[facts.id] = flow
+            if fromData { heldFromData.insert(facts.id) }
+            peeking.removeValue(forKey: facts.id)
+        }
+        let hidden = core.hides(facts)
         let decision = core.decide(facts, presenter: presenter(for: facts))
         var newAlert = false
         lock.withLock {
@@ -154,15 +187,19 @@ final class FilterService: @unchecked Sendable {
             switch decision {
             case let .allow(allowed):
                 held.removeValue(forKey: facts.id)
+                heldFromData.remove(facts.id)
                 verdict = allowed
             case let .deny(denied):
                 held.removeValue(forKey: facts.id)
+                heldFromData.remove(facts.id)
                 verdict = denied
                 connectionsDenied += 1
             case let .pause(_, isNew):
                 verdict = .waiting
                 newAlert = isNew
             }
+            guard !hidden else { return }
+            recorder.started(facts, verdict: verdict)
             let record = FlowRecord(facts: facts, traffic: FlowTraffic(id: facts.id, received: 0, sent: 0, at: facts.started),
                                     closed: verdict.action == .denied ? facts.started : nil, verdict: verdict)
             if record.closed == nil {
@@ -183,6 +220,11 @@ final class FilterService: @unchecked Sendable {
         let now = Date()
         let traffic = FlowTraffic(id: id, received: received, sent: sent, at: now)
         lock.withLock {
+            recorder.traffic(id, received: received, sent: sent, at: now, closed: closed)
+            if closed {
+                lookups.remove(id)
+                peeking.removeValue(forKey: id)
+            }
             guard var record = open[id] else { return }
             record.traffic = traffic
             if closed {
@@ -224,10 +266,15 @@ final class FilterService: @unchecked Sendable {
     private func apply(_ resolutions: [FlowResolution]) {
         guard !resolutions.isEmpty else { return }
         let fast = reportRate == .medium
-        var resumes: [(NEFilterFlow, FlowVerdict)] = []
+        var resumes: [(flow: NEFilterFlow, verdict: FlowVerdict, fromData: Bool)] = []
+        let now = Date()
         lock.withLock {
             for resolution in resolutions {
-                if let flow = held.removeValue(forKey: resolution.flowID), resolution.resume { resumes.append((flow, resolution.verdict)) }
+                let fromData = heldFromData.remove(resolution.flowID) != nil
+                if let flow = held.removeValue(forKey: resolution.flowID), resolution.resume {
+                    resumes.append((flow, resolution.verdict, fromData))
+                }
+                recorder.decided(resolution.flowID, verdict: resolution.verdict, at: now)
                 guard var record = open[resolution.flowID] else { continue }
                 record.verdict = resolution.verdict
                 if resolution.verdict.action == .denied {
@@ -242,17 +289,48 @@ final class FilterService: @unchecked Sendable {
             }
         }
         guard let provider else { return }
-        for (flow, verdict) in resumes {
-            let resumed: NEFilterNewFlowVerdict
-            if verdict.action == .allowed {
-                resumed = .allow()
+        for resume in resumes {
+            let allowed = resume.verdict.action == .allowed
+            if resume.fromData {
+                provider.resumeFlow(resume.flow, with: allowed ? Self.allowData(fast: fast) : NEFilterDataVerdict.drop())
+            } else if allowed {
+                let resumed = NEFilterNewFlowVerdict.allow()
                 resumed.shouldReport = true
                 resumed.statisticsReportFrequency = fast ? .medium : .low
+                provider.resumeFlow(resume.flow, with: resumed)
             } else {
-                resumed = .drop()
+                provider.resumeFlow(resume.flow, with: NEFilterNewFlowVerdict.drop())
             }
-            provider.resumeFlow(flow, with: resumed)
         }
+    }
+
+    /// Lets the rest of a connection through once its data has been looked at, still reporting its traffic.
+    static func allowData(fast: Bool) -> NEFilterDataVerdict {
+        let verdict = NEFilterDataVerdict.allow()
+        verdict.shouldReport = true
+        verdict.statisticsReportFrequency = fast ? .medium : .low
+        return verdict
+    }
+
+    // MARK: Names
+
+    /// Keeps a connection to be named by its first bytes, and decided then.
+    func peek(_ facts: FlowFacts) {
+        lock.withLock { peeking[facts.id] = facts }
+    }
+
+    /// The connection waiting for its first bytes, if this one is.
+    func peeking(_ id: UUID) -> FlowFacts? {
+        lock.withLock { peeking[id] }
+    }
+
+    /// Notes one of the resolver's lookups, so its answers are read.
+    func watchLookup(_ id: UUID) {
+        lock.withLock { _ = lookups.insert(id) }
+    }
+
+    func isLookup(_ id: UUID) -> Bool {
+        lock.withLock { lookups.contains(id) }
     }
 
     /// Something changed the decisions (an answer, a rule, a setting): act on it now rather than at the next tick.
@@ -299,6 +377,60 @@ final class FilterService: @unchecked Sendable {
         lock.withLock { closedLately.suffix(Self.closedKept) + open.values.sorted { $0.facts.started < $1.facts.started } }
     }
 
+    // MARK: History
+
+    /// Writes what was recorded since the last time, on the history's queue (in order, as each batch is taken there);
+    /// once a day, deletes what's older than the history keeps.
+    private func writeHistory() {
+        dispatchPrecondition(condition: .onQueue(historyQueue))
+        let batch = lock.withLock { recorder.takeBatch(now: Date()) }
+        guard let history else { return }
+        do {
+            try history.write(batch)
+            if Date().timeIntervalSince(lastPrune) > 86_400 {
+                lastPrune = Date()
+                try history.prune(retention: core.currentSettings.historyRetention)
+            }
+        } catch {
+            historyLog.error("The history couldn’t be written: \(error.localizedDescription, privacy: .public)")
+        }
+    }
+
+    /// Answers a question about the history, with everything recorded until now written first.
+    private func askHistory(_ body: (HistoryStore) throws -> FilterResponse) -> FilterResponse {
+        historyQueue.sync {
+            writeHistory()
+            guard let history else { return .failure("GuardDog’s history couldn’t be opened.") }
+            do { return try body(history) } catch { return .failure(error.localizedDescription) }
+        }
+    }
+
+    func history(_ query: HistoryQuery) -> FilterResponse {
+        askHistory { .history(try $0.hosts(query)) }
+    }
+
+    /// Steps under a minute come from the last 15 minutes kept second by second; longer ones from the history.
+    func chart(_ query: ChartQuery) -> FilterResponse {
+        if query.step < 60 { return .chart(lock.withLock { recorder.recentChart(query) }) }
+        return askHistory { .chart(try $0.chart(query)) }
+    }
+
+    func log(_ query: LogQuery) -> FilterResponse {
+        askHistory { .log(try $0.log(query)) }
+    }
+
+    /// Deletes some hosts' history, and lets go of their connections closed lately.
+    func forgetHistory(_ scope: HistoryScope) -> FilterResponse {
+        lock.withLock {
+            recorder.forget(scope)
+            closedLately.removeAll { scope.contains(HostKey($0.facts)) }
+        }
+        return askHistory {
+            try $0.forget(scope)
+            return .ok
+        }
+    }
+
     // MARK: Every half second
 
     /// Lets time pass for the decisions (every second), acts on what they decided, writes down what changed, and sends
@@ -307,6 +439,7 @@ final class FilterService: @unchecked Sendable {
         if timer {
             ticks += 1
             if ticks % 2 == 0 { core.tick() }
+            if ticks % 4 == 0 { historyQueue.async { self.writeHistory() } }
             if ticks % 10 == 0 {
                 let console = environment.consoleUser()
                 let changed = lock.withLock { () -> Bool in

@@ -8,7 +8,7 @@ import os
 final class AppModel {
     let settings: AppSettings
     let setup: FilterSetup
-    let monitor = MonitorModel()
+    let monitor: MonitorModel
     let state = FilterState()
     let helper: HelperRegistration
     private(set) lazy var alerts = AlertPresenter(state: state, role: .app) { [weak self] destination in self?.show(destination) }
@@ -22,9 +22,16 @@ final class AppModel {
         self.settings = settings
         self.setup = setup
         helper = HelperRegistration(isSample: isSample)
+        // Domains are worked out with the Public Suffix List shipped inside GuardDog (example.co.uk, not co.uk).
+        _ = PublicSuffixList.load(from: .main)
+        monitor = MonitorModel(geo: GeoLookup.bundled(sample: isSample))
         monitor.order = settings.order
+        monitor.grouping = settings.grouping
+        monitor.showsLocalNetwork = settings.showsLocalNetwork
+        monitor.needsReview = { [weak state] id in state?.rule(id)?.needsReview == true }
         setup.onConnected = { [weak self] link in self?.connected(link) }
         setup.onDisconnected = { [weak self] in
+            self?.monitor.link = nil
             self?.monitor.clear()
             self?.state.detach()
         }
@@ -85,6 +92,7 @@ final class AppModel {
                     monitor.clear()
                     monitor.load(records)
                 }
+                monitor.link = link
             } catch {
                 log.error("Starting the Monitor failed: \(error.localizedDescription, privacy: .public)")
             }

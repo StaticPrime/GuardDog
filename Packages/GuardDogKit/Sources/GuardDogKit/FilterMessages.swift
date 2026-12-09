@@ -149,6 +149,14 @@ public enum FilterRequest: Codable, Sendable, Equatable {
     /// The connections waiting for an answer.
     case alerts
     case answer(AlertAnswer)
+    /// The hosts that had connections or traffic in a time, for the Monitor's list and map.
+    case history(HistoryQuery)
+    /// Traffic step by step across a time, for the chart.
+    case chart(ChartQuery)
+    /// The connections that started in a time, newest first, for the log.
+    case log(LogQuery)
+    /// Deletes the history of some apps and hosts ("Remove from List").
+    case forgetHistory(HistoryScope)
 }
 
 /// The filter's answer.
@@ -158,6 +166,9 @@ public enum FilterResponse: Codable, Sendable, Equatable {
     case rules([Rule])
     case settings(FilterSettings)
     case alerts([PendingAlert])
+    case history([HistoryHost])
+    case chart([ChartBucket])
+    case log([LoggedConnection])
     case ok
     case failure(String)
 }

@@ -50,7 +50,7 @@ enum DebugLaunchOptions {
         let setup = FilterSetup(installer: installer, requiresApplicationsFolder: false, bundledBuild: "1") {
             failing ? FailingFilterLink() as any FilterLink : SampleFilterLink(hasChosenMode: !modeChoice)
         }
-        let app = AppModel(settings: AppSettings(defaults: sampleDefaults), setup: setup, isSample: true)
+        let app = AppModel(settings: AppSettings(defaults: sampleDefaults, helperDefaults: sampleDefaults), setup: setup, isSample: true)
         // The sample's alert shows in every sample run, except snapshots that are about something else.
         if defaults.object(forKey: "GDAlerts") != nil, !defaults.bool(forKey: "GDAlerts") { app.alerts.isEnabled = false }
         return app
@@ -85,6 +85,10 @@ enum DebugLaunchOptions {
     private static func setUp(_ delegate: AppDelegate) {
         guard let app = delegate.app, let window = app.mainWindow else { return }
         let monitor = app.monitor
+        // `-GDDrawer map|log` opens the drawer; `-GDGroup app|domain|country` arranges the list; `-GDPage minute|fiveMinutes|
+        // hour|day|week|month|year` sets the chart's page.
+        if let drawer = defaults.string(forKey: "GDDrawer") { app.settings.drawer = DrawerTab(rawValue: drawer) }
+        if let grouping = defaults.string(forKey: "GDGroup").flatMap(TrafficGrouping.init) { monitor.grouping = grouping }
         if let name = defaults.string(forKey: "GDSidebar") {
             if let scope = rulesScope(name) {
                 monitor.sidebar = .rules(scope)
@@ -105,6 +109,8 @@ enum DebugLaunchOptions {
                 monitor.refreshSoon(immediately: true)
             }
         }
+        // The page last: a history page lists nothing until the history comes, and the row is chosen by then.
+        if let page = defaults.string(forKey: "GDPage").flatMap(ChartPage.init) { monitor.page = page }
         if defaults.object(forKey: "GDInspector") != nil, !defaults.bool(forKey: "GDInspector") { window.inspectorItem.isCollapsed = true }
         if defaults.bool(forKey: "GDShowAbout") { AboutWindowController.show() }
         if let pane = defaults.string(forKey: "GDSettings") {

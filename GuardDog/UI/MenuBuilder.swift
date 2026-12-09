@@ -107,11 +107,26 @@ enum MenuBuilder {
             item("Rules", #selector(W.showRules(_:)), "2", symbol: "list.bullet.rectangle"),
             item("To Review", #selector(W.showToReview(_:)), "3", symbol: "checkmark.shield"),
             .separator(),
+            item("Show Map", #selector(W.toggleMap(_:)), "m", [.command, .shift], symbol: "map"),
+            item("Show Log", #selector(W.toggleLog(_:)), "l", symbol: "list.bullet.rectangle.portrait"),
+            groupByItem(),
+            .separator(),
             item("Show Sidebar", #selector(NSSplitViewController.toggleSidebar(_:)), "s", [.command, .control]),
             item("Show Inspector", #selector(W.toggleInspector(_:)), "i", [.command, .control]),
             .separator(),
             item("Enter Full Screen", #selector(NSWindow.toggleFullScreen(_:)), "f", [.command, .control]),
         ]
+    }
+
+    /// View ▸ Group By ▸ App, Domain, Country.
+    private static func groupByItem() -> NSMenuItem {
+        let item = NSMenuItem(title: "Group By", action: nil, keyEquivalent: "")
+        let menu = NSMenu(title: "Group By")
+        menu.addItem(self.item("App", #selector(W.groupByApp(_:))))
+        menu.addItem(self.item("Domain", #selector(W.groupByDomain(_:))))
+        menu.addItem(self.item("Country", #selector(W.groupByCountry(_:))))
+        item.submenu = menu
+        return item
     }
 
     private static func connectionItems() -> [NSMenuItem] {
@@ -122,6 +137,10 @@ enum MenuBuilder {
             item("Deny for 5 Minutes", #selector(W.denySelectionForAWhile(_:))),
             .separator(),
             item("Show Rules", #selector(W.showRulesForSelection(_:)), "r"),
+            item("Focus on This", #selector(W.focusOnSelection(_:)), "f", [.command, .option], symbol: "scope"),
+            .separator(),
+            item("Hide Connections…", #selector(W.hideSelection(_:)), symbol: "eye.slash"),
+            item("Remove from List…", #selector(W.removeSelectionFromList(_:)), symbol: "trash"),
         ]
     }
 

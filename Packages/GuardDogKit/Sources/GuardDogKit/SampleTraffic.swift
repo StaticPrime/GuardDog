@@ -93,6 +93,56 @@ public struct SampleTraffic: Sendable {
         Pattern(app: syncTool, host: nil, address: "203.0.113.7", port: 8443, receiveRate: 80_000, sendRate: 300_000, lifetime: 10...60),
     ]
 
+    /// Where the sample's addresses are, as a location database would say: they're set aside for examples, so the real
+    /// one knows nothing of them. The organizations are made up.
+    public static let geo: [String: GeoInfo] = [
+        "192.0.2.10": GeoInfo(country: "US", asn: 64500, organization: "Example Hosting"),
+        "192.0.2.11": GeoInfo(country: "US", asn: 64501, organization: "Example CDN"),
+        "2001:db8::20": GeoInfo(country: "NL", asn: 64502, organization: "Example Video BV"),
+        "198.51.100.40": GeoInfo(country: "DE", asn: 64503, organization: "Example Web GmbH"),
+        "198.51.100.25": GeoInfo(country: "CH", asn: 64504, organization: "Example Mail AG"),
+        "198.51.100.26": GeoInfo(country: "CH", asn: 64504, organization: "Example Mail AG"),
+        "192.0.2.80": GeoInfo(country: "GB", asn: 64505, organization: "Example Networks Ltd"),
+        "203.0.113.50": GeoInfo(country: "US", asn: 64506, organization: "Example Updates"),
+        "203.0.113.90": GeoInfo(country: "US", asn: 64507, organization: "Example Code Hosting"),
+        "203.0.113.7": GeoInfo(country: "SG", asn: 64508, organization: "Example Cloud Pte"),
+    ]
+
+    /// Fills a history with the sample's traffic over the `days` before `now`: busier by day than by night, with the
+    /// connections the sample's rules deny denied. The same every time.
+    public static func seedHistory(_ store: HistoryStore, now: Date, days: Int) throws {
+        var random = SplitMix64(seed: 0x6869_7374_6F72_79)
+        var recorder = HistoryRecorder()
+        let denied = UUID(uuidString: "5A3B1E00-0003-4000-8000-000000000003")!
+        let hours = days * 24
+        let calendar = Calendar(identifier: .gregorian)
+        let start = now.addingTimeInterval(-Double(hours) * 3_600)
+        for hour in 0..<hours {
+            let base = start.addingTimeInterval(Double(hour) * 3_600)
+            let local = calendar.component(.hour, from: base)
+            let busy = (8...22).contains(local) ? 1.0 : 0.25
+            for pattern in patterns {
+                let count = Int(Double(random.next(in: 1...4)) * busy + 0.5)
+                for _ in 0..<count {
+                    let at = base.addingTimeInterval(Double(random.next(in: 0...3_500)))
+                    guard at < now.addingTimeInterval(-60) else { continue }
+                    let id = UUID(uuid: random.uuid())
+                    let facts = FlowFacts(id: id, started: at, direction: pattern.direction, transport: pattern.transport,
+                                          remote: NetworkEndpoint(address: pattern.address, port: pattern.direction == .incoming ? 50_000 : pattern.port),
+                                          local: nil, remoteHostname: pattern.host, app: pattern.app, via: pattern.via, pid: 400)
+                    let isDenied = pattern.app == terminal && pattern.host == "example.com"
+                    recorder.started(facts, verdict: isDenied ? FlowVerdict(.denied, .rule, rule: denied) : FlowVerdict(.allowed, .rule, rule: nil))
+                    guard !isDenied else { continue }
+                    let seconds = min(pattern.lifetime.upperBound, 120) * Double(random.next(in: 20...100)) / 100
+                    let share = seconds * Double(random.next(in: 10...60)) / 100
+                    recorder.traffic(id, received: UInt64(Double(pattern.receiveRate) * share), sent: UInt64(Double(pattern.sendRate) * share),
+                                     at: at.addingTimeInterval(seconds), closed: true)
+                }
+            }
+            if hour % 24 == 23 || hour == hours - 1 { try store.write(recorder.takeBatch(now: base)) }
+        }
+    }
+
     private struct Running: Sendable {
         var record: FlowRecord
         var pattern: Int

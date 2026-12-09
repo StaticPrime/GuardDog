@@ -179,17 +179,26 @@ final class SampleFilterLink: FilterLink {
     private var seen = 0
     private var denied = 0
     private var flushScheduled = false
+    /// The history: a week of made-up traffic, then what the sample does, kept in memory.
+    private let history: HistoryStore?
+    private var recorder = HistoryRecorder()
+    /// Connections a hide rule covers: decided, but not shown or kept.
+    private var hidden: Set<UUID> = []
 
     init(mode: FilterMode = .ask, presenter: ClientRole? = .app, hasChosenMode: Bool = true) {
         self.presenter = presenter
         let user = getuid()
         core = FilterCore(rules: SampleTraffic.rules(now: Date()), settings: FilterSettings(mode: mode, hasChosenMode: hasChosenMode),
                           environment: FixedEnvironment(bootSession: "sample", sessions: [user: LoginSession(userID: user, sessionID: "sample")]))
+        let store = try? HistoryStore(file: nil)
+        if let store { try? SampleTraffic.seedHistory(store, now: Date(), days: 8) }
+        history = store
     }
 
     func connect(role: ClientRole) async throws -> FilterStatus {
-        records = sample.start(now: Date()).map(decide)
+        records = sample.start(now: Date()).compactMap(decide)
         _ = core.drain()
+        writeHistory()
         let timer = Timer(timeInterval: 1, repeats: true) { [weak self] _ in
             MainActor.assumeIsolated { self?.tick() }
         }
@@ -198,11 +207,14 @@ final class SampleFilterLink: FilterLink {
         return status
     }
 
-    /// A connection the sample made, decided.
-    private func decide(_ record: FlowRecord) -> FlowRecord {
+    /// A connection the sample made, decided; nil when a hide rule covers it.
+    private func decide(_ record: FlowRecord) -> FlowRecord? {
         var record = record
         seen += 1
-        switch core.decide(record.facts, presenter: presenter) {
+        let decision = core.decide(record.facts, presenter: presenter)
+        defer { if !hidden.contains(record.facts.id) { recorder.started(record.facts, verdict: record.verdict) } }
+        if core.hides(record.facts) { hidden.insert(record.facts.id) }
+        switch decision {
         case let .allow(verdict):
             record.verdict = verdict
         case let .deny(verdict):
@@ -217,7 +229,7 @@ final class SampleFilterLink: FilterLink {
             record.traffic = FlowTraffic(id: record.facts.id, received: 0, sent: 0, at: record.facts.started)
             stopped.insert(record.facts.id)
         }
-        return record
+        return hidden.contains(record.facts.id) ? nil : record
     }
 
     private var status: FilterStatus {
@@ -230,17 +242,30 @@ final class SampleFilterLink: FilterLink {
         for event in sample.tick(now: Date()) {
             switch event {
             case let .opened(facts, _):
-                let record = decide(FlowRecord(facts: facts, traffic: FlowTraffic(id: facts.id, received: 0, sent: 0, at: facts.started), closed: nil))
-                events.append(.opened(facts, record.verdict))
+                if let record = decide(FlowRecord(facts: facts, traffic: FlowTraffic(id: facts.id, received: 0, sent: 0, at: facts.started), closed: nil)) {
+                    events.append(.opened(facts, record.verdict))
+                }
             case let .traffic(traffic), let .closed(traffic):
-                if !stopped.contains(traffic.id) { events.append(event) }
+                var closed = false
+                if case .closed = event { closed = true }
+                if closed { hidden.remove(traffic.id) }
+                if !stopped.contains(traffic.id) {
+                    recorder.traffic(traffic.id, received: traffic.received, sent: traffic.sent, at: traffic.at, closed: closed)
+                    events.append(event)
+                }
             default:
                 events.append(event)
             }
         }
         core.tick()
         events += drained()
+        writeHistory()
         onEvents?(events)
+    }
+
+    private func writeHistory() {
+        let batch = recorder.takeBatch(now: Date())
+        if !batch.isEmpty { try? history?.write(batch) }
     }
 
     /// What the decisions did since the last time: held connections decided, and the rules, settings and alerts.
@@ -249,6 +274,7 @@ final class SampleFilterLink: FilterLink {
         var events: [FilterEvent] = []
         for resolution in resolutions {
             if resolution.verdict.action == .allowed { stopped.remove(resolution.flowID) } else { denied += 1 }
+            recorder.decided(resolution.flowID, verdict: resolution.verdict, at: Date())
             events.append(.verdict(resolution.flowID, resolution.verdict))
         }
         return events + coreEvents
@@ -283,11 +309,25 @@ final class SampleFilterLink: FilterLink {
             case let .deleteRules(ids): core.deleteRules(ids)
             case let .setSettings(settings): core.setSettings(settings)
             case let .answer(answer): try core.answer(answer, userID: getuid())
+            case let .history(query): return .history(try store().hosts(query))
+            case let .chart(query):
+                writeHistory()
+                if query.step < 60 { return .chart(recorder.recentChart(query)) }
+                return .chart(try store().chart(query))
+            case let .log(query):
+                writeHistory()
+                return .log(try store().log(query))
+            case let .forgetHistory(scope): try store().forget(scope)
             }
             return .ok
         } catch {
             return .failure(error.localizedDescription)
         }
+    }
+
+    private func store() throws -> HistoryStore {
+        guard let history else { throw CocoaError(.fileNoSuchFile) }
+        return history
     }
 
     /// Who shows the alerts changed (the helper started, say).

@@ -77,10 +77,13 @@ public struct FlowFacts: Codable, Hashable, Sendable, Identifiable {
     public var appInstance: ProcessInstance?
     /// The user the process that made the connection runs as.
     public var userID: UInt32?
+    /// Where `remoteHostname` came from when GuardDog found it rather than the system passing it on: a DNS answer it
+    /// saw, or the connection's first bytes.
+    public var hostnameSource: HostnameSource?
 
     public init(id: UUID, started: Date, direction: FlowDirection, transport: TransportProtocol, remote: NetworkEndpoint?,
                 local: NetworkEndpoint?, remoteHostname: String?, app: ProcessIdentity, via: ProcessIdentity?, pid: Int32,
-                appInstance: ProcessInstance? = nil, userID: UInt32? = nil) {
+                appInstance: ProcessInstance? = nil, userID: UInt32? = nil, hostnameSource: HostnameSource? = nil) {
         self.id = id
         self.started = started
         self.direction = direction
@@ -93,6 +96,7 @@ public struct FlowFacts: Codable, Hashable, Sendable, Identifiable {
         self.pid = pid
         self.appInstance = appInstance
         self.userID = userID
+        self.hostnameSource = remoteHostname == nil ? nil : hostnameSource
     }
 
     /// The other end's name if it's known, else its address: what the Monitor lists the connection under.

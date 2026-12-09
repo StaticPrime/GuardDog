@@ -61,6 +61,7 @@ enum SelfTest {
         checkMenus()
         await checkSetup()
         await checkMonitor(app, controller)
+        await checkSeeingMore(app, controller)
         await checkRules(app, controller)
         await checkAlert(app, controller)
         await checkModes(delegate, app, controller)
@@ -108,7 +109,11 @@ enum SelfTest {
                              #selector(MainWindowController.showRules(_:)), #selector(MainWindowController.showToReview(_:)),
                              #selector(MainWindowController.setModeAsk(_:)), #selector(MainWindowController.setModeAllowSilently(_:)),
                              #selector(MainWindowController.setModeDenySilently(_:)), #selector(MainWindowController.toggleFilter(_:)),
-                             #selector(MainWindowController.filterOffForAWhile(_:))]
+                             #selector(MainWindowController.filterOffForAWhile(_:)), #selector(MainWindowController.toggleMap(_:)),
+                             #selector(MainWindowController.toggleLog(_:)), #selector(MainWindowController.groupByApp(_:)),
+                             #selector(MainWindowController.groupByDomain(_:)), #selector(MainWindowController.groupByCountry(_:)),
+                             #selector(MainWindowController.focusOnSelection(_:)), #selector(MainWindowController.hideSelection(_:)),
+                             #selector(MainWindowController.removeSelectionFromList(_:)), #selector(MainWindowController.searchFor(_:))]
         check("the main window answers its menu commands", windowActions.allSatisfy { MainWindowController.instancesRespond(to: $0) })
     }
 
@@ -181,7 +186,7 @@ enum SelfTest {
         }
         monitor.sidebar = .app(safari.id)
         check("choosing an app in the sidebar shows only its connections, opened",
-              await waitFor { monitor.apps.map(\.id) == [safari.id] && list.visibleRowCount == 1 + safari.hosts.count },
+              await waitFor { monitor.apps.map(\.id) == [safari.id] && list.visibleRowCount == 1 + (monitor.nodes.first?.children.count ?? 0) },
               "\(monitor.apps.count) apps, \(list.visibleRowCount) rows")
         monitor.sidebar = .allConnections
         check("All Connections shows every app again", await waitFor { monitor.apps.count == expectedApps })
@@ -203,7 +208,7 @@ enum SelfTest {
         monitor.selection = .host(app: safari.id, host: host.id)
         monitor.refreshSoon(immediately: true)
         check("choosing a host keeps it chosen as the list reloads",
-              await waitFor { (list.outlineView.item(atRow: list.outlineView.selectedRow) as? ConnectionListController.Row)?.id == host.id })
+              await waitFor { (list.outlineView.item(atRow: list.outlineView.selectedRow) as? ConnectionListController.Row)?.node.host?.id == host.id })
         let flows = monitor.flows(for: .host(app: safari.id, host: host.id))
         check("the inspector has the host's connections", !flows.isEmpty && flows.allSatisfy { $0.facts.remoteName == host.name })
         check("a browser's connections show the process that made them", host.viaNames == ["WebKit Networking"], host.viaNames.joined())
@@ -232,7 +237,7 @@ enum SelfTest {
         let settings = NSApp.windows.first { $0.identifier?.rawValue == "GuardDogSettings" }
         check("Settings opens", settings?.isVisible == true)
         let tabs = (settings?.contentViewController as? NSTabViewController)?.tabViewItems.map(\.label) ?? []
-        check("Settings has General and Alerts", tabs == ["General", "Alerts"], tabs.joined(separator: ", "))
+        check("Settings has General, Alerts, Monitor and Menu Bar", tabs == ["General", "Alerts", "Monitor", "Menu Bar"], tabs.joined(separator: ", "))
         settings?.close()
 
         controller.showKeyboardShortcuts(nil)

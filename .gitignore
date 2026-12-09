@@ -15,5 +15,6 @@ xcuserdata/
 # This Mac's signing for debug builds (see Config/Debug.xcconfig)
 Config/Signing.xcconfig
 
-# Offline data downloaded by Tools/fetch-data.sh (each with its own license)
+# Offline data made by Tools/fetch-data.sh (each with its own license); the project builds whatever is in Data/App
+# and Data/Common, and builds without them too
 Data/

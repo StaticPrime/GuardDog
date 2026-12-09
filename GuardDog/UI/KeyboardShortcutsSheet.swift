@@ -9,6 +9,7 @@ enum KeyboardShortcutsSheet {
             ("Search apps, hosts, addresses and rules", "⌘F"), ("Open or close an app’s hosts", "→ / ←, or double-click"),
             ("Copy the chosen host’s or app’s name", "⌘C"), ("Allow the chosen app or host", "⌥⌘A"),
             ("Deny the chosen app or host", "⌥⌘D"), ("Show the rules for the chosen app", "⌘R"),
+            ("Focus the list on the chosen row", "⌥⌘F"), ("Show or hide the map", "⇧⌘M"), ("Show or hide the log", "⌘L"),
         ]),
         ("Rules", [
             ("New rule", "⌘N"), ("Edit the chosen rule", "Double-click"), ("Delete the chosen rules", "Delete"),

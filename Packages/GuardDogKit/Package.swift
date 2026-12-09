@@ -14,6 +14,8 @@ let package = Package(
     targets: [
         .target(name: "GuardDogKit"),
         .target(name: "PuggleUpdate"),
+        // Turns the offline data Tools/fetch-data.sh downloads into the forms GuardDog reads.
+        .executableTarget(name: "guarddog-data", dependencies: ["GuardDogKit"]),
         .testTarget(name: "GuardDogKitTests", dependencies: ["GuardDogKit"]),
         .testTarget(name: "PuggleUpdateTests", dependencies: ["PuggleUpdate"]),
     ]

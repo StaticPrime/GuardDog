@@ -7,6 +7,7 @@ import SwiftUI
 struct HelperPanelView: View {
     let state: FilterState
     let model: HelperModel
+    let traffic: HelperTraffic
     let helper: HelperDelegate
 
     var body: some View {
@@ -18,6 +19,8 @@ struct HelperPanelView: View {
                     VStack(alignment: .leading, spacing: 14) {
                         controls
                         if !state.alerts.isEmpty { waiting }
+                        trafficSection
+                        tiles
                         blocked
                         if !temporaryRules.isEmpty { temporary }
                     }
@@ -97,6 +100,40 @@ struct HelperPanelView: View {
                 .font(.gd(11))
                 .foregroundStyle(Theme.textSecondary)
                 .fixedSize(horizontal: false, vertical: true)
+        }
+    }
+
+    /// The last five minutes: sent above the line, received below, and the busiest apps.
+    private var trafficSection: some View {
+        VStack(alignment: .leading, spacing: 6) {
+            HStack(alignment: .firstTextBaseline) {
+                sectionTitle("Traffic in the Last 5 Minutes")
+                Spacer()
+                Text("↑ \(HelperTraffic.rateText(traffic.rate.sent))  ↓ \(HelperTraffic.rateText(traffic.rate.received))")
+                    .font(.gd(10.5).monospacedDigit())
+                    .foregroundStyle(Theme.textSecondary)
+                    .accessibilityLabel("Sending \(HelperTraffic.rateText(traffic.rate.sent)), receiving \(HelperTraffic.rateText(traffic.rate.received))")
+            }
+            TrafficChart(buckets: traffic.chart, interval: traffic.chartInterval, step: HelperTraffic.chartStep, compact: true)
+                .frame(height: 64)
+            ForEach(traffic.topApps, id: \.identity.key) { entry in
+                HStack(spacing: 8) {
+                    Image(nsImage: AppIcons.icon(for: entry.identity)).resizable().frame(width: 16, height: 16).accessibilityHidden(true)
+                    Text(entry.identity.displayName).font(.gd(11.5)).foregroundStyle(Theme.textPrimary).lineLimit(1)
+                    Spacer()
+                    Text(ByteText.string(entry.bytes)).font(.gd(11).monospacedDigit()).foregroundStyle(Theme.textSecondary)
+                }
+                .accessibilityElement(children: .combine)
+            }
+        }
+    }
+
+    /// Today: connections blocked, data sent and received.
+    private var tiles: some View {
+        HStack(spacing: 8) {
+            StatTile(title: "Blocked Today", value: traffic.today.denied.formatted(), tint: Theme.denied)
+            StatTile(title: "Sent Today", value: ByteText.string(traffic.today.sent), tint: Theme.sent)
+            StatTile(title: "Received Today", value: ByteText.string(traffic.today.received), tint: Theme.shieldText)
         }
     }
 
@@ -266,6 +303,26 @@ private struct TemporaryRow: View {
     }
 }
 
+/// A number for today, under a small title.
+private struct StatTile: View {
+    let title: String
+    let value: String
+    let tint: Color
+
+    var body: some View {
+        VStack(alignment: .leading, spacing: 2) {
+            Text(value).font(.gd(15, .semibold).monospacedDigit()).foregroundStyle(tint).lineLimit(1).minimumScaleFactor(0.7)
+            Text(title).font(.gd(10.5)).foregroundStyle(Theme.textSecondary).lineLimit(1)
+        }
+        .frame(maxWidth: .infinity, alignment: .leading)
+        .padding(.horizontal, 9)
+        .padding(.vertical, 7)
+        .background(RoundedRectangle(cornerRadius: 8, style: .continuous).fill(Theme.surface))
+        .overlay(RoundedRectangle(cornerRadius: 8, style: .continuous).strokeBorder(Theme.divider))
+        .accessibilityElement(children: .combine)
+    }
+}
+
 private struct PanelButton: View {
     let title: String
     let symbol: String
@@ -321,16 +378,20 @@ enum HelperDebug {
             DispatchQueue.main.asyncAfter(deadline: .now() + 1.5) { helper.showPanel() }
         }
         guard let name = defaults.string(forKey: "GDSnapshot") else { return }
-        DispatchQueue.main.asyncAfter(deadline: .now() + 2.5) { snapshot(name, helper: helper) }
+        DispatchQueue.main.asyncAfter(deadline: .now() + 2.0) { helper.traffic.refresh(helper.currentLink) }
+        DispatchQueue.main.asyncAfter(deadline: .now() + 2.8) { snapshot(name, helper: helper) }
     }
 
     /// The panel drawn in a window of its own, so it needs nothing from the window server.
     private static func snapshot(_ name: String, helper: HelperDelegate) {
-        let host = NSHostingView(rootView: HelperPanelView(state: helper.state, model: helper.model, helper: helper))
+        let host = NSHostingView(rootView: HelperPanelView(state: helper.state, model: helper.model, traffic: helper.traffic, helper: helper))
         host.frame.size = host.fittingSize
         let window = NSWindow(contentRect: host.frame, styleMask: [.borderless], backing: .buffered, defer: false)
         window.contentView = host
-        if defaults.bool(forKey: "GDDark") { window.appearance = NSAppearance(named: .darkAqua) }
+        if defaults.bool(forKey: "GDDark") {
+            window.appearance = NSAppearance(named: .darkAqua)
+            host.appearance = NSAppearance(named: .darkAqua)
+        }
         host.layoutSubtreeIfNeeded()
         guard let rep = host.bitmapImageRepForCachingDisplay(in: host.bounds) else { exit(1) }
         host.cacheDisplay(in: host.bounds, to: rep)

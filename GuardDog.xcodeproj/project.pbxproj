@@ -168,6 +168,16 @@
 			path = UpdateInstaller;
 			sourceTree = "<group>";
 		};
+		474400000000000000000029 /* App */ = {
+			isa = PBXFileSystemSynchronizedRootGroup;
+			path = App;
+			sourceTree = "<group>";
+		};
+		47440000000000000000002A /* Common */ = {
+			isa = PBXFileSystemSynchronizedRootGroup;
+			path = Common;
+			sourceTree = "<group>";
+		};
 /* End PBXFileSystemSynchronizedRootGroup section */
 
 /* Begin PBXFrameworksBuildPhase section */
@@ -215,6 +225,7 @@
 				474400000000000000000023 /* Filter */,
 				474400000000000000000025 /* Helper */,
 				474400000000000000000027 /* UpdateInstaller */,
+				47440000000000000000002B /* Data */,
 				474400000000000000000005 /* LaunchAgents */,
 				474400000000000000000004 /* Config */,
 				474400000000000000000003 /* Products */,
@@ -249,6 +260,15 @@
 			path = LaunchAgents;
 			sourceTree = "<group>";
 		};
+		47440000000000000000002B /* Data */ = {
+			isa = PBXGroup;
+			children = (
+				474400000000000000000029 /* App */,
+				47440000000000000000002A /* Common */,
+			);
+			path = Data;
+			sourceTree = "<group>";
+		};
 /* End PBXGroup section */
 
 /* Begin PBXNativeTarget section */
@@ -274,6 +294,8 @@
 			fileSystemSynchronizedGroups = (
 				474400000000000000000020 /* GuardDog */,
 				474400000000000000000022 /* Shared */,
+				474400000000000000000029 /* App */,
+				47440000000000000000002A /* Common */,
 			);
 			name = GuardDog;
 			packageProductDependencies = (
@@ -299,6 +321,7 @@
 			);
 			fileSystemSynchronizedGroups = (
 				474400000000000000000023 /* Filter */,
+				47440000000000000000002A /* Common */,
 			);
 			name = GuardDogFilter;
 			packageProductDependencies = (

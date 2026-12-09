@@ -1,9 +1,10 @@
 import AppKit
 import GuardDogKit
 
-/// The connections, app by app: each app's row sums up its connections, and opens to show the hosts it reached. Each
-/// row says how many connections there are and how many are open, how much was sent and received, and when it was last
-/// active. Clicking a column's title orders the list by it.
+/// The connections, arranged by app, domain or country (`TrafficTree`): each row sums up the connections below it, and
+/// opens to show them. Each row says what the rules did (its rule button, which allows or denies what it shows), how
+/// much is coming and going, how many connections there are and how many are open, how much was sent and received,
+/// where the host is, and when it was last active. Clicking a column's title orders the list by it.
 final class ConnectionListController: NSViewController, NSOutlineViewDataSource, NSOutlineViewDelegate, NSMenuItemValidation {
     let monitor: MonitorModel
     let settings: AppSettings
@@ -11,46 +12,58 @@ final class ConnectionListController: NSViewController, NSOutlineViewDataSource,
     let actions: RuleActions
     let outlineView = NSOutlineView()
 
-    /// A row: an app, or one of its hosts. Rows are kept by key and reused, so the list keeps what's open and chosen as
-    /// it reloads.
+    /// A row: one node of the tree. Rows are kept by the node's id and reused, so the list keeps what's open and chosen
+    /// as it reloads.
     final class Row: NSObject {
         let id: String
-        var app: AppSummary?
-        var host: HostSummary?
-        var hosts: [Row] = []
+        var node: TrafficNode
+        var children: [Row] = []
+        weak var parent: Row?
 
-        init(id: String) { self.id = id }
+        init(_ node: TrafficNode) {
+            id = node.id
+            self.node = node
+        }
     }
 
     enum Column: String, CaseIterable {
-        case name, rule, connections, sent, received, last
+        case name, rule, meter, connections, sent, received, country, last
 
         var title: String {
             switch self {
-            case .name: "App or Host"
+            case .name: "App, Domain or Host"
             case .rule: "Rule"
+            case .meter: "Traffic"
             case .connections: "Connections"
             case .sent: "Sent"
             case .received: "Received"
+            case .country: "Where"
             case .last: "Last Active"
             }
         }
 
         var order: TrafficOrder {
             switch self {
-            case .name, .rule: .name
+            case .name, .rule, .country: .name
             case .connections: .connections
-            case .sent, .received: .traffic
+            case .sent, .received, .meter: .traffic
             case .last: .lastActivity
             }
         }
+
+        var sorts: Bool { self != .rule && self != .country }
     }
 
     private var rows: [Row] = []
-    private var appRows: [String: Row] = [:]
-    private var hostRows: [String: Row] = [:]
+    private var rowsByID: [String: Row] = [:]
     private var isReloading = false
     private var lastSidebar: SidebarItem?
+    private var lastGrouping: TrafficGrouping?
+    /// Each row's denied connections at the last reload, so a new denial flashes its row.
+    private var deniedCounts: [String: Int] = [:]
+    /// Bytes a second by row, worked out at each reload; and the most of any row, which fills a meter.
+    private var rowRates: [String: (sent: Double, received: Double)] = [:]
+    private var meterScale: Double = 1
     private let relative: RelativeDateTimeFormatter = {
         let formatter = RelativeDateTimeFormatter()
         formatter.unitsStyle = .short
@@ -71,7 +84,7 @@ final class ConnectionListController: NSViewController, NSOutlineViewDataSource,
         for column in Column.allCases {
             let tableColumn = NSTableColumn(identifier: NSUserInterfaceItemIdentifier(column.rawValue))
             tableColumn.title = column.title
-            if column != .rule { tableColumn.sortDescriptorPrototype = NSSortDescriptor(key: column.rawValue, ascending: column == .name) }
+            if column.sorts { tableColumn.sortDescriptorPrototype = NSSortDescriptor(key: column.rawValue, ascending: column == .name) }
             switch column {
             case .rule:
                 tableColumn.width = 40
@@ -82,26 +95,39 @@ final class ConnectionListController: NSViewController, NSOutlineViewDataSource,
             // The name takes what the others leave: they fit beside it in the narrowest window.
             case .name:
                 tableColumn.width = 200
-                tableColumn.minWidth = 160
+                tableColumn.minWidth = 140
                 tableColumn.resizingMask = [.autoresizingMask, .userResizingMask]
+            case .meter:
+                tableColumn.width = 56
+                tableColumn.minWidth = 44
+                tableColumn.resizingMask = .userResizingMask
+                tableColumn.headerToolTip = "Data sent (orange) and received (blue)"
             case .connections:
-                tableColumn.width = 100
-                tableColumn.minWidth = 80
+                tableColumn.width = 84
+                tableColumn.minWidth = 70
                 tableColumn.resizingMask = .userResizingMask
             case .sent, .received:
-                tableColumn.width = 80
-                tableColumn.minWidth = 64
+                tableColumn.width = 70
+                tableColumn.minWidth = 56
                 tableColumn.resizingMask = .userResizingMask
+            case .country:
+                tableColumn.width = 54
+                tableColumn.minWidth = 44
+                tableColumn.resizingMask = .userResizingMask
+                tableColumn.headerToolTip = "The country the host’s address is in"
             case .last:
-                tableColumn.width = 96
-                tableColumn.minWidth = 80
+                tableColumn.width = 80
+                tableColumn.minWidth = 66
                 tableColumn.resizingMask = .userResizingMask
             }
-            if column != .name { tableColumn.headerCell.alignment = column == .rule ? .center : .right }
+            if column != .name { tableColumn.headerCell.alignment = (column == .rule || column == .country) ? .center : .right }
+            if column == .meter { tableColumn.headerCell.alignment = .left }
             outlineView.addTableColumn(tableColumn)
         }
         outlineView.outlineTableColumn = outlineView.tableColumns[0]
         outlineView.style = .inset
+        // The inset style's wide gaps between cells would push the last columns out of a narrow window.
+        outlineView.intercellSpacing = NSSize(width: 6, height: 0)
         outlineView.usesAlternatingRowBackgroundColors = true
         outlineView.rowHeight = 24
         outlineView.columnAutoresizingStyle = .firstColumnOnlyAutoresizingStyle
@@ -116,20 +142,28 @@ final class ConnectionListController: NSViewController, NSOutlineViewDataSource,
         outlineView.doubleAction = #selector(toggleRow(_:))
         outlineView.menu = makeContextMenu()
         outlineView.setAccessibilityLabel("Connections")
-        if let column = Column.allCases.first(where: { $0.order == monitor.order }) {
+        if let column = Column.allCases.first(where: { $0.sorts && $0.order == monitor.order }) {
             outlineView.sortDescriptors = [NSSortDescriptor(key: column.rawValue, ascending: column == .name)]
         }
         let scroll = NSScrollView()
         scroll.documentView = outlineView
         scroll.hasVerticalScroller = true
-        scroll.hasHorizontalScroller = false
+        scroll.hasHorizontalScroller = true
         scroll.autohidesScrollers = true
         view = scroll
         reload()
         follow(self, read: { controller in
             _ = controller.monitor.revision
             _ = controller.state.rules
+            _ = controller.settings.meterStyle
+            _ = controller.settings.rateUnit
         }, changed: { $0.reload() })
+        follow(self, read: { _ = $0.monitor.selection }, changed: { controller in
+            guard !controller.isReloading else { return }
+            controller.isReloading = true
+            controller.select(controller.monitor.selection)
+            controller.isReloading = false
+        })
     }
 
     // MARK: Reloading
@@ -137,63 +171,97 @@ final class ConnectionListController: NSViewController, NSOutlineViewDataSource,
     /// The rows again, keeping what's open and chosen. Choosing an app in the sidebar opens its row.
     func reload() {
         let selected = monitor.selection
-        rows = monitor.apps.map { app in
-            let row = appRows[app.id] ?? Row(id: app.id)
-            row.app = app
-            row.hosts = app.hosts.map { host in
-                let hostRow = hostRows[host.id] ?? Row(id: host.id)
-                hostRow.host = host
-                hostRow.app = app
-                hostRows[host.id] = hostRow
-                return hostRow
-            }
-            appRows[app.id] = row
+        var alive: [String: Row] = [:]
+        func make(_ node: TrafficNode, parent: Row?) -> Row {
+            let row = rowsByID[node.id] ?? Row(node)
+            row.node = node
+            row.parent = parent
+            row.children = node.children.map { make($0, parent: row) }
+            alive[node.id] = row
             return row
         }
-        let liveApps = Set(rows.map(\.id))
-        let liveHosts = Set(rows.flatMap(\.hosts).map(\.id))
-        appRows = appRows.filter { liveApps.contains($0.key) }
-        hostRows = hostRows.filter { liveHosts.contains($0.key) }
+        rows = monitor.nodes.map { make($0, parent: nil) }
+        rowsByID = alive
+        workOutRates()
 
         isReloading = true
         outlineView.reloadData()
-        if monitor.sidebar != lastSidebar {
+        if monitor.sidebar != lastSidebar || monitor.grouping != lastGrouping {
             lastSidebar = monitor.sidebar
+            lastGrouping = monitor.grouping
             if case .app = monitor.sidebar, let row = rows.first { outlineView.expandItem(row) }
         }
         select(selected)
         isReloading = false
+        flashNewDenials()
     }
 
-    /// Opens an app's row, to show its hosts.
+    /// Each row's rate: the sum of its hosts'.
+    private func workOutRates() {
+        var rates: [String: (sent: Double, received: Double)] = [:]
+        func rate(_ row: Row) -> (sent: Double, received: Double) {
+            let value: (sent: Double, received: Double)
+            if let host = row.node.host {
+                value = monitor.rates[host.id] ?? (0, 0)
+            } else {
+                value = row.children.map(rate).reduce((0, 0)) { ($0.0 + $1.sent, $0.1 + $1.received) }
+            }
+            rates[row.id] = value
+            return value
+        }
+        let top = rows.map(rate)
+        rowRates = rates
+        if usesRates {
+            meterScale = max(1, top.map { max($0.sent, $0.received) }.max() ?? 1)
+        } else {
+            meterScale = max(1, Double(rows.map { max($0.node.sent, $0.node.received) }.max() ?? 1))
+        }
+    }
+
+    /// Whether the meters show rates: live, and set to.
+    private var usesRates: Bool { settings.meterStyle == .rate && !monitor.showsHistory }
+
+    /// A row whose denied connections went up flashes red.
+    private func flashNewDenials() {
+        var counts: [String: Int] = [:]
+        for row in rowsByID.values {
+            counts[row.id] = row.node.verdicts.denied
+            guard let before = deniedCounts[row.id], row.node.verdicts.denied > before, !monitor.showsHistory else { continue }
+            let index = outlineView.row(forItem: row)
+            if index >= 0, let view = outlineView.rowView(atRow: index, makeIfNecessary: false) as? MonitorRowView { view.flash() }
+        }
+        deniedCounts = counts
+    }
+
+    /// Opens an app's row, to show what's under it.
     func expand(appID: String) {
-        if let row = appRows[appID] { outlineView.expandItem(row) }
+        if let row = rows.first(where: { $0.node.scope == .app(appID) }) { outlineView.expandItem(row) }
     }
 
-    /// How many rows show, apps and the hosts of the open ones.
+    /// How many rows show.
     var visibleRowCount: Int { outlineView.numberOfRows }
 
+    /// The row for a selection, opening the rows above it so it shows.
     private func select(_ selection: MonitorSelection?) {
         guard let selection else {
             outlineView.deselectAll(nil)
             return
         }
-        let row: Row? = switch selection {
-        case let .app(id): appRows[id]
-        case let .host(_, host): hostRows[host]
-        }
-        guard let row else {
-            monitor.selection = nil
+        guard let row = rowsByID.values.first(where: { $0.node.scope == selection }) else {
             outlineView.deselectAll(nil)
             return
         }
+        var ancestors: [Row] = []
+        var parent = row.parent
+        while let next = parent {
+            ancestors.insert(next, at: 0)
+            parent = next.parent
+        }
+        for ancestor in ancestors where !outlineView.isItemExpanded(ancestor) { outlineView.expandItem(ancestor) }
         let index = outlineView.row(forItem: row)
         if index >= 0 {
             outlineView.selectRowIndexes(IndexSet(integer: index), byExtendingSelection: false)
-        } else if case .host = selection, let parent = row.app.flatMap({ appRows[$0.id] }) {
-            // The host's app is closed: its app stays chosen.
-            let parentIndex = outlineView.row(forItem: parent)
-            if parentIndex >= 0 { outlineView.selectRowIndexes(IndexSet(integer: parentIndex), byExtendingSelection: false) }
+            outlineView.scrollRowToVisible(index)
         }
     }
 
@@ -201,17 +269,16 @@ final class ConnectionListController: NSViewController, NSOutlineViewDataSource,
 
     func outlineView(_ outlineView: NSOutlineView, numberOfChildrenOfItem item: Any?) -> Int {
         guard let row = item as? Row else { return rows.count }
-        return row.host == nil ? row.hosts.count : 0
+        return row.children.count
     }
 
     func outlineView(_ outlineView: NSOutlineView, child index: Int, ofItem item: Any?) -> Any {
         guard let row = item as? Row else { return rows[index] }
-        return row.hosts[index]
+        return row.children[index]
     }
 
     func outlineView(_ outlineView: NSOutlineView, isItemExpandable item: Any) -> Bool {
-        guard let row = item as? Row else { return false }
-        return row.host == nil && !row.hosts.isEmpty
+        (item as? Row)?.children.isEmpty == false
     }
 
     func outlineView(_ outlineView: NSOutlineView, sortDescriptorsDidChange oldDescriptors: [NSSortDescriptor]) {
@@ -220,111 +287,143 @@ final class ConnectionListController: NSViewController, NSOutlineViewDataSource,
         settings.order = column.order
     }
 
+    func outlineView(_ outlineView: NSOutlineView, rowViewForItem item: Any) -> NSTableRowView? {
+        MonitorRowView()
+    }
+
     // MARK: Cells
 
     func outlineView(_ outlineView: NSOutlineView, viewFor tableColumn: NSTableColumn?, item: Any) -> NSView? {
         guard let row = item as? Row, let identifier = tableColumn?.identifier, let column = Column(rawValue: identifier.rawValue) else { return nil }
-        if column == .name {
+        let node = row.node
+        switch column {
+        case .name:
             let cell = outlineView.makeView(withIdentifier: NameCell.identifier, owner: self) as? NameCell ?? NameCell()
-            if let host = row.host {
-                cell.configure(title: host.name, detail: hostDetail(host), image: hostImage(host), monospaced: IPAddress(host.name) != nil)
-            } else if let app = row.app {
-                cell.configure(title: app.identity.displayName, detail: appDetail(app), image: AppIcons.icon(for: app.identity), monospaced: false)
-            }
+            let look = appearance(of: node)
+            cell.configure(title: look.title, detail: look.detail, image: look.image, monospaced: look.monospaced)
             return cell
-        }
-        if column == .rule {
+        case .rule:
             let cell = outlineView.makeView(withIdentifier: RuleStateCell.identifier, owner: self) as? RuleStateCell ?? RuleStateCell()
-            cell.configure(ruleState(row)) { [weak self, weak row] button in
+            cell.configure(ruleState(node), canDecide: canDecide(node)) { [weak self, weak row] button in
                 guard let self, let row else { return }
                 showRuleMenu(for: row, from: button)
             }
             return cell
+        case .meter:
+            let cell = outlineView.makeView(withIdentifier: MeterCell.identifier, owner: self) as? MeterCell ?? MeterCell()
+            if usesRates {
+                let rate = rowRates[row.id] ?? (0, 0)
+                cell.configure(sent: rate.sent / meterScale, received: rate.received / meterScale,
+                               help: "Sending \(settings.rateUnit.string(rate.sent)), receiving \(settings.rateUnit.string(rate.received))")
+            } else {
+                cell.configure(sent: Double(node.sent) / meterScale, received: Double(node.received) / meterScale,
+                               help: "Sent \(ByteText.string(node.sent)), received \(ByteText.string(node.received))")
+            }
+            return cell
+        default:
+            break
         }
         let cell = outlineView.makeView(withIdentifier: ValueCell.identifier, owner: self) as? ValueCell ?? ValueCell()
-        let open = row.host?.openConnections ?? row.app?.openConnections ?? 0
-        let total = row.host?.totalConnections ?? row.app?.totalConnections ?? 0
+        cell.toolTip = nil
+        let open = node.openConnections, total = node.totalConnections
         switch column {
         case .connections:
             cell.configure(open > 0 ? "\(open) open · \(total)" : "\(total)", color: .labelColor)
         case .sent:
-            cell.configure(ByteText.string(row.host?.sent ?? row.app?.sent ?? 0), color: .labelColor)
+            cell.configure(ByteText.string(node.sent), color: .labelColor)
         case .received:
-            cell.configure(ByteText.string(row.host?.received ?? row.app?.received ?? 0), color: .labelColor)
+            cell.configure(ByteText.string(node.received), color: .labelColor)
+        case .country:
+            let countries = Self.countries(of: node)
+            switch countries.count {
+            case 0: cell.configure("", color: .secondaryLabelColor, centered: true)
+            case 1: cell.configure(Countries.flag(countries[0]) + " " + countries[0], color: .secondaryLabelColor, centered: true)
+            default:
+                cell.configure(Countries.flag(countries[0]) + " +\(countries.count - 1)", color: .secondaryLabelColor, centered: true)
+            }
+            cell.toolTip = countries.map { Countries.name($0) }.joined(separator: ", ")
         case .last:
-            let last = row.host?.lastActivity ?? row.app?.lastActivity ?? .distantPast
-            cell.configure(open > 0 ? "Now" : relative.localizedString(for: last, relativeTo: Date()), color: open > 0 ? Theme.successNS : .secondaryLabelColor)
-        case .name, .rule:
+            let recent = open > 0 && !monitor.showsHistory
+            cell.configure(recent ? "Now" : relative.localizedString(for: node.lastActivity, relativeTo: Date()),
+                           color: recent ? Theme.successNS : .secondaryLabelColor)
+        case .name, .rule, .meter:
             break
         }
         return cell
     }
 
+    /// The countries of a row's hosts, the busiest first.
+    static func countries(of node: TrafficNode) -> [String] {
+        if let country = node.country { return country.isEmpty ? [] : [country] }
+        var bytes: [String: UInt64] = [:]
+        for case let .host(host) in node.flattened().map(\.kind) {
+            if let country = host.geo?.country { bytes[country, default: 0] += host.sent + host.received + 1 }
+        }
+        return bytes.sorted { $0.value > $1.value || ($0.value == $1.value && $0.key < $1.key) }.map(\.key)
+    }
+
+    private func appearance(of node: TrafficNode) -> (title: String, detail: String, image: NSImage?, monospaced: Bool) {
+        let hosts = node.hostCount == 1 ? "1 host" : "\(node.hostCount) hosts"
+        switch node.kind {
+        case let .app(key):
+            let identity = monitor.identity(key)
+            return (identity?.displayName ?? "Unknown", "\(identity?.signer.title ?? "") · \(hosts)", identity.map(AppIcons.icon(for:)), false)
+        case let .domain(domain):
+            return (DomainName.unicode(domain), hosts, NSImage(systemSymbolName: "globe", accessibilityDescription: nil), IPAddress(domain) != nil)
+        case let .country(code):
+            let title = code.isEmpty ? "No Known Place" : "\(Countries.flag(code)) \(Countries.name(code))"
+            return (title, hosts, code.isEmpty ? NSImage(systemSymbolName: "mappin.slash", accessibilityDescription: nil) : nil, false)
+        case let .group(group):
+            let symbol = group == .incoming ? "arrow.down.left.circle" : "house"
+            return (group.title, hosts, NSImage(systemSymbolName: symbol, accessibilityDescription: nil), false)
+        case let .host(host):
+            return (DomainName.unicode(host.name), hostDetail(host), hostImage(host), IPAddress(host.name) != nil)
+        }
+    }
+
     // MARK: Rules
 
     /// What the rules did with a row's connections.
-    private func ruleState(_ row: Row) -> RuleState {
-        guard let tally = row.host?.verdicts ?? row.app?.verdicts else { return .none }
+    private func ruleState(_ node: TrafficNode) -> RuleState {
+        let tally = node.verdicts
         if tally.waiting > 0 { return .waiting }
         if tally.allowed == 0, tally.denied == 0 { return .none }
         if tally.allowed > 0, tally.denied > 0 { return .partial }
-        let review = tally.ruleIDs.contains { state.rule($0)?.needsReview == true }
-        if review { return .toReview(allowed: tally.allowed > 0) }
+        let rules = tally.ruleIDs.compactMap { state.rule($0) }
+        if rules.contains(where: { $0.priority == .override }) { return .override }
+        if rules.contains(where: \.needsReview) { return .toReview(allowed: tally.allowed > 0) }
         return tally.denied > 0 ? .denied : .allowed
+    }
+
+    /// Whether a rule can be made for a row: not for a country, or for a program that couldn't be identified.
+    private func canDecide(_ node: TrafficNode) -> Bool {
+        actions.rule(for: node.scope, action: .allow, duration: nil) != nil
     }
 
     /// The rule button's menu: allow or deny what the row shows, forever or for a while.
     private func showRuleMenu(for row: Row, from view: NSView) {
-        guard let selection = selection(of: row) else { return }
+        guard canDecide(row.node) else { return }
         let index = outlineView.row(forItem: row)
         if index >= 0 { outlineView.selectRowIndexes(IndexSet(integer: index), byExtendingSelection: false) }
         let menu = NSMenu()
-        let choices: [(String, RuleAction, TimeInterval?)] = [("Allow", .allow, nil), ("Deny", .deny, nil),
-                                                              ("Allow for 5 Minutes", .allow, 300), ("Deny for 5 Minutes", .deny, 300)]
-        for (title, action, duration) in choices {
-            let item = NSMenuItem(title: title, action: #selector(ruleMenuChosen(_:)), keyEquivalent: "")
-            item.target = self
-            item.representedObject = RuleMenuChoice(selection: selection, action: action, duration: duration)
-            menu.addItem(item)
-            if duration == nil, action == .deny { menu.addItem(.separator()) }
-        }
+        addDecisions(to: menu, scope: row.node.scope)
         menu.addItem(.separator())
-        let newRule = NSMenuItem(title: "New Rule…", action: #selector(newRuleFromMenu(_:)), keyEquivalent: "")
-        newRule.target = self
-        menu.addItem(newRule)
+        menu.addItem(closureMenuItem("New Rule…") { [weak self] in self?.actions.newRule() })
         menu.popUp(positioning: nil, at: NSPoint(x: 0, y: view.bounds.height + 4), in: view)
     }
 
-    private final class RuleMenuChoice: NSObject {
-        let selection: MonitorSelection
-        let action: RuleAction
-        let duration: TimeInterval?
-
-        init(selection: MonitorSelection, action: RuleAction, duration: TimeInterval?) {
-            self.selection = selection
-            self.action = action
-            self.duration = duration
+    /// Allow and Deny, each forever, for 5 minutes, for an hour, or until logout.
+    private func addDecisions(to menu: NSMenu, scope: MonitorSelection) {
+        for action in [RuleAction.allow, .deny] {
+            let item = NSMenuItem(title: action.title, action: nil, keyEquivalent: "")
+            let sub = NSMenu()
+            sub.addItem(closureMenuItem("Forever") { [weak self] in self?.actions.decide(scope, action) })
+            sub.addItem(closureMenuItem("For 5 Minutes") { [weak self] in self?.actions.decide(scope, action, duration: 300) })
+            sub.addItem(closureMenuItem("For 1 Hour") { [weak self] in self?.actions.decide(scope, action, duration: 3_600) })
+            sub.addItem(closureMenuItem("Until Logout") { [weak self] in self?.actions.decideUntilLogout(scope, action) })
+            item.submenu = sub
+            menu.addItem(item)
         }
-    }
-
-    @objc private func ruleMenuChosen(_ sender: NSMenuItem) {
-        guard let choice = sender.representedObject as? RuleMenuChoice else { return }
-        actions.decide(choice.selection, choice.action, duration: choice.duration)
-    }
-
-    @objc private func newRuleFromMenu(_ sender: Any?) {
-        actions.newRule()
-    }
-
-    private func selection(of row: Row) -> MonitorSelection? {
-        if let host = row.host, let app = row.app { return .host(app: app.id, host: host.id) }
-        if let app = row.app { return .app(app.id) }
-        return nil
-    }
-
-    private func appDetail(_ app: AppSummary) -> String {
-        let hosts = app.hosts.count
-        return "\(app.identity.signer.title) · \(hosts) \(hosts == 1 ? "host" : "hosts")"
     }
 
     private func hostDetail(_ host: HostSummary) -> String {
@@ -334,6 +433,7 @@ final class ConnectionListController: NSViewController, NSOutlineViewDataSource,
         parts.append(host.transports.map(\.title).joined(separator: "/") + " " + ports)
         if host.scope == .localNetwork { parts.append("Local network") }
         if let via = host.viaNames.first { parts.append("via " + via) }
+        if let org = host.geo?.organization { parts.append(org) }
         return parts.joined(separator: " · ")
     }
 
@@ -346,39 +446,118 @@ final class ConnectionListController: NSViewController, NSOutlineViewDataSource,
 
     func outlineViewSelectionDidChange(_ notification: Notification) {
         guard !isReloading else { return }
-        guard let row = outlineView.item(atRow: outlineView.selectedRow) as? Row else {
-            monitor.selection = nil
-            return
-        }
-        if let host = row.host, let app = row.app {
-            monitor.selection = .host(app: app.id, host: host.id)
-        } else if let app = row.app {
-            monitor.selection = .app(app.id)
-        }
+        let row = outlineView.item(atRow: outlineView.selectedRow) as? Row
+        isReloading = true
+        monitor.selection = row?.node.scope
+        isReloading = false
     }
 
     @objc func toggleRow(_ sender: Any?) {
-        let item = outlineView.item(atRow: outlineView.clickedRow)
-        guard let row = item as? Row, row.host == nil else { return }
+        guard let row = outlineView.item(atRow: outlineView.clickedRow) as? Row, !row.children.isEmpty else { return }
         if outlineView.isItemExpanded(row) { outlineView.collapseItem(row) } else { outlineView.expandItem(row) }
     }
 
-    // MARK: Copying
+    // MARK: The context menu
 
     private func makeContextMenu() -> NSMenu {
         let menu = NSMenu()
-        menu.addItem(withTitle: "Allow", action: #selector(allowRow(_:)), keyEquivalent: "")
-        menu.addItem(withTitle: "Deny", action: #selector(denyRow(_:)), keyEquivalent: "")
-        menu.addItem(withTitle: "Allow for 5 Minutes", action: #selector(allowRowForAWhile(_:)), keyEquivalent: "")
-        menu.addItem(withTitle: "Deny for 5 Minutes", action: #selector(denyRowForAWhile(_:)), keyEquivalent: "")
-        menu.addItem(withTitle: "New Rule…", action: #selector(newRuleFromMenu(_:)), keyEquivalent: "")
-        menu.addItem(.separator())
-        menu.addItem(withTitle: "Copy Name", action: #selector(copy(_:)), keyEquivalent: "")
-        menu.addItem(withTitle: "Copy Address", action: #selector(copyAddress(_:)), keyEquivalent: "")
-        menu.addItem(withTitle: "Copy Path", action: #selector(copyPath(_:)), keyEquivalent: "")
-        menu.addItem(.separator())
-        menu.addItem(withTitle: "Show in Finder", action: #selector(showInFinder(_:)), keyEquivalent: "")
+        menu.delegate = contextMenuDelegate
         return menu
+    }
+
+    private lazy var contextMenuDelegate = ContextMenuDelegate(owner: self)
+
+    /// Builds the context menu for the row right-clicked, as it opens.
+    final class ContextMenuDelegate: NSObject, NSMenuDelegate {
+        weak var owner: ConnectionListController?
+
+        init(owner: ConnectionListController) { self.owner = owner }
+
+        func menuNeedsUpdate(_ menu: NSMenu) {
+            MainActor.assumeIsolated { owner?.fill(menu) }
+        }
+    }
+
+    fileprivate func fill(_ menu: NSMenu) {
+        menu.removeAllItems()
+        guard let row = targetRow else { return }
+        let node = row.node
+        let scope = node.scope
+        if canDecide(node) {
+            addDecisions(to: menu, scope: scope)
+            menu.addItem(closureMenuItem("New Rule…") { [weak self] in
+                self?.monitor.selection = scope
+                self?.actions.newRule()
+            })
+        }
+        if let app = scope.app, monitor.identity(app) != nil {
+            menu.addItem(closureMenuItem("Show Rules") { [weak self] in
+                self?.monitor.selection = scope
+                NSApp.sendAction(#selector(MainWindowController.showRulesForSelection(_:)), to: nil, from: nil)
+            })
+        }
+        menu.addItem(.separator())
+        menu.addItem(closureMenuItem("Focus on This") { [weak self] in self?.focus(on: node) })
+        menu.addItem(.separator())
+        let identity = scope.app.flatMap { monitor.identity($0) }
+        menu.addItem(closureMenuItem(node.host == nil ? "Copy Name" : "Copy Host Name") { [weak self] in
+            self?.put(self?.appearance(of: node).title.replacingOccurrences(of: "^\\S+ ", with: "", options: .regularExpression,
+                                                                            range: nil).isEmpty == false ? self?.name(of: node) : nil)
+        })
+        if let host = node.host {
+            if IPAddress(host.name) == nil { menu.addItem(closureMenuItem("Copy Domain") { [weak self] in self?.put(host.domain) }) }
+            if !host.addresses.isEmpty {
+                menu.addItem(closureMenuItem(host.addresses.count == 1 ? "Copy IP Address" : "Copy IP Addresses") { [weak self] in
+                    self?.put(host.addresses.joined(separator: "\n"))
+                })
+            }
+        } else if case let .domain(domain) = node.kind {
+            menu.addItem(closureMenuItem("Copy Domain") { [weak self] in self?.put(domain) })
+        }
+        if let identity, !identity.path.isEmpty {
+            menu.addItem(closureMenuItem("Copy Path") { [weak self] in self?.put(identity.path) })
+            menu.addItem(closureMenuItem("Show in Finder") {
+                NSWorkspace.shared.activateFileViewerSelecting([URL(fileURLWithPath: identity.appPath ?? identity.path)])
+            })
+        }
+        menu.addItem(.separator())
+        if actions.rule(for: scope, action: .hide, duration: nil) != nil {
+            menu.addItem(closureMenuItem("Hide Connections…") { [weak self] in self?.actions.hide(scope) })
+        }
+        menu.addItem(closureMenuItem("Remove from List…") { [weak self] in self?.actions.removeFromList(scope) })
+    }
+
+    /// What a row is called, for copying.
+    private func name(of node: TrafficNode) -> String {
+        switch node.kind {
+        case let .app(key): monitor.identity(key)?.displayName ?? key
+        case let .domain(domain): domain
+        case let .country(code): code.isEmpty ? "" : Countries.name(code)
+        case let .group(group): group.title
+        case let .host(host): host.name
+        }
+    }
+
+    /// Connection ▸ Focus on This: the search, narrowed to what a row shows.
+    func focus(on node: TrafficNode) {
+        let token: String
+        switch node.kind {
+        case let .app(key):
+            let name = monitor.identity(key)?.displayName ?? key
+            token = name.contains(" ") ? "app:\"\(name)\"" : "app:\(name)"
+        case let .domain(domain): token = "host:\(domain)"
+        case let .country(code): token = code.isEmpty ? "" : "country:\(code.lowercased())"
+        case .group: return
+        case let .host(host): token = IPAddress(host.name) == nil ? "host:\(host.name)" : "ip:\(host.name)"
+        }
+        guard !token.isEmpty else { return }
+        NSApp.sendAction(#selector(MainWindowController.searchFor(_:)), to: nil, from: token as NSString)
+    }
+
+    /// Focus on what's chosen (Connection ▸ Focus on This).
+    func focusOnSelection() {
+        guard let selection = monitor.selection, let row = rowsByID.values.first(where: { $0.node.scope == selection }) else { return }
+        focus(on: row.node)
     }
 
     /// The row right-clicked, else the one chosen.
@@ -387,34 +566,10 @@ final class ConnectionListController: NSViewController, NSOutlineViewDataSource,
         return outlineView.item(atRow: index) as? Row
     }
 
-    @objc func allowRow(_ sender: Any?) { decideTarget(.allow, nil) }
-    @objc func denyRow(_ sender: Any?) { decideTarget(.deny, nil) }
-    @objc func allowRowForAWhile(_ sender: Any?) { decideTarget(.allow, 300) }
-    @objc func denyRowForAWhile(_ sender: Any?) { decideTarget(.deny, 300) }
-
-    private func decideTarget(_ action: RuleAction, _ duration: TimeInterval?) {
-        guard let row = targetRow, let selection = selection(of: row) else { return }
-        actions.decide(selection, action, duration: duration)
-    }
-
-    /// Edit ▸ Copy (⌘C): the host's name, or the app's.
+    /// Edit ▸ Copy (⌘C): the chosen row's name.
     @objc func copy(_ sender: Any?) {
         guard let row = targetRow else { return }
-        put(row.host?.name ?? row.app?.identity.displayName)
-    }
-
-    @objc func copyAddress(_ sender: Any?) {
-        put(targetRow?.host?.addresses.joined(separator: "\n"))
-    }
-
-    @objc func copyPath(_ sender: Any?) {
-        put(targetRow?.app?.identity.path)
-    }
-
-    @objc func showInFinder(_ sender: Any?) {
-        guard let identity = targetRow?.app?.identity else { return }
-        let path = identity.appPath ?? identity.path
-        NSWorkspace.shared.activateFileViewerSelecting([URL(fileURLWithPath: path)])
+        put(name(of: row.node))
     }
 
     private func put(_ text: String?) {
@@ -424,15 +579,81 @@ final class ConnectionListController: NSViewController, NSOutlineViewDataSource,
     }
 
     func validateMenuItem(_ menuItem: NSMenuItem) -> Bool {
-        guard let row = targetRow else { return false }
         switch menuItem.action {
-        case #selector(copyAddress(_:)): return row.host?.addresses.isEmpty == false
-        case #selector(copyPath(_:)), #selector(showInFinder(_:)): return row.app?.identity.path.isEmpty == false
-        case #selector(allowRow(_:)), #selector(denyRow(_:)), #selector(allowRowForAWhile(_:)), #selector(denyRowForAWhile(_:)):
-            return row.app?.identity.isUnknown == false
+        case #selector(copy(_:)): return targetRow != nil
         default: return true
         }
     }
+}
+
+/// A row of the list, which flashes red when one of its connections is denied.
+final class MonitorRowView: NSTableRowView {
+    private var flashLayer: CALayer?
+
+    func flash() {
+        wantsLayer = true
+        let layer = flashLayer ?? CALayer()
+        if flashLayer == nil {
+            self.layer?.addSublayer(layer)
+            flashLayer = layer
+        }
+        layer.frame = bounds
+        layer.backgroundColor = Theme.deniedNS.withAlphaComponent(0.28).cgColor
+        let fade = CABasicAnimation(keyPath: "opacity")
+        fade.fromValue = 1
+        fade.toValue = 0
+        fade.duration = 1.2
+        fade.timingFunction = CAMediaTimingFunction(name: .easeOut)
+        layer.opacity = 0
+        layer.add(fade, forKey: "flash")
+    }
+
+    override func layout() {
+        super.layout()
+        flashLayer?.frame = bounds
+    }
+}
+
+/// Two short bars: data sent (orange, above) and received (blue, below), as shares of the busiest row's.
+final class MeterCell: NSTableCellView {
+    static let identifier = NSUserInterfaceItemIdentifier("MeterCell")
+    private var sent: Double = 0
+    private var received: Double = 0
+
+    init() {
+        super.init(frame: .zero)
+        identifier = Self.identifier
+    }
+
+    required init?(coder: NSCoder) { fatalError("init(coder:) is not supported") }
+
+    func configure(sent: Double, received: Double, help: String) {
+        self.sent = min(1, max(0, sent))
+        self.received = min(1, max(0, received))
+        toolTip = help
+        setAccessibilityLabel(help)
+        needsDisplay = true
+    }
+
+    override func draw(_ dirtyRect: NSRect) {
+        let width = bounds.width - 8
+        let height: CGFloat = 4
+        let middle = bounds.midY
+        NSColor.tertiaryLabelColor.withAlphaComponent(0.18).setFill()
+        NSBezierPath(roundedRect: NSRect(x: 2, y: middle + 1, width: width, height: height), xRadius: 2, yRadius: 2).fill()
+        NSBezierPath(roundedRect: NSRect(x: 2, y: middle - 1 - height, width: width, height: height), xRadius: 2, yRadius: 2).fill()
+        // A share too small to see still shows as a sliver.
+        if sent > 0 {
+            Theme.sentNS.setFill()
+            NSBezierPath(roundedRect: NSRect(x: 2, y: middle + 1, width: max(3, width * sent), height: height), xRadius: 2, yRadius: 2).fill()
+        }
+        if received > 0 {
+            Theme.receivedNS.setFill()
+            NSBezierPath(roundedRect: NSRect(x: 2, y: middle - 1 - height, width: max(3, width * received), height: height), xRadius: 2, yRadius: 2).fill()
+        }
+    }
+
+    override var isFlipped: Bool { false }
 }
 
 /// The first column: an icon, a name, and a line about it beside the name.
@@ -505,9 +726,10 @@ final class ValueCell: NSTableCellView {
 
     required init?(coder: NSCoder) { fatalError("init(coder:) is not supported") }
 
-    func configure(_ text: String, color: NSColor) {
+    func configure(_ text: String, color: NSColor, centered: Bool = false) {
         field.stringValue = text
         field.textColor = color
+        field.alignment = centered ? .center : .right
     }
 }
 
@@ -523,6 +745,8 @@ enum RuleState: Equatable {
     case partial
     /// Waiting for an answer.
     case waiting
+    /// Denied by the rule GuardDog made when a program's code changed and the person chose to deny it.
+    case override
 
     var symbol: String {
         switch self {
@@ -532,6 +756,7 @@ enum RuleState: Equatable {
         case .toReview: "questionmark.circle.fill"
         case .partial: "circle.lefthalf.filled"
         case .waiting: "ellipsis.circle.fill"
+        case .override: "exclamationmark.octagon.fill"
         }
     }
 
@@ -543,6 +768,7 @@ enum RuleState: Equatable {
         case .toReview: Theme.shieldNS
         case .partial: .secondaryLabelColor
         case .waiting: Theme.accentNS
+        case .override: Theme.deniedNS
         }
     }
 
@@ -554,6 +780,7 @@ enum RuleState: Equatable {
         case let .toReview(allowed): allowed ? "Allowed, to review" : "Denied, to review"
         case .partial: "Some allowed, some denied"
         case .waiting: "Waiting for an answer"
+        case .override: "Denied: its code changed"
         }
     }
 }
@@ -584,15 +811,31 @@ final class RuleStateCell: NSTableCellView {
 
     required init?(coder: NSCoder) { fatalError("init(coder:) is not supported") }
 
-    func configure(_ state: RuleState, onClick: @escaping (NSView) -> Void) {
+    func configure(_ state: RuleState, canDecide: Bool = true, onClick: @escaping (NSView) -> Void) {
         ruleState = state
         self.onClick = onClick
         let configuration = NSImage.SymbolConfiguration(pointSize: 14, weight: .regular)
         button.image = NSImage(systemSymbolName: state.symbol, accessibilityDescription: state.title)?.withSymbolConfiguration(configuration)
         button.contentTintColor = state.color
-        button.toolTip = state.title + ". Click to allow or deny."
+        button.isEnabled = canDecide
+        button.toolTip = canDecide ? state.title + ". Click to allow or deny." : state.title + "."
         button.setAccessibilityLabel(state.title)
-        button.setAccessibilityHelp("Allow or deny these connections")
+        button.setAccessibilityHelp(canDecide ? "Allow or deny these connections" : "")
+        // Waiting for an answer: the button pulses.
+        button.wantsLayer = true
+        if state == .waiting {
+            if button.layer?.animation(forKey: "pulse") == nil {
+                let pulse = CABasicAnimation(keyPath: "opacity")
+                pulse.fromValue = 1
+                pulse.toValue = 0.35
+                pulse.duration = 0.8
+                pulse.autoreverses = true
+                pulse.repeatCount = .infinity
+                button.layer?.add(pulse, forKey: "pulse")
+            }
+        } else {
+            button.layer?.removeAnimation(forKey: "pulse")
+        }
     }
 
     @objc private func clicked(_ sender: NSButton) {

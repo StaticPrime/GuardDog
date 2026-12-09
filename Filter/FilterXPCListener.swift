@@ -114,6 +114,15 @@ final class FilterClientSession: NSObject, FilterServiceXPC, @unchecked Sendable
             change(reply, "Deleted \(ids.count) rules") { core.deleteRules(ids) }
         case let .setSettings(settings):
             change(reply, "Settings changed: mode \(settings.mode.rawValue)") { core.setSettings(settings) }
+        case let .history(query):
+            reply(XPCCodec.encode(FilterService.shared.history(query)))
+        case let .chart(query):
+            reply(XPCCodec.encode(FilterService.shared.chart(query)))
+        case let .log(query):
+            reply(XPCCodec.encode(FilterService.shared.log(query)))
+        case let .forgetHistory(scope):
+            log.info("History deleted for \(scope.isEverything ? "everything" : "\(scope.apps.count) apps and \(scope.hosts.count) hosts", privacy: .public)")
+            reply(XPCCodec.encode(FilterService.shared.forgetHistory(scope)))
         case let .answer(answer):
             change(reply, "An alert was answered: \(answer.action.rawValue), \(answer.lifetime.rawValue)") {
                 try core.answer(answer, userID: hello.userID)

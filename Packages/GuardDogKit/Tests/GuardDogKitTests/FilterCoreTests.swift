@@ -493,3 +493,23 @@ struct DecisionBenchmarkTests {
         #expect(median < 50)
     }
 }
+
+/// Rules made by GuardDog's app to last until a logout or a restart.
+struct ClientLifetimeTests {
+    typealias F = RuleFixtures
+
+    @Test("the filter fills in the session and the boot a client couldn't tell: catches such a rule ending at once")
+    func completesLifetimes() throws {
+        let environment = FixedEnvironment(bootSession: "boot-7", sessions: [501: LoginSession(userID: 501, sessionID: "501-257")])
+        let core = FilterCore(rules: [], settings: FilterSettings(mode: .ask, hasChosenMode: true), environment: environment, clock: { F.t0 })
+        var logout = F.rule(.program(ProgramMatch(identity: F.safari)), .any, action: .deny)
+        logout.lifetime = .untilLogout(LoginSession(userID: 501, sessionID: ""), bootSession: "")
+        var restart = F.rule(.program(ProgramMatch(identity: F.terminal)), .any, action: .deny)
+        restart.lifetime = .untilRestart(bootSession: "")
+        try core.addRules([logout, restart])
+        let rules = core.currentRules
+        #expect(rules.first { $0.id == logout.id }?.lifetime == .untilLogout(LoginSession(userID: 501, sessionID: "501-257"), bootSession: "boot-7"))
+        #expect(rules.first { $0.id == restart.id }?.lifetime == .untilRestart(bootSession: "boot-7"))
+        if case .deny = core.decide(F.flow(), presenter: .app) {} else { Issue.record("the logout rule still decides") }
+    }
+}

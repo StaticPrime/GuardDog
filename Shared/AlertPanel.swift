@@ -262,7 +262,17 @@ final class AlertPanelController: NSWindowController {
 
 /// A borderless panel that can become key, for the keyboard.
 final class KeyablePanel: NSPanel {
-    override var canBecomeKey: Bool { true }
+    /// Debug self-tests and snapshots run while the person types in other apps: their keys must not answer the test's
+    /// alerts.
+    private static let isAutomated: Bool = {
+        #if DEBUG
+        UserDefaults.standard.bool(forKey: "GDSelfTest") || UserDefaults.standard.string(forKey: "GDSnapshot") != nil
+        #else
+        false
+        #endif
+    }()
+
+    override var canBecomeKey: Bool { !Self.isAutomated }
     override var canBecomeMain: Bool { false }
 }
 

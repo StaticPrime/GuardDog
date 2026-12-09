@@ -1,0 +1,193 @@
+import Charts
+import GuardDogKit
+import SwiftUI
+
+/// Traffic over time as bars: sent above the line in orange, received below it in blue; or, for denied connections,
+/// how many were denied, in red. Hovering shows a bar's figures; dragging across the bars chooses a range, when
+/// `range` is given.
+struct TrafficChart: View {
+    let buckets: [ChartBucket]
+    let interval: DateInterval
+    let step: TimeInterval
+    var showsDenied = false
+    var range: Binding<DateInterval?>?
+    var compact = false
+
+    @State private var hovered: ChartBucket?
+    @State private var dragging: (start: Date, end: Date)?
+
+    var body: some View {
+        Chart {
+            ForEach(buckets, id: \.start) { bucket in
+                let end = bucket.start.addingTimeInterval(step)
+                // Empty steps draw nothing (a bar of nothing still shows as a sliver).
+                if showsDenied {
+                    if bucket.counts.denied > 0 {
+                        RectangleMark(xStart: .value("Start", bucket.start), xEnd: .value("End", end), yStart: .value("Denied", 0), yEnd: .value("Denied", bucket.counts.denied))
+                            .foregroundStyle(Theme.denied)
+                    }
+                } else {
+                    if bucket.counts.sent > 0 {
+                        RectangleMark(xStart: .value("Start", bucket.start), xEnd: .value("End", end), yStart: .value("Bytes", 0.0),
+                                yEnd: .value("Bytes", Double(bucket.counts.sent)))
+                            .foregroundStyle(Theme.sent)
+                    }
+                    if bucket.counts.received > 0 {
+                        RectangleMark(xStart: .value("Start", bucket.start), xEnd: .value("End", end), yStart: .value("Bytes", 0.0),
+                                yEnd: .value("Bytes", -Double(bucket.counts.received)))
+                            .foregroundStyle(Theme.received)
+                    }
+                }
+            }
+            if let shown = shownRange {
+                RectangleMark(xStart: .value("From", shown.start), xEnd: .value("To", shown.end))
+                    .foregroundStyle(Theme.accent.opacity(0.16))
+            }
+            if let hovered {
+                RuleMark(x: .value("Time", hovered.start.addingTimeInterval(step / 2)))
+                    .foregroundStyle(Theme.textTertiary.opacity(0.6))
+                    .lineStyle(StrokeStyle(lineWidth: 1, dash: [3, 3]))
+            }
+        }
+        .chartXScale(domain: interval.start...interval.end)
+        .chartYScale(domain: yDomain)
+        .chartXAxis {
+            AxisMarks(values: .automatic(desiredCount: compact ? 3 : 6)) { _ in
+                AxisGridLine().foregroundStyle(Theme.divider)
+                AxisValueLabel(format: xFormat).font(.gd(10)).foregroundStyle(Theme.textTertiary)
+            }
+        }
+        .chartYAxis {
+            AxisMarks(position: .leading, values: .automatic(desiredCount: compact ? 2 : 4)) { value in
+                AxisGridLine().foregroundStyle(Theme.divider.opacity(0.7))
+                if !compact {
+                    AxisValueLabel {
+                        if let number = value.as(Double.self) {
+                            Text(showsDenied ? "\(Int(number))" : ChartText.bytes(UInt64(abs(number)))).font(.gd(10))
+                        }
+                    }
+                    .foregroundStyle(Theme.textTertiary)
+                }
+            }
+        }
+        .chartOverlay { proxy in
+            GeometryReader { geometry in
+                Rectangle().fill(.clear).contentShape(Rectangle())
+                    .onContinuousHover { phase in
+                        switch phase {
+                        case let .active(point): hovered = bucket(at: point, proxy, geometry)
+                        case .ended: hovered = nil
+                        }
+                    }
+                    .gesture(range == nil ? nil : DragGesture(minimumDistance: 4)
+                        .onChanged { drag in
+                            guard let start = date(at: drag.startLocation, proxy, geometry), let end = date(at: drag.location, proxy, geometry) else { return }
+                            dragging = (min(start, end), max(start, end))
+                        }
+                        .onEnded { _ in
+                            if let dragging, dragging.end.timeIntervalSince(dragging.start) >= step {
+                                range?.wrappedValue = snapped(DateInterval(start: dragging.start, end: dragging.end))
+                            }
+                            dragging = nil
+                        })
+                    .simultaneousGesture(range == nil ? nil : TapGesture().onEnded { range?.wrappedValue = nil })
+            }
+        }
+        .overlay(alignment: .topTrailing) {
+            if let hovered, !compact { HoverFigures(bucket: hovered, step: step, showsDenied: showsDenied) }
+        }
+        .accessibilityElement(children: .ignore)
+        .accessibilityLabel(accessibilitySummary)
+    }
+
+    private var shownRange: DateInterval? {
+        if let dragging { return DateInterval(start: dragging.start, end: dragging.end) }
+        return range?.wrappedValue
+    }
+
+    /// Room above and below for the busiest bar, the same both ways so the line stays in the middle.
+    private var yDomain: ClosedRange<Double> {
+        if showsDenied { return 0...max(1, Double(buckets.map(\.counts.denied).max() ?? 0)) }
+        let most = max(1_024, Double(buckets.map { max($0.counts.sent, $0.counts.received) }.max() ?? 0))
+        return -most...most
+    }
+
+    private var xFormat: Date.FormatStyle {
+        let length = interval.duration
+        if length <= 3_600 { return .dateTime.hour().minute() }
+        if length <= 86_400 { return .dateTime.hour() }
+        if length <= 31 * 86_400 { return .dateTime.day().month(.abbreviated) }
+        return .dateTime.month(.abbreviated)
+    }
+
+    private func date(at point: CGPoint, _ proxy: ChartProxy, _ geometry: GeometryProxy) -> Date? {
+        guard let frame = proxy.plotFrame else { return nil }
+        let x = min(max(point.x - geometry[frame].origin.x, 0), proxy.plotSize.width)
+        return proxy.value(atX: x, as: Date.self)
+    }
+
+    private func bucket(at point: CGPoint, _ proxy: ChartProxy, _ geometry: GeometryProxy) -> ChartBucket? {
+        guard let date = date(at: point, proxy, geometry) else { return nil }
+        return buckets.last { $0.start <= date }
+    }
+
+    /// A range on whole steps.
+    private func snapped(_ range: DateInterval) -> DateInterval {
+        let start = (range.start.timeIntervalSince1970 / step).rounded(.down) * step
+        let end = (range.end.timeIntervalSince1970 / step).rounded(.up) * step
+        return DateInterval(start: Date(timeIntervalSince1970: start), end: Date(timeIntervalSince1970: max(end, start + step)))
+    }
+
+    private var accessibilitySummary: String {
+        let sent = buckets.reduce(0) { $0 + $1.counts.sent }, received = buckets.reduce(0) { $0 + $1.counts.received }
+        if showsDenied { return "Traffic chart: \(buckets.reduce(0) { $0 + $1.counts.denied }) connections denied" }
+        return "Traffic chart: \(ChartText.bytes(sent)) sent, \(ChartText.bytes(received)) received"
+    }
+}
+
+/// The figures of the bar under the pointer.
+private struct HoverFigures: View {
+    let bucket: ChartBucket
+    let step: TimeInterval
+    let showsDenied: Bool
+
+    var body: some View {
+        VStack(alignment: .trailing, spacing: 1) {
+            Text(time).font(.gd(10.5, .medium)).foregroundStyle(Theme.textSecondary)
+            if showsDenied {
+                Text("\(bucket.counts.denied) denied").font(.gd(11, .semibold)).foregroundStyle(Theme.denied)
+            } else {
+                Text("↑ " + ChartText.bytes(bucket.counts.sent)).font(.gd(11, .semibold)).foregroundStyle(Theme.accentText)
+                Text("↓ " + ChartText.bytes(bucket.counts.received)).font(.gd(11, .semibold)).foregroundStyle(Theme.shieldText)
+            }
+            Text("\(bucket.counts.connections) connections").font(.gd(10.5)).foregroundStyle(Theme.textTertiary)
+        }
+        .monospacedDigit()
+        .padding(.horizontal, 8)
+        .padding(.vertical, 5)
+        .background(RoundedRectangle(cornerRadius: 6, style: .continuous).fill(Theme.surface.opacity(0.94)))
+        .overlay(RoundedRectangle(cornerRadius: 6, style: .continuous).strokeBorder(Theme.divider))
+        .padding(4)
+        .allowsHitTesting(false)
+    }
+
+    private var time: String {
+        let end = bucket.start.addingTimeInterval(step)
+        if step < 86_400 { return bucket.start.formatted(date: .omitted, time: step < 60 ? .standard : .shortened) + " – " + end.formatted(date: .omitted, time: step < 60 ? .standard : .shortened) }
+        return bucket.start.formatted(date: .abbreviated, time: .omitted)
+    }
+}
+
+/// Amounts of data, short enough for a chart's labels.
+enum ChartText {
+    static func bytes(_ bytes: UInt64) -> String {
+        bytes == 0 ? "0" : ByteCountFormatter.string(fromByteCount: Int64(clamping: bytes), countStyle: .file)
+    }
+}
+
+/// Amounts of data as people read them: "1.2 MB".
+enum ByteText {
+    static func string(_ bytes: UInt64) -> String {
+        bytes == 0 ? "–" : ByteCountFormatter.string(fromByteCount: Int64(clamping: bytes), countStyle: .file)
+    }
+}

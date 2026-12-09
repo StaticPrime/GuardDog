@@ -71,7 +71,16 @@ final class MainWindowController: NSWindowController, NSWindowDelegate, NSToolba
             _ = controller.app.state.settings
             _ = controller.app.monitor.sidebar
         }, changed: { controller in controller.updateSubtitle() })
+        // The map and Focus on This change the search: the field shows it.
+        follow(self, read: { _ = $0.app.monitor.search }, changed: { controller in
+            guard let field = controller.searchField, field.stringValue != controller.app.monitor.search else { return }
+            field.stringValue = controller.app.monitor.search
+        })
         updateSubtitle()
+    }
+
+    private var searchField: NSSearchField? {
+        (window?.toolbar?.items.first { $0.itemIdentifier == ToolbarItem.search } as? NSSearchToolbarItem)?.searchField
     }
 
     /// Whether the window keeps its size, its panes' widths, its toolbar and its columns from one run to the next: always,
@@ -240,9 +249,50 @@ final class MainWindowController: NSWindowController, NSWindowDelegate, NSToolba
 
     /// Connection ▸ Show Rules (⌘R): the rules, narrowed to the chosen app.
     @objc func showRulesForSelection(_ sender: Any?) {
-        let name = monitorSelection.flatMap { app.monitor.app($0.appID)?.identity.displayName }
+        let name = monitorSelection?.app.flatMap { app.monitor.identity($0)?.displayName }
         app.monitor.sidebar = .rules(.all)
         if let name { setSearch(name) }
+    }
+
+    /// Connection ▸ Focus on This (⌥⌘F): the search, narrowed to what's chosen.
+    @objc func focusOnSelection(_ sender: Any?) { content.list.focusOnSelection() }
+
+    /// Connection ▸ Hide Connections…: a hide rule for what's chosen.
+    @objc func hideSelection(_ sender: Any?) {
+        guard let selection = monitorSelection else { return }
+        actions.hide(selection)
+    }
+
+    /// Connection ▸ Remove from List…: what's chosen, and its history, forgotten.
+    @objc func removeSelectionFromList(_ sender: Any?) {
+        guard let selection = monitorSelection else { return }
+        actions.removeFromList(selection)
+    }
+
+    /// A search to run, sent by a view (an `NSString`).
+    @objc func searchFor(_ sender: Any?) {
+        guard let text = sender as? String else { return }
+        app.monitor.sidebar = .allConnections
+        setSearch(text)
+    }
+
+    /// View ▸ Map (⇧⌘M) and Log (⌘L): the drawer under the list.
+    @objc func toggleMap(_ sender: Any?) { toggleDrawer(.map) }
+    @objc func toggleLog(_ sender: Any?) { toggleDrawer(.log) }
+
+    private func toggleDrawer(_ tab: DrawerTab) {
+        if app.monitor.sidebar.isRules { app.monitor.sidebar = .allConnections }
+        app.settings.drawer = app.settings.drawer == tab ? nil : tab
+    }
+
+    /// View ▸ Group By ▸ App, Domain, Country.
+    @objc func groupByApp(_ sender: Any?) { group(.app) }
+    @objc func groupByDomain(_ sender: Any?) { group(.domain) }
+    @objc func groupByCountry(_ sender: Any?) { group(.country) }
+
+    private func group(_ grouping: TrafficGrouping) {
+        app.monitor.grouping = grouping
+        app.settings.grouping = grouping
     }
 
     /// View ▸ Monitor (⌘1), Rules (⌘2), To Review (⌘3).
@@ -252,9 +302,7 @@ final class MainWindowController: NSWindowController, NSWindowDelegate, NSToolba
 
     private func setSearch(_ text: String) {
         app.monitor.search = text
-        if let item = window?.toolbar?.items.first(where: { $0.itemIdentifier == ToolbarItem.search }) as? NSSearchToolbarItem {
-            item.searchField.stringValue = text
-        }
+        searchField?.stringValue = text
     }
 
     /// Filter ▸ Ask (⌥⌘1), Allow Silently (⌥⌘2), Deny Silently (⌥⌘3).
@@ -324,9 +372,19 @@ final class MainWindowController: NSWindowController, NSWindowDelegate, NSToolba
         switch action {
         case #selector(allowSelection(_:)), #selector(denySelection(_:)), #selector(allowSelectionForAWhile(_:)), #selector(denySelectionForAWhile(_:)):
             guard running, let selection = monitorSelection else { return false }
-            return app.monitor.app(selection.appID)?.identity.isUnknown == false
+            return actions.rule(for: selection, action: .allow, duration: nil) != nil
+        case #selector(hideSelection(_:)):
+            guard running, let selection = monitorSelection else { return false }
+            return actions.rule(for: selection, action: .hide, duration: nil) != nil
         case #selector(showRulesForSelection(_:)):
+            return running && monitorSelection?.app != nil
+        case #selector(focusOnSelection(_:)):
+            return monitorSelection != nil && monitorSelection?.group == nil
+        case #selector(removeSelectionFromList(_:)):
             return running && monitorSelection != nil
+        case #selector(toggleMap(_:)), #selector(toggleLog(_:)), #selector(groupByApp(_:)), #selector(groupByDomain(_:)),
+             #selector(groupByCountry(_:)), #selector(searchFor(_:)):
+            return app.setup.state.isRunning
         case #selector(newRule(_:)), #selector(setModeAsk(_:)), #selector(setModeAllowSilently(_:)), #selector(setModeDenySilently(_:)),
              #selector(toggleFilter(_:)), #selector(filterOffForAWhile(_:)):
             return running
@@ -356,6 +414,11 @@ final class MainWindowController: NSWindowController, NSWindowDelegate, NSToolba
         case #selector(showMonitor(_:)): menuItem.state = app.monitor.sidebar.isRules ? .off : .on
         case #selector(showRules(_:)): menuItem.state = app.monitor.sidebar == .rules(.all) ? .on : .off
         case #selector(showToReview(_:)): menuItem.state = app.monitor.sidebar == .rules(.toReview) ? .on : .off
+        case #selector(toggleMap(_:)): menuItem.title = app.settings.drawer == .map ? "Hide Map" : "Show Map"
+        case #selector(toggleLog(_:)): menuItem.title = app.settings.drawer == .log ? "Hide Log" : "Show Log"
+        case #selector(groupByApp(_:)): menuItem.state = app.monitor.grouping == .app ? .on : .off
+        case #selector(groupByDomain(_:)): menuItem.state = app.monitor.grouping == .domain ? .on : .off
+        case #selector(groupByCountry(_:)): menuItem.state = app.monitor.grouping == .country ? .on : .off
         default: break
         }
         return canPerform(menuItem.action)

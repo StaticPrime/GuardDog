@@ -55,6 +55,12 @@ struct RuleEditorView: View {
                     ForEach(RuleAction.allCases, id: \.self) { Text($0.title).tag($0) }
                 }
                 .pickerStyle(.segmented)
+                if draft.action == .hide {
+                    Text("Hidden connections are still allowed or denied by the other rules, but the Monitor doesn’t list them and their history isn’t kept.")
+                        .font(.gd(11.5))
+                        .foregroundStyle(Theme.textSecondary)
+                        .fixedSize(horizontal: false, vertical: true)
+                }
                 Picker("Process", selection: $draft.process) {
                     Text("Any process").tag(RuleDraft.ProcessChoice.any)
                     Text("Any validly signed process").tag(RuleDraft.ProcessChoice.anySigned)
@@ -199,6 +205,7 @@ struct ActionCapsule: View {
         case .allow: Theme.allowed
         case .deny: Theme.denied
         case .ask: Theme.accentText
+        case .hide: Theme.textSecondary
         }
     }
 }
