@@ -8,7 +8,7 @@ import Foundation
 /// (`app:"Visual Studio Code"`), and a term starting with `-` leaves out what it matches. Every term must match.
 public struct SearchQuery: Hashable, Sendable {
     public enum Scope: String, CaseIterable, Sendable {
-        case any, app, host, ip, port, country, org
+        case any, app, host, ip, port, country, city, org
 
         public var title: String {
             switch self {
@@ -18,6 +18,7 @@ public struct SearchQuery: Hashable, Sendable {
             case .ip: "IP Address"
             case .port: "Port"
             case .country: "Country"
+            case .city: "City"
             case .org: "Organization"
             }
         }
@@ -88,7 +89,7 @@ public struct SearchQuery: Hashable, Sendable {
         let value = term.value
         switch term.scope {
         case .any:
-            return [Scope.app, .host, .ip, .port, .country, .org].contains { matches(Term(scope: $0, value: value), host, app) }
+            return [Scope.app, .host, .ip, .port, .country, .city, .org].contains { matches(Term(scope: $0, value: value), host, app) }
         case .app:
             guard let app else { return host.viaNames.contains { $0.lowercased().contains(value) } }
             return app.displayName.lowercased().contains(value) || app.path.lowercased().contains(value)
@@ -109,6 +110,10 @@ public struct SearchQuery: Hashable, Sendable {
             guard let code = host.geo?.country else { return false }
             if value.count == 2 { return code.lowercased() == value }
             return Countries.name(code).lowercased().contains(value) || Countries.name(code, locale: Locale(identifier: "en")).lowercased().contains(value)
+        case .city:
+            // The town or city (or its region): "city:frankfurt", "city:\"new york\"", "city:hesse".
+            guard let place = host.geo?.place else { return false }
+            return place.city.lowercased().contains(value) || (place.region?.lowercased().contains(value) ?? false)
         case .org:
             guard let geo = host.geo else { return false }
             if value.hasPrefix("as"), let number = UInt32(value.dropFirst(2)) { return geo.asn == number }
@@ -267,6 +272,20 @@ public struct TrafficScope: Hashable, Sendable, Codable {
     public func historyScope(_ hosts: [HostSummary]) -> HistoryScope {
         if isSingleApp, let app { return HistoryScope(apps: [app]) }
         return HistoryScope(hosts: hosts.filter(contains).map(\.key))
+    }
+}
+
+extension Array where Element == TrafficScope {
+    /// The history's way of saying what any of the scopes covers (several rows chosen at once), given the hosts listed:
+    /// the apps chosen whole, and the other hosts the rest cover.
+    public func historyScope(_ hosts: [HostSummary]) -> HistoryScope {
+        var apps: [String] = []
+        for scope in self where scope.isSingleApp {
+            if let app = scope.app, !apps.contains(app) { apps.append(app) }
+        }
+        let parts = filter { !$0.isSingleApp }
+        let keys = parts.isEmpty ? [] : hosts.filter { host in !apps.contains(host.app) && parts.contains { $0.contains(host) } }.map(\.key)
+        return HistoryScope(apps: apps, hosts: keys)
     }
 }
 

@@ -92,7 +92,7 @@ struct DataCredits: View {
                     .foregroundStyle(Theme.accentText)
                 Text(verbatim: " (CC BY 4.0)")
             }
-            Text("Networks from IPtoASN (PDDL), maps from Natural Earth,")
+            Text("Networks from IPtoASN (PDDL), country centres from Natural Earth,")
             HStack(spacing: 0) {
                 Text("domains from the ")
                 Link("Public Suffix List", destination: URL(string: "https://publicsuffix.org")!)

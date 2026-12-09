@@ -9,11 +9,15 @@ final class AppModel {
     let settings: AppSettings
     let setup: FilterSetup
     let monitor: MonitorModel
+    /// Where this Mac's public address puts it, for the map's lines while no place is chosen.
+    let myPlace: MyPlace
     let state = FilterState()
     let helper: HelperRegistration
     /// GuardDog's DNS proxy, as macOS has it set.
     let dnsProxy: DNSProxySetup
     private(set) lazy var dns = DNSModel(state: state)
+    /// The Monitor's Statistics, made the first time they show.
+    private(set) lazy var statistics = StatisticsModel(monitor: monitor, settings: settings, state: state, setup: setup)
     /// Whether GuardDog runs with sample data (no filter installed): nothing asks for an administrator then.
     let isSample: Bool
     private(set) lazy var alerts = AlertPresenter(state: state, role: .app) { [weak self] destination in self?.show(destination) }
@@ -36,7 +40,13 @@ final class AppModel {
         dnsProxy = isSample ? DNSProxySetup(configuration: SampleDNSProxy()) : DNSProxySetup.live()
         // Domains are worked out with the Public Suffix List shipped inside GuardDog (example.co.uk, not co.uk).
         _ = PublicSuffixList.load(from: .main)
-        monitor = MonitorModel(geo: GeoLookup.bundled(sample: isSample))
+        let geo = GeoLookup.bundled(sample: isSample)
+        monitor = MonitorModel(geo: geo)
+        var pretendedAddress: String?
+        #if DEBUG
+        pretendedAddress = DebugLaunchOptions.publicAddress
+        #endif
+        myPlace = MyPlace(settings: settings, geo: geo, isSample: isSample, pretend: pretendedAddress)
         monitor.order = settings.order
         monitor.grouping = settings.grouping
         monitor.showsLocalNetwork = settings.showsLocalNetwork
@@ -170,6 +180,8 @@ final class AppModel {
     func monitorVisibilityChanged(_ visible: Bool) {
         guard visible != monitorVisible else { return }
         monitorVisible = visible
+        // The map may show: where this Mac is is checked again, if it wasn't lately.
+        if visible { myPlace.refresh() }
         guard let link = setup.link, setup.state.isRunning else { return }
         Task { _ = try? await link.send(.setReportRate(visible ? .medium : .low)) }
     }

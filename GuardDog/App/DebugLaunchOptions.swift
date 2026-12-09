@@ -23,6 +23,10 @@ enum DebugLaunchOptions {
 
     static var reinstallsFilter: Bool { defaults.bool(forKey: "GDReinstallFilter") }
 
+    /// `-GDPublicAddress <address>`: GuardDog takes it for this Mac's public address, which places the Mac on the map
+    /// (My location ▸ Automatic), instead of looking for one. Sample runs never look for one without it.
+    static var publicAddress: String? { defaults.string(forKey: "GDPublicAddress") }
+
     /// A fresh folder for what sample runs keep (downloaded updates), so the real ones are never touched.
     static let sampleStorage = FileManager.default.temporaryDirectory
         .appendingPathComponent("GuardDog Sample \(UUID().uuidString)", isDirectory: true)
@@ -54,7 +58,28 @@ enum DebugLaunchOptions {
         let app = AppModel(settings: AppSettings(defaults: sampleDefaults, helperDefaults: sampleDefaults), setup: setup, isSample: true)
         // The sample's alert shows in every sample run, except snapshots that are about something else.
         if defaults.object(forKey: "GDAlerts") != nil, !defaults.bool(forKey: "GDAlerts") { app.alerts.isEnabled = false }
+        if let layout = monitorLayout { app.settings.monitorLayout = layout }
+        setUpPanes(app.settings)
         return app
+    }
+
+    /// `-GDSidebarStyle minimized|full|hidden`: the sidebar a sample run starts with (hidden: as View ▸ Hide Sidebar
+    /// leaves it); `-GDInspector YES|NO`: whether the inspector is open. Without them, the sample's emptied settings start
+    /// with the rail of icons and the inspector closed.
+    private static func setUpPanes(_ settings: AppSettings) {
+        if defaults.object(forKey: "GDInspector") != nil { settings.inspectorShown = defaults.bool(forKey: "GDInspector") }
+        guard let name = defaults.string(forKey: "GDSidebarStyle") else { return }
+        if name == "hidden" {
+            settings.sidebarHidden = true
+        } else if let style = SidebarStyle(rawValue: name) {
+            settings.sidebarStyle = style
+        }
+    }
+
+    /// `-GDMonitorLayout map|details|statistics`: the Monitor's layout a sample run (a snapshot or the self-test too)
+    /// starts in, before the window opens. Without it, the sample's emptied settings start in the Map layout.
+    static var monitorLayout: MonitorLayout? {
+        defaults.string(forKey: "GDMonitorLayout").flatMap(MonitorLayout.init)
     }
 
     /// `-GDSidebar rules|review|temporary|recent|denied|cleanup|groups|blocklists|profiles|networks`, or `group:<name>`,
@@ -97,14 +122,14 @@ enum DebugLaunchOptions {
     }
 
     /// `-GDSidebar <app name>|rules|review|temporary` chooses an app or a rules list in the sidebar; `-GDSelect <app
-    /// name>[/<host>]` chooses a row (opening its app); `-GDSearch <text>` searches; `-GDInspector NO` hides the inspector;
+    /// name>[/<host>][,…]` chooses a row (opening its app), or several; `-GDSearch <text>` searches;
     /// `-GDShowAbout YES`, `-GDSettings general|alerts` and `-GDShortcuts YES` open those windows; `-GDNewRule YES` and
     /// `-GDEditRule <words>` open the rule editor; `-GDModeChoice YES` asks how to start; `-GDAlerts NO` keeps the
     /// sample's alert from showing.
     private static func setUp(_ delegate: AppDelegate) {
         guard let app = delegate.app, let window = app.mainWindow else { return }
         let monitor = app.monitor
-        // `-GDDrawer map|log` opens the drawer; `-GDGroup app|domain|country` arranges the list; `-GDPage minute|fiveMinutes|
+        // `-GDDrawer log|closed` opens or closes the drawer; `-GDGroup app|domain|country` arranges the list; `-GDPage minute|fiveMinutes|
         // hour|day|week|month|year` sets the chart's page.
         if let drawer = defaults.string(forKey: "GDDrawer") { app.settings.drawer = DrawerTab(rawValue: drawer) }
         if let grouping = defaults.string(forKey: "GDGroup").flatMap(TrafficGrouping.init) { monitor.grouping = grouping }
@@ -116,15 +141,19 @@ enum DebugLaunchOptions {
             }
         }
         if let text = defaults.string(forKey: "GDSearch") { monitor.search = text }
-        if let target = defaults.string(forKey: "GDSelect") {
-            let parts = target.split(separator: "/", maxSplits: 1).map(String.init)
-            if let summary = monitor.apps.first(where: { $0.identity.displayName == parts[0] }) {
+        if let targets = defaults.string(forKey: "GDSelect") {
+            // Several rows, separated by commas: chosen together, as ⌘-click chooses them.
+            let chosen = targets.split(separator: ",").compactMap { target -> MonitorSelection? in
+                let parts = target.trimmingCharacters(in: .whitespaces).split(separator: "/", maxSplits: 1).map(String.init)
+                guard let summary = monitor.apps.first(where: { $0.identity.displayName == parts.first }) else { return nil }
                 if parts.count == 2, let host = summary.hosts.first(where: { $0.name == parts[1] }) {
                     window.content.list.expand(appID: summary.id)
-                    monitor.selection = .host(app: summary.id, host: host.id)
-                } else {
-                    monitor.selection = .app(summary.id)
+                    return .host(app: summary.id, host: host.id)
                 }
+                return .app(summary.id)
+            }
+            if !chosen.isEmpty {
+                monitor.selections = chosen
                 monitor.refreshSoon(immediately: true)
             }
         }
@@ -139,7 +168,6 @@ enum DebugLaunchOptions {
                 monitor.logChoice = monitor.log.first { $0.verdict.ruleID != nil } ?? monitor.log.first
             }
         }
-        if defaults.object(forKey: "GDInspector") != nil, !defaults.bool(forKey: "GDInspector") { window.inspectorItem.isCollapsed = true }
         if defaults.bool(forKey: "GDShowAbout") { AboutWindowController.show() }
         if let pane = defaults.string(forKey: "GDSettings") {
             SettingsWindowController.show(app, pane: SettingsWindowController.Pane.allCases.first { $0.title.lowercased() == pane.lowercased() })

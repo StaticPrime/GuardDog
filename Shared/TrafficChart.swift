@@ -129,6 +129,8 @@ struct TrafficChart: View {
         // One element, not one for each bar; VoiceOver reads its series from the chart descriptor, step by step or as
         // an audio graph.
         .accessibilityElement(children: .ignore)
+        // An image, so VoiceOver reads the summary and offers the chart's audio graph.
+        .accessibilityAddTraits(.isImage)
         .accessibilityLabel(accessibilitySummary)
         .accessibilityChartDescriptor(TrafficChartDescriptor(buckets: buckets, interval: interval, step: step, showsDenied: showsDenied,
                                                              showsRates: showsRates, summary: accessibilitySummary))

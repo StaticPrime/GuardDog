@@ -85,7 +85,7 @@ fi
     || fail "the update installer service doesn't join the app's session, so macOS couldn't ask for the password"
 # The filter lets the command-line tool in by the identifier in its signature, which comes from the Info.plist built
 # into it.
-signed_identifier() { codesign -d "$1" 2>&1 | sed -n 's/^Identifier=//p'; }
+signed_identifier() { codesign -dv "$1" 2>&1 | sed -n 's/^Identifier=//p'; }
 [ -x "$TOOL" ] || fail "the app has no command-line tool ($TOOL)"
 [ "$(signed_identifier "$TOOL")" = "$TOOL_IDENTIFIER" ] \
     || fail "the command-line tool isn't signed as $TOOL_IDENTIFIER, so the filter wouldn't let it in"

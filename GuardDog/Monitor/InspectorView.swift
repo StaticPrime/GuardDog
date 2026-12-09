@@ -20,6 +20,8 @@ struct InspectorView: View {
                     LogLineCards(app: app, entry: monitor.log.first { $0.id == entry.id } ?? entry)
                 } else if let selection = monitor.selection, let node = monitor.node(for: selection) {
                     SelectionCards(app: app, node: node)
+                } else if monitor.selections.count > 1 {
+                    ChosenSummary(app: app)
                 } else {
                     MonitorSummary(app: app)
                 }
@@ -45,8 +47,7 @@ private struct MonitorSummary: View {
         let countries = Self.top(hosts.filter { $0.geo?.country != nil }) { $0.geo?.country ?? "" }
         VStack(alignment: .leading, spacing: 12) {
             InspectorCard(title: monitor.showsHistory ? "Everything shown" : "Everything now") {
-                PropertyRow(label: "Time", value: monitor.showsHistory ? MonitorChartPanel.describe(monitor.timeRange)
-                                : monitor.fromNow.map { "Since \($0.formatted(date: .omitted, time: .standard)), live" } ?? "The last hour, live")
+                PropertyRow(label: "Time", value: Self.time(monitor))
                 PropertyRow(label: "Apps", value: "\(monitor.apps.count)")
                 PropertyRow(label: "Connections", value: monitor.showsHistory ? "\(monitor.connectionCount)"
                                                                                : "\(monitor.connectionCount) (\(monitor.totals.open) open)")
@@ -109,6 +110,12 @@ private struct MonitorSummary: View {
         }
     }
 
+    /// The time the figures cover, in words.
+    static func time(_ monitor: MonitorModel) -> String {
+        monitor.showsHistory ? MonitorChartPanel.describe(monitor.timeRange)
+            : monitor.fromNow.map { "Since \($0.formatted(date: .omitted, time: .standard)), live" } ?? "The last hour, live"
+    }
+
     /// The five busiest by some key, with their bytes.
     static func top(_ hosts: [HostSummary], by key: (HostSummary) -> String) -> [(String, UInt64)] {
         var totals: [String: UInt64] = [:]
@@ -116,6 +123,88 @@ private struct MonitorSummary: View {
         return totals.filter { !$0.key.isEmpty && $0.value > 0 }
             .sorted { $0.value > $1.value || ($0.value == $1.value && $0.key < $1.key) }
             .prefix(5).map { ($0.key, $0.value) }
+    }
+}
+
+/// Several rows chosen at once (⌘-click adds a row or takes it away, ⇧-click chooses the rows between): what they add
+/// up to, each of them with its traffic (clicking one chooses it alone), and their busiest domains and countries.
+private struct ChosenSummary: View {
+    let app: AppModel
+    private var monitor: MonitorModel { app.monitor }
+
+    var body: some View {
+        let selections = monitor.selections
+        let hosts = monitor.hosts(inAny: selections)
+        let sent = hosts.reduce(0) { $0 + $1.sent }
+        let received = hosts.reduce(0) { $0 + $1.received }
+        let connections = hosts.reduce(0) { $0 + $1.totalConnections }
+        let open = hosts.reduce(0) { $0 + $1.openConnections }
+        let denied = hosts.reduce(0) { $0 + $1.verdicts.denied }
+        let apps = Set(hosts.map(\.app)).count
+        let domains = MonitorSummary.top(hosts) { $0.domain }
+        let countries = MonitorSummary.top(hosts.filter { $0.geo?.country != nil }) { $0.geo?.country ?? "" }
+        VStack(alignment: .leading, spacing: 12) {
+            InspectorCard(title: "\(selections.count) chosen") {
+                PropertyRow(label: "Time", value: MonitorSummary.time(monitor))
+                PropertyRow(label: "Apps", value: "\(apps)")
+                PropertyRow(label: "Hosts", value: "\(hosts.count)")
+                PropertyRow(label: "Connections", value: monitor.showsHistory ? "\(connections)" : "\(connections) (\(open) open)")
+                PropertyRow(label: "Sent", value: ByteText.string(sent), tint: Theme.textPrimary)
+                PropertyRow(label: "Received", value: ByteText.string(received))
+                if denied > 0 {
+                    PropertyRow(label: "Denied", value: denied == 1 ? "1 connection" : "\(denied) connections", tint: Theme.denied)
+                }
+            }
+            InspectorCard(title: "Chosen") {
+                ForEach(selections, id: \.self) { selection in
+                    let title = monitor.title(of: selection)
+                    TopLine(title: title, bytes: monitor.hosts(in: selection).reduce(0) { $0 + $1.sent + $1.received },
+                            help: "Choose only \(title)") {
+                        monitor.selections = [selection]
+                    } icon: {
+                        icon(for: selection)
+                    }
+                }
+            }
+            if !domains.isEmpty {
+                InspectorCard(title: "Most traffic: domains") {
+                    ForEach(domains, id: \.0) { domain, bytes in
+                        TopLine(title: DomainName.unicode(domain), bytes: bytes, help: "List only the connections to \(DomainName.unicode(domain))") {
+                            monitor.search = "host:\(domain)"
+                        } icon: {
+                            Image(systemName: "globe").foregroundStyle(Theme.icon).frame(width: 16, height: 16)
+                        }
+                    }
+                }
+            }
+            if !countries.isEmpty {
+                InspectorCard(title: "Most traffic: countries") {
+                    ForEach(countries, id: \.0) { code, bytes in
+                        TopLine(title: Countries.name(code), bytes: bytes, help: "List only the connections to \(Countries.name(code))") {
+                            if monitor.countryFilter != code { monitor.toggleCountryFilter(code) }
+                        } icon: {
+                            Text(Countries.flag(code)).frame(width: 16, height: 16)
+                        }
+                    }
+                }
+            }
+            Text("⌘-click a row to add it or take it away, or ⇧-click to choose the rows between. With nothing chosen, everything shows.")
+                .font(.gd(11.5))
+                .foregroundStyle(Theme.textTertiary)
+                .padding(.horizontal, 4)
+        }
+    }
+
+    /// An app's icon, a country's flag, or a symbol for a host, a domain or a group.
+    @ViewBuilder private func icon(for selection: MonitorSelection) -> some View {
+        if selection.isSingleApp, let key = selection.app, let identity = monitor.identity(key) ?? monitor.app(key)?.identity {
+            Image(nsImage: AppIcons.icon(for: identity)).resizable().frame(width: 16, height: 16)
+        } else if let country = selection.country, !country.isEmpty {
+            Text(Countries.flag(country)).frame(width: 16, height: 16)
+        } else {
+            Image(systemName: selection.group == .incoming ? "arrow.down.left.circle" : selection.group == .localNetwork ? "house" : "globe")
+                .foregroundStyle(Theme.icon).frame(width: 16, height: 16)
+        }
     }
 }
 

@@ -10,7 +10,7 @@ final class ConnectionListController: NSViewController, NSOutlineViewDataSource,
     let settings: AppSettings
     let state: FilterState
     let actions: RuleActions
-    let outlineView = NSOutlineView()
+    let outlineView = ChoosingOutlineView()
 
     /// A row: one node of the tree. Rows are kept by the node's id and reused, so the list keeps what's open and chosen
     /// as it reloads.
@@ -132,7 +132,9 @@ final class ConnectionListController: NSViewController, NSOutlineViewDataSource,
         outlineView.usesAlternatingRowBackgroundColors = true
         outlineView.rowHeight = 24
         outlineView.columnAutoresizingStyle = .firstColumnOnlyAutoresizingStyle
-        outlineView.allowsMultipleSelection = false
+        // ⇧-click chooses the rows between, ⌘-click adds a row or takes it away; with none chosen, the Monitor shows all.
+        outlineView.allowsMultipleSelection = true
+        outlineView.allowsEmptySelection = true
         if MainWindowController.remembersLayout {
             outlineView.autosaveName = "GuardDogConnectionList"
             outlineView.autosaveTableColumns = true
@@ -160,19 +162,19 @@ final class ConnectionListController: NSViewController, NSOutlineViewDataSource,
             _ = controller.settings.meterStyle
             _ = controller.settings.rateUnit
         }, changed: { $0.reload() })
-        follow(self, read: { _ = $0.monitor.selection }, changed: { controller in
+        follow(self, read: { _ = $0.monitor.selections }, changed: { controller in
             guard !controller.isReloading else { return }
             controller.isReloading = true
-            controller.select(controller.monitor.selection)
+            controller.select(controller.monitor.selections)
             controller.isReloading = false
         })
     }
 
     // MARK: Reloading
 
-    /// The rows again, keeping what's open and chosen. Choosing an app in the sidebar opens its row.
+    /// The rows again, keeping what's open and chosen. Focusing on one app opens its row.
     func reload() {
-        let selected = monitor.selection
+        let selected = monitor.selections
         var alive: [String: Row] = [:]
         func make(_ node: TrafficNode, parent: Row?) -> Row {
             let row = rowsByID[node.id] ?? Row(node)
@@ -253,28 +255,25 @@ final class ConnectionListController: NSViewController, NSOutlineViewDataSource,
         return (outlineView.view(atColumn: column, row: index, makeIfNecessary: true) as? NameCell)?.badgeTexts ?? []
     }
 
-    /// The row for a selection, opening the rows above it so it shows.
-    private func select(_ selection: MonitorSelection?) {
-        guard let selection else {
-            outlineView.deselectAll(nil)
-            return
+    /// The rows for the selections, opening the rows above them so they show. The list scrolls only when what's chosen
+    /// changes, to the row added last, so a reload doesn't move it.
+    private func select(_ selections: [MonitorSelection]) {
+        let wanted = Set(selections)
+        let found = rowsByID.values.filter { wanted.contains($0.node.scope) }
+        for row in found {
+            var ancestors: [Row] = []
+            var parent = row.parent
+            while let next = parent {
+                ancestors.insert(next, at: 0)
+                parent = next.parent
+            }
+            for ancestor in ancestors where !outlineView.isItemExpanded(ancestor) { outlineView.expandItem(ancestor) }
         }
-        guard let row = rowsByID.values.first(where: { $0.node.scope == selection }) else {
-            outlineView.deselectAll(nil)
-            return
-        }
-        var ancestors: [Row] = []
-        var parent = row.parent
-        while let next = parent {
-            ancestors.insert(next, at: 0)
-            parent = next.parent
-        }
-        for ancestor in ancestors where !outlineView.isItemExpanded(ancestor) { outlineView.expandItem(ancestor) }
-        let index = outlineView.row(forItem: row)
-        if index >= 0 {
-            outlineView.selectRowIndexes(IndexSet(integer: index), byExtendingSelection: false)
-            outlineView.scrollRowToVisible(index)
-        }
+        let indexes = IndexSet(found.map { outlineView.row(forItem: $0) }.filter { $0 >= 0 })
+        let before = outlineView.selectedRowIndexes
+        guard indexes != before else { return }
+        outlineView.selectRowIndexes(indexes, byExtendingSelection: false)
+        if let index = indexes.subtracting(before).last ?? indexes.last { outlineView.scrollRowToVisible(index) }
     }
 
     // MARK: Data source
@@ -448,27 +447,38 @@ final class ConnectionListController: NSViewController, NSOutlineViewDataSource,
         actions.rule(for: node.scope, action: .allow, duration: nil) != nil
     }
 
-    /// The rule button's menu: allow or deny what the row shows, forever or for a while.
+    /// The rule button's menu: allow or deny what its row shows, forever or for a while. The button is its row's alone:
+    /// it chooses its row, unless the row is already one of several chosen.
     private func showRuleMenu(for row: Row, from view: NSView) {
         guard canDecide(row.node) else { return }
         let index = outlineView.row(forItem: row)
-        if index >= 0 { outlineView.selectRowIndexes(IndexSet(integer: index), byExtendingSelection: false) }
+        if index >= 0, !outlineView.selectedRowIndexes.contains(index) {
+            outlineView.selectRowIndexes(IndexSet(integer: index), byExtendingSelection: false)
+        }
+        let scope = row.node.scope
         let menu = NSMenu()
-        addDecisions(to: menu, scope: row.node.scope)
+        addDecisions(to: menu, scopes: [scope])
         menu.addItem(.separator())
-        menu.addItem(closureMenuItem("New Rule…") { [weak self] in self?.actions.newRule() })
+        menu.addItem(closureMenuItem("New Rule…") { [weak self] in
+            self?.monitor.selection = scope
+            self?.actions.newRule()
+        })
         menu.popUp(positioning: nil, at: NSPoint(x: 0, y: view.bounds.height + 4), in: view)
     }
 
-    /// Allow and Deny, each forever, for 5 minutes, for an hour, or until logout.
+    /// Allow and Deny, each forever, for 5 minutes, for an hour, or until logout: a rule for each row.
     private func addDecisions(to menu: NSMenu, scope: MonitorSelection) {
+        addDecisions(to: menu, scopes: [scope])
+    }
+
+    private func addDecisions(to menu: NSMenu, scopes: [MonitorSelection]) {
         for action in [RuleAction.allow, .deny] {
             let item = NSMenuItem(title: action.title, action: nil, keyEquivalent: "")
             let sub = NSMenu()
-            sub.addItem(closureMenuItem("Forever") { [weak self] in self?.actions.decide(scope, action) })
-            sub.addItem(closureMenuItem("For 5 Minutes") { [weak self] in self?.actions.decide(scope, action, duration: 300) })
-            sub.addItem(closureMenuItem("For 1 Hour") { [weak self] in self?.actions.decide(scope, action, duration: 3_600) })
-            sub.addItem(closureMenuItem("Until Logout") { [weak self] in self?.actions.decideUntilLogout(scope, action) })
+            sub.addItem(closureMenuItem("Forever") { [weak self] in self?.actions.decide(scopes, action) })
+            sub.addItem(closureMenuItem("For 5 Minutes") { [weak self] in self?.actions.decide(scopes, action, duration: 300) })
+            sub.addItem(closureMenuItem("For 1 Hour") { [weak self] in self?.actions.decide(scopes, action, duration: 3_600) })
+            sub.addItem(closureMenuItem("Until Logout") { [weak self] in self?.actions.decideUntilLogout(scopes, action) })
             item.submenu = sub
             menu.addItem(item)
         }
@@ -494,13 +504,16 @@ final class ConnectionListController: NSViewController, NSOutlineViewDataSource,
 
     func outlineViewSelectionDidChange(_ notification: Notification) {
         guard !isReloading else { return }
-        let row = outlineView.item(atRow: outlineView.selectedRow) as? Row
+        let chosen = outlineView.selectedRowIndexes.compactMap { (outlineView.item(atRow: $0) as? Row)?.node.scope }
         isReloading = true
-        monitor.selection = row?.node.scope
+        // In the order they were chosen: those already chosen first.
+        let kept = monitor.selections.filter(chosen.contains)
+        monitor.selections = kept + chosen.filter { !kept.contains($0) }
         isReloading = false
     }
 
-    /// A click in the list: the inspector shows the row again, rather than a line of the log.
+    /// A click in the list: the inspector shows the row again, rather than a line of the log. (A plain click on one of
+    /// several rows chosen chooses it alone: `ChoosingOutlineView`.)
     @objc func rowClicked(_ sender: Any?) {
         if monitor.logChoice != nil { monitor.logChoice = nil }
     }
@@ -533,7 +546,12 @@ final class ConnectionListController: NSViewController, NSOutlineViewDataSource,
 
     fileprivate func fill(_ menu: NSMenu) {
         menu.removeAllItems()
-        guard let row = targetRow else { return }
+        let rows = targetRows
+        if rows.count > 1 {
+            fill(menu, many: rows)
+            return
+        }
+        guard let row = rows.first else { return }
         let node = row.node
         let scope = node.scope
         if canDecide(node) {
@@ -603,6 +621,34 @@ final class ConnectionListController: NSViewController, NSOutlineViewDataSource,
             menu.addItem(closureMenuItem("Hide Connections…") { [weak self] in self?.actions.hide(scope) })
         }
         menu.addItem(closureMenuItem("Remove from List…") { [weak self] in self?.actions.removeFromList(scope) })
+    }
+
+    /// The context menu of several rows chosen at once (right-clicking one of them): what can be done to all of them
+    /// together. Allow and Deny make a rule each, Reset deletes the rules about nothing but any of them, Copy Names copies
+    /// a name a line, and Hide Connections and Remove from List ask once.
+    private func fill(_ menu: NSMenu, many rows: [Row]) {
+        let scopes = rows.map(\.node.scope)
+        let header = NSMenuItem(title: "\(rows.count) Rows Chosen", action: nil, keyEquivalent: "")
+        header.isEnabled = false
+        menu.addItem(header)
+        if !actions.rules(for: scopes, action: .allow, duration: nil).isEmpty {
+            addDecisions(to: menu, scopes: scopes)
+        }
+        if !actions.resetRules(for: scopes).isEmpty {
+            let item = closureMenuItem("Reset…") { [weak self] in self?.actions.reset(scopes) }
+            item.toolTip = "Delete the rules about nothing but these connections, so GuardDog asks about them again"
+            menu.addItem(item)
+        }
+        menu.addItem(.separator())
+        menu.addItem(closureMenuItem("Copy Names") { [weak self] in
+            guard let self else { return }
+            put(rows.map { self.name(of: $0.node) }.filter { !$0.isEmpty }.joined(separator: "\n"))
+        })
+        menu.addItem(.separator())
+        if !actions.rules(for: scopes, action: .hide, duration: nil).isEmpty {
+            menu.addItem(closureMenuItem("Hide Connections…") { [weak self] in self?.actions.hide(scopes) })
+        }
+        menu.addItem(closureMenuItem("Remove from List…") { [weak self] in self?.actions.removeFromList(scopes) })
     }
 
     /// Delete Rule (the rule that decided the row, or a choice of them) and Reset (the rules about nothing but the row).
@@ -677,16 +723,25 @@ final class ConnectionListController: NSViewController, NSOutlineViewDataSource,
         focus(on: row.node)
     }
 
-    /// The row right-clicked, else the one chosen.
-    private var targetRow: Row? {
-        let index = outlineView.clickedRow >= 0 ? outlineView.clickedRow : outlineView.selectedRow
-        return outlineView.item(atRow: index) as? Row
+    /// The rows a context menu acts on: every row chosen, when the one right-clicked is one of them (or none was); else
+    /// the row right-clicked alone, as in the Finder.
+    private var targetRows: [Row] {
+        let chosen = outlineView.selectedRowIndexes
+        let clicked = outlineView.clickedRow
+        let indexes = clicked >= 0 && !chosen.contains(clicked) ? IndexSet(integer: clicked) : chosen
+        return indexes.compactMap { outlineView.item(atRow: $0) as? Row }
     }
 
-    /// Edit ▸ Copy (⌘C): the chosen row's name.
+    /// The rows chosen, in the list's order.
+    private var chosenRows: [Row] {
+        outlineView.selectedRowIndexes.compactMap { outlineView.item(atRow: $0) as? Row }
+    }
+
+    /// Edit ▸ Copy (⌘C): the chosen rows' names, a line each.
     @objc func copy(_ sender: Any?) {
-        guard let row = targetRow else { return }
-        put(name(of: row.node))
+        let names = chosenRows.map { name(of: $0.node) }.filter { !$0.isEmpty }
+        guard !names.isEmpty else { return }
+        put(names.joined(separator: "\n"))
     }
 
     private func put(_ text: String?) {
@@ -697,7 +752,7 @@ final class ConnectionListController: NSViewController, NSOutlineViewDataSource,
 
     func validateMenuItem(_ menuItem: NSMenuItem) -> Bool {
         switch menuItem.action {
-        case #selector(copy(_:)): return targetRow != nil
+        case #selector(copy(_:)): return !chosenRows.isEmpty
         default: return true
         }
     }

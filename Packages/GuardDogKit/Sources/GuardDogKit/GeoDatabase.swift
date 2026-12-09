@@ -1,23 +1,52 @@
 import Foundation
 
-/// Where an address is: its country, and the network (autonomous system) and organization it belongs to.
+/// Where an address is: its country, the town or city in it, and the network (autonomous system) and organization it
+/// belongs to.
 public struct GeoInfo: Hashable, Sendable, Codable {
     /// The ISO 3166 code of the country, such as "FR".
     public var country: String?
     public var asn: UInt32?
     public var organization: String?
+    /// The town or city, with where it is; nil when the database knows only the country (or nothing).
+    public var place: GeoPlace?
 
-    public init(country: String? = nil, asn: UInt32? = nil, organization: String? = nil) {
+    public init(country: String? = nil, asn: UInt32? = nil, organization: String? = nil, place: GeoPlace? = nil) {
         self.country = country
         self.asn = asn
         self.organization = organization
+        self.place = place
     }
 
-    public var isEmpty: Bool { country == nil && asn == nil }
+    public var isEmpty: Bool { country == nil && asn == nil && place == nil }
 }
 
-/// The offline database of where addresses are, built from DB-IP's country list and IPtoASN's network list by
-/// `Tools/fetch-data.sh` and shipped inside GuardDog. Nothing is looked up online.
+/// Where an address is, more closely than its country: the town or city the location database puts it in, and the
+/// longitude and latitude it gives, which can be a part of a city. Approximate: a network can be registered in one
+/// place and used in another, and some are known only to their region.
+public struct GeoPlace: Hashable, Sendable, Codable {
+    public var city: String
+    /// The state, province or region; nil when the database has none.
+    public var region: String?
+    public var latitude: Double
+    public var longitude: Double
+
+    public init(city: String, region: String? = nil, latitude: Double, longitude: Double) {
+        self.city = city
+        self.region = region
+        self.latitude = latitude
+        self.longitude = longitude
+    }
+
+    /// "Frankfurt am Main, Hesse": the city, and its region when that says something more.
+    public var title: String {
+        guard let region, !region.isEmpty, region != city else { return city }
+        return "\(city), \(region)"
+    }
+}
+
+/// The offline database of where addresses are, built from the countries in DB-IP's list of towns and cities and from
+/// IPtoASN's network list by `Tools/fetch-data.sh`, and shipped inside GuardDog. Nothing is looked up online. The towns
+/// and cities themselves are in `PlaceDatabase`.
 ///
 /// The file is a set of sorted tables of where ranges start, each with what the range is; a lookup is a binary search
 /// in memory-mapped data, so opening it costs nothing and looking up costs microseconds. IPv6 ranges are kept by
@@ -185,6 +214,34 @@ public struct GeoDatabaseBuilder {
         if first.isIPv4 { v4Country.append(range) } else { v6Country.append(range) }
     }
 
+    /// DB-IP's ranges, each with its country: from its list of towns and cities ("IP to City Lite", whose fourth column
+    /// is the country) or of countries ("IP to Country Lite", the third). The city list splits a country into thousands
+    /// of ranges, so neighbouring ranges in one country become one as they're read. Returns how many rows were read.
+    @discardableResult
+    public mutating func addDBIP(_ csv: Data) -> Int {
+        var rows = 0
+        DBIPCSV.forEachRow(in: csv) { row in
+            let column = row.count >= 8 ? 3 : row.count == 3 ? 2 : nil
+            guard let column, let first = row.address(0), let last = row.address(1), first.isIPv4 == last.isIPv4 else { return }
+            rows += 1
+            let country = row.country(column)
+            guard country != 0 else { return }
+            let range = (first.key, last.key, country)
+            if first.isIPv4 { Self.append(range, to: &v4Country) } else { Self.append(range, to: &v6Country) }
+        }
+        return rows
+    }
+
+    /// Adds a range, or stretches the one before it when that one says the same and ends where this starts.
+    static func append<Value: Equatable>(_ range: (start: UInt64, end: UInt64, value: Value),
+                                         to ranges: inout [(start: UInt64, end: UInt64, value: Value)]) {
+        if let last = ranges.last, last.value == range.value, range.start >= last.start, range.start == 0 || range.start - 1 <= last.end {
+            ranges[ranges.count - 1].end = max(last.end, range.end)
+        } else {
+            ranges.append(range)
+        }
+    }
+
     /// A range of addresses in a network. ASN 0 means none.
     public mutating func addNetwork(from first: String, to last: String, asn: UInt32, organization: String) {
         guard asn != 0, let first = IPAddress(first), let last = IPAddress(last), first.isIPv4 == last.isIPv4 else { return }
@@ -203,7 +260,7 @@ public struct GeoDatabaseBuilder {
 
     /// Sorted range starts with what each range is, gaps between ranges marked as none, and neighbours that say the
     /// same merged. Where ranges overlap (IPv6 ranges narrower than 64 bits), the first one wins.
-    private static func flatten<Value: Equatable>(_ ranges: [(start: UInt64, end: UInt64, value: Value)], none: Value, max: UInt64)
+    static func flatten<Value: Equatable>(_ ranges: [(start: UInt64, end: UInt64, value: Value)], none: Value, max: UInt64)
         -> [(UInt64, Value)] {
         var result: [(UInt64, Value)] = []
         func push(_ start: UInt64, _ value: Value) {

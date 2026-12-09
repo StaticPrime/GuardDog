@@ -7,9 +7,20 @@ import SwiftUI
 /// data per second.
 struct MonitorChartPanel: View {
     let monitor: MonitorModel
+    /// The Map view's panel: a smaller chart, over the time it shows between back and forward, with zoom out and in and
+    /// Now (no page picker, and no totals: the panel shows them).
+    var compact = false
     private var option: OptionKey { OptionKey.shared }
 
     var body: some View {
+        if compact {
+            compactBody
+        } else {
+            fullBody
+        }
+    }
+
+    private var fullBody: some View {
         VStack(spacing: 6) {
             // The pages side by side, with the page's time and totals while there's room, then the totals alone, then
             // neither; in a window too narrow even for that, the pages as a pop-up menu.
@@ -30,6 +41,80 @@ struct MonitorChartPanel: View {
         .padding(.top, 8)
         .padding(.bottom, 6)
         .background(Theme.surface)
+    }
+
+    /// The Map view's panel: the chart, then zoom out and in, back, the time shown, forward and Now.
+    private var compactBody: some View {
+        VStack(spacing: 4) {
+            TrafficChart(buckets: monitor.chart, interval: monitor.page.interval(endingAt: monitor.pageEnd), step: monitor.chartStep,
+                         showsDenied: monitor.verdict == .denied,
+                         range: Binding(get: { monitor.chosenRange }, set: { monitor.chosenRange = $0 }),
+                         compact: true, showsRates: option.isDown, marker: monitor.fromNow)
+                .frame(height: 64)
+            HStack(spacing: 0) {
+                IconButton(symbol: "minus.magnifyingglass", help: "Zoom Out: More Time (⌘−)", size: 22, iconSize: 11.5,
+                           isDisabled: !monitor.canZoomOut) { monitor.zoom(in: false) }
+                IconButton(symbol: "plus.magnifyingglass", help: "Zoom In: Less Time (⌘+)", size: 22, iconSize: 11.5,
+                           isDisabled: !monitor.canZoomIn) { monitor.zoom(in: true) }
+                Spacer(minLength: 4)
+                IconButton(symbol: "chevron.left", help: "Back a Page (⌘-click: the First Page)", size: 22, iconSize: 11, isDisabled: !monitor.canGoBack) {
+                    if NSEvent.modifierFlags.contains(.command) { monitor.jumpToFirstPage() } else { monitor.pageBack() }
+                }
+                compactTime
+                    .frame(maxWidth: .infinity)
+                IconButton(symbol: "chevron.right", help: "Forward a Page (⌘-click: the Last Page)", size: 22, iconSize: 11,
+                           isDisabled: monitor.pageEnd == nil) {
+                    if NSEvent.modifierFlags.contains(.command) { monitor.jumpToNow() } else { monitor.pageForward() }
+                }
+                Spacer(minLength: 4)
+                BarButton(title: "Now", help: "Back to now", isDisabled: monitor.pageEnd == nil && monitor.chosenRange == nil) { monitor.jumpToNow() }
+                    .fixedSize()
+            }
+        }
+    }
+
+    /// The time the compact chart shows, in words ("Last hour", "Today 13:00–14:00"), or the range dragged across it,
+    /// with ✕ to clear it.
+    @ViewBuilder private var compactTime: some View {
+        if let range = monitor.chosenRange {
+            HStack(spacing: 1) {
+                Text(Self.describe(range)).font(.gd(11, .medium)).foregroundStyle(Theme.accentText)
+                    .lineLimit(1).minimumScaleFactor(0.75).truncationMode(.middle)
+                IconButton(symbol: "xmark.circle.fill", help: "Clear the Chosen Range", size: 18, iconSize: 10.5, tint: Theme.textTertiary) {
+                    monitor.chosenRange = nil
+                }
+            }
+            .help("Only \(Self.describe(range)) is shown: drag across the chart for another time")
+        } else {
+            Text(Self.shown(monitor.page, endingAt: monitor.pageEnd))
+                .font(.gd(11, .medium)).foregroundStyle(Theme.textSecondary).monospacedDigit()
+                .lineLimit(1).minimumScaleFactor(0.75)
+                .help("The time shown: drag across the chart for part of it; hold ⌥ for data per second")
+        }
+    }
+
+    /// A page in words: "Last hour" when it ends now, else when it was.
+    static func shown(_ page: ChartPage, endingAt end: Date?) -> String {
+        guard end == nil else { return describe(page.interval(endingAt: end)) }
+        switch page {
+        case .minute: return "Last minute"
+        case .fiveMinutes: return "Last 5 minutes"
+        case .tenMinutes: return "Last 10 minutes"
+        case .hour: return "Last hour"
+        case .day: return "Last 24 hours"
+        case .week: return "Last 7 days"
+        case .month: return "Last 30 days"
+        case .year: return "Last 52 weeks"
+        }
+    }
+
+    /// What was sent and received in the time the chart shows: its page, or the range dragged across it.
+    static func totals(_ monitor: MonitorModel) -> (sent: UInt64, received: UInt64) {
+        let range = monitor.chosenRange
+        return monitor.chart.reduce((sent: UInt64(0), received: UInt64(0))) { sum, bucket in
+            if let range, bucket.start < range.start || bucket.start >= range.end { return sum }
+            return (sum.sent + bucket.counts.sent, sum.received + bucket.counts.received)
+        }
     }
 
     private var pagePicker: some View {
@@ -121,7 +206,7 @@ private struct RateFigure: View {
 }
 
 /// What the list shows: which way, what was decided (or told about), the local network, other people's connections and
-/// network extensions'; From Now; how it's arranged; and the drawer's map and log.
+/// network extensions'; From Now; how it's arranged; and the log under the list.
 struct MonitorFilterBar: View {
     let monitor: MonitorModel
     let settings: AppSettings
@@ -190,19 +275,15 @@ struct MonitorFilterBar: View {
         }
     }
 
-    private func drawerButtons(labelled: Bool) -> some View {
-        HStack(spacing: 4) {
-            ForEach(DrawerTab.allCases, id: \.self) { tab in
-                let symbol = tab == .map ? "globe.europe.africa" : "list.bullet.rectangle"
-                let help = tab == .map ? "Show or Hide the Map (⇧⌘M)" : "Show or Hide the Log (⌘L)"
-                if labelled {
-                    BarButton(title: tab.title, symbol: symbol, help: help, isOn: settings.drawer == tab) { toggle(tab) }
-                        .fixedSize()
-                } else {
-                    BarButton(title: nil, symbol: symbol, help: help, isOn: settings.drawer == tab) { toggle(tab) }
-                        .fixedSize()
-                }
-            }
+    /// The drawer's button: the log, shown or hidden.
+    @ViewBuilder private func drawerButtons(labelled: Bool) -> some View {
+        let help = "Show or Hide the Log (⌘L)"
+        if labelled {
+            BarButton(title: DrawerTab.log.title, symbol: "list.bullet.rectangle", help: help, isOn: settings.drawer == .log) { toggle(.log) }
+                .fixedSize()
+        } else {
+            BarButton(title: nil, symbol: "list.bullet.rectangle", help: help, isOn: settings.drawer == .log) { toggle(.log) }
+                .fixedSize()
         }
     }
 

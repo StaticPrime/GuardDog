@@ -1,429 +1,499 @@
 import AppKit
 import GuardDogKit
+import MapKit
 import SwiftUI
 
-/// The world, offline: every country outlined (Natural Earth's map, in the Equal Earth projection), and a line from
-/// this Mac's place to each country the listed connections reached — green while active, blue-grey when idle, red when
-/// everything to it was denied. With something chosen in the list, only its countries. Clicking a country shows only
-/// its connections; clicking the sea shows them all again. Pinching, ⌘-scrolling or the + and − buttons zoom in; once
-/// zoomed, dragging or scrolling moves the map.
+/// Where the connections go, on Apple Maps: a marker for each town or part of a town the listed connections reached
+/// (or each country, for addresses known only by their country), sized by its traffic, and a line to it from this Mac —
+/// green while active, blue-grey when idle, red when everything there was denied. With something chosen in the list or
+/// the panel, only its places. Clicking a place lists only its connections; ⌘- or ⇧-clicking adds places; clicking it
+/// again, or the empty map, lists them all. Where addresses are is worked out on this Mac; Apple Maps is asked only for
+/// the map of the area shown.
+///
+/// The Map layout's: with a legend, notes for the history and the search, and a card for the place chosen.
 struct WorldMapView: View {
     let monitor: MonitorModel
     let settings: AppSettings
-    @State private var hovered: String?
-    @State private var pointer: CGPoint?
-    @State private var camera = MapCamera()
+
+    @State private var map = PlacesMapController()
+    /// The map's size and the legend's and notes', so the place card goes beside them where there's room, else under them.
+    @State private var size = CGSize.zero
+    @State private var notesSize = CGSize.zero
+
+    /// The map's own points, for where the notes and the card lie over it.
+    private nonisolated static let space = "GuardDog map"
 
     var body: some View {
-        if let map = monitor.geo.map {
-            GeometryReader { geometry in
-                // Drawing, hovering, clicking and "Set My Location Here" all go through the same zoomed frame.
-                let frame = camera.frame(in: geometry.size)
-                let stats = countryStats
-                let home = monitor.geo.home(chosen: settings.mapLocation)
-                Canvas { context, _ in
-                    draw(map, in: frame, stats: stats, home: home, context: &context)
+        // Every place the list would show, for the card and the legend; the map itself shows what's chosen in the list.
+        let all = MapPlace.places(of: monitor.mapHosts, rates: monitor.rates)
+        let places = monitor.selections.isEmpty ? all : MapPlace.places(of: monitor.mapHosts(inAny: monitor.selections), rates: monitor.rates)
+        let home = GeoLookup.home(chosen: settings.mapLocation).map { CLLocationCoordinate2D(latitude: $0.latitude, longitude: $0.longitude) }
+        let chosen = chosenPlace(all)
+        let beside = size.width - notesSize.width - 30 >= MapPlaceCard.width
+        PlacesMapView(controller: map,
+                      content: PlacesMapController.Content(places: places, home: home, chosen: monitor.mapPlaces,
+                                                           style: settings.mapStyle, summary: summary(places)),
+                      actions: actions)
+            .onGeometryChange(for: CGSize.self) { $0.size } action: { size = $0 }
+            .onContinuousHover { phase in
+                switch phase {
+                case let .active(point):
+                    map.hover.point = point
+                    let hit = map.hit(atViewPoint: point)
+                    if hit != map.hover.hit { map.hover.hit = hit }
+                case .ended:
+                    map.hover.hit = nil
                 }
-                .clipped()
-                .onAppear { camera.resize(geometry.size) }
-                .onChange(of: geometry.size) { _, size in camera.resize(size) }
-                .onContinuousHover { phase in
-                    switch phase {
-                    case let .active(point):
-                        pointer = point
-                        camera.pointer = point
-                        hovered = country(at: point, in: frame, map: map)?.code
-                    case .ended:
-                        hovered = nil
-                        camera.pointer = nil
-                    }
+            }
+            .overlay(alignment: .topLeading) {
+                MapHoverLabel(hover: map.hover, places: Dictionary(places.map { ($0.id, $0) }, uniquingKeysWith: { first, _ in first }),
+                              home: homeText)
+            }
+            // Clear of MapKit's own: its scale at the top left, its zoom control and compass at the bottom right, and its
+            // logo and Legal link at the bottom left.
+            .overlay(alignment: .topLeading) {
+                notes(places, card: beside ? nil : chosen)
+                    .onGeometryChange(for: CGRect.self) { $0.frame(in: .named(Self.space)) } action: { map.notesFrame = $0 }
+            }
+            .overlay(alignment: .topTrailing) {
+                // Above Show All and MapKit's zoom control.
+                if beside, let chosen {
+                    card(chosen, maxHeight: size.height - 150)
+                        .onGeometryChange(for: CGRect.self) { $0.frame(in: .named(Self.space)) } action: { map.cardFrame = $0 }
+                        .onDisappear { map.cardFrame = .zero }
+                        .padding(10)
                 }
-                .onTapGesture { point in
-                    monitor.toggleCountryFilter(country(at: point, in: frame, map: map)?.code)
-                }
-                .simultaneousGesture(
-                    DragGesture(minimumDistance: 4)
-                        .onChanged { camera.drag(by: $0.translation) }
-                        .onEnded { _ in camera.endDrag() }
-                )
-                .contextMenu {
-                    Button("Set My Location Here") {
-                        guard let pointer, let place = unitPlace(pointer, in: frame) else { return }
-                        settings.myLocation = [(place.longitude * 100).rounded() / 100, (place.latitude * 100).rounded() / 100]
-                    }
-                    Button("Use My Region’s Country") { settings.myLocation = nil }
-                        .disabled(settings.myLocation == nil && !settings.helper.usesLocationServices)
-                }
-                .overlay(alignment: .topLeading) { legend(stats) }
-                .overlay(alignment: .topTrailing) { zoomButtons }
-                .overlay(alignment: .bottomLeading) {
-                    if let hovered { HoverCountry(code: hovered, stats: stats[hovered]) }
-                }
+            }
+            .overlay(alignment: .bottomTrailing) {
+                ShowAllButton { map.showAll() }.padding(.trailing, 10).padding(.bottom, 90)
             }
             .background(Theme.canvas)
-            .onAppear { camera.listen() }
-            .onDisappear { camera.stopListening() }
-            .accessibilityZoomAction { action in
-                camera.zoom(by: action.direction == .zoomIn ? MapCamera.step : 1 / MapCamera.step)
+            .coordinateSpace(.named(Self.space))
+    }
+
+    private var actions: PlacesMapController.Actions {
+        let monitor = monitor, settings = settings
+        return PlacesMapController.Actions(
+            choose: { key, extending in monitor.clickMapPlace(key, extending: extending) },
+            setLocation: { coordinate in WorldMapView.setLocation(coordinate, in: settings) },
+            useRegion: settings.myLocation != nil || settings.helper.usesLocationServices ? { settings.myLocation = nil } : nil,
+            setStyle: { settings.mapStyle = $0 })
+    }
+
+    /// Set My Location Here: kept to a hundredth of a degree (about a kilometre), as longitude and latitude.
+    static func setLocation(_ coordinate: CLLocationCoordinate2D, in settings: AppSettings) {
+        settings.myLocation = [(coordinate.longitude * 100).rounded() / 100, (coordinate.latitude * 100).rounded() / 100]
+    }
+
+    /// Where this Mac's place comes from, for the pointer's label.
+    private var homeText: String {
+        if settings.helper.usesLocationServices, case .located = settings.servicesLocation { return "Where Location Services says this Mac is" }
+        if settings.myLocation != nil { return "The place you chose" }
+        if let place = settings.publicPlace.place { return "In \(place.title) (from its public address)" }
+        return Locale.current.region.map { "Your region’s country, \(Countries.name($0.identifier))" } ?? "Your region’s country"
+    }
+
+    // MARK: What's laid over the map
+
+    /// The legend, then what narrows the map: the history, From Now, the search and the filter bar; and under them the
+    /// place card, where the map's too narrow for it beside them.
+    private func notes(_ places: [MapPlace], card place: MapPlace?) -> some View {
+        VStack(alignment: .leading, spacing: 6) {
+            VStack(alignment: .leading, spacing: 6) {
+                MapLegend(monitor: monitor, places: places)
+                narrowing
             }
-            // For VoiceOver, the map is its countries: each a button that does what clicking it does.
-            .accessibilityChildren { countryButtons }
-            .accessibilityLabel("World map")
-            .accessibilityValue(accessibilitySummary)
-        } else {
-            EmptyStateView(symbol: "globe.europe.africa", title: "No Map in This Copy",
-                           message: "This copy of GuardDog was built without its map and location data (Tools/fetch-data.sh downloads them).")
+            .onGeometryChange(for: CGSize.self) { $0.size } action: { notesSize = $0 }
+            if let place {
+                // Above MapKit's logo and Legal link.
+                card(place, maxHeight: size.height - notesSize.height - (map.hover.showsScale ? 46 : 10) - 52)
+            }
+        }
+        .padding(.horizontal, 10)
+        .modifier(UnderScale(hover: map.hover))
+    }
+
+    /// What narrows the map: the history, From Now, the search and the filter bar.
+    @ViewBuilder private var narrowing: some View {
+        if monitor.showsHistory {
+            MapNote(symbol: "clock.arrow.circlepath", text: "Showing \(MonitorChartPanel.describe(monitor.timeRange))",
+                    help: "The map shows the history of that time", button: "Jump to Now",
+                    buttonHelp: "Show what’s happening now") { monitor.showNow() }
+        }
+        if let since = monitor.fromNow {
+            MapNote(symbol: "stopwatch", text: "Since \(since.formatted(date: .omitted, time: .standard))",
+                    help: "From Now: only what happened since then is shown", clearHelp: "Show All") { monitor.showAll() }
+        }
+        if monitor.narrowsMap {
+            MapNote(symbol: "line.3.horizontal.decrease.circle", text: narrowingText,
+                    help: "The search and the filters narrow what the map shows", clearHelp: "Clear the Search and Filters") {
+                monitor.clearMapNarrowing()
+            }
         }
     }
 
-    /// The traffic of the listed (or chosen) hosts, country by country.
-    private var countryStats: [String: CountryStats] {
-        let hosts = monitor.selection.map { monitor.hosts(in: $0) } ?? monitor.hosts
-        var stats: [String: CountryStats] = [:]
-        for host in hosts {
-            guard let code = host.geo?.country else { continue }
-            var entry = stats[code] ?? CountryStats()
-            entry.bytes += host.sent + host.received
-            entry.allowed += host.verdicts.allowed
-            entry.denied += host.verdicts.denied
-            entry.hosts += 1
-            entry.connections += host.totalConnections
-            let rate = monitor.rates[host.id]
-            if host.openConnections > 0 || (rate.map { $0.sent + $0.received > 0 } ?? false) { entry.isActive = true }
-            stats[code] = entry
+    /// "Matching “example” · Incoming · Denied".
+    private var narrowingText: String {
+        var parts: [String] = []
+        if !monitor.search.isEmpty { parts.append("Matching “\(monitor.search)”") }
+        switch monitor.direction {
+        case .incoming?: parts.append("Incoming")
+        case .outgoing?: parts.append("Outgoing")
+        default: break
         }
-        return stats
+        if monitor.verdict != .all { parts.append(monitor.verdict.title) }
+        if !monitor.showsOtherUsers { parts.append("Only mine") }
+        if !monitor.showsNetworkExtensions { parts.append("No extensions") }
+        return parts.joined(separator: " · ")
     }
 
-    private func draw(_ map: WorldMap, in frame: CGRect, stats: [String: CountryStats], home: (longitude: Double, latitude: Double)?,
-                      context: inout GraphicsContext) {
-        let transform = CGAffineTransform(translationX: frame.minX, y: frame.minY).scaledBy(x: frame.width, y: frame.height)
-        let busiest = Double(stats.values.map(\.bytes).max() ?? 1)
-        for (code, path) in MapShapes.shared.paths(for: map) {
-            let shape = path.applying(transform)
-            var fill = Theme.mapLand
-            if let entry = stats[code] {
-                let share = busiest > 0 ? Double(entry.bytes) / busiest : 0
-                fill = entry.isDeniedOnly ? Theme.denied.opacity(0.22) : Theme.accent.opacity(0.14 + 0.3 * share)
-            }
-            if code == hovered { fill = Theme.accent.opacity(0.5) }
-            context.fill(shape, with: .color(fill))
-            context.stroke(shape, with: .color(Theme.mapBorder), lineWidth: 0.5)
-        }
-        guard let home else { return }
-        let start = Self.point(EqualEarth.unit(longitude: home.longitude, latitude: home.latitude), in: frame)
-        for (code, entry) in stats.sorted(by: { $0.value.bytes < $1.value.bytes }) {
-            guard let country = map.country(code) else { continue }
-            let end = Self.point(country.unitLabel, in: frame)
-            let share = busiest > 0 ? Double(entry.bytes) / busiest : 0
-            var line = Path()
-            line.move(to: start)
-            let middle = CGPoint(x: (start.x + end.x) / 2, y: (start.y + end.y) / 2)
-            let distance = hypot(end.x - start.x, end.y - start.y)
-            line.addQuadCurve(to: end, control: CGPoint(x: middle.x, y: middle.y - distance * 0.25))
-            let color: Color = entry.isDeniedOnly ? Theme.denied : (entry.isActive ? Theme.allowed : Theme.mapIdle)
-            context.stroke(line, with: .color(color.opacity(0.85)), lineWidth: 1 + 2 * share)
-            context.fill(Path(ellipseIn: CGRect(x: end.x - 2.5, y: end.y - 2.5, width: 5, height: 5)), with: .color(color))
-        }
-        context.fill(Path(ellipseIn: CGRect(x: start.x - 4.5, y: start.y - 4.5, width: 9, height: 9)), with: .color(Theme.accent))
-        context.stroke(Path(ellipseIn: CGRect(x: start.x - 4.5, y: start.y - 4.5, width: 9, height: 9)), with: .color(Theme.surface), lineWidth: 1.5)
+    /// The one place chosen, for its card.
+    private func chosenPlace(_ all: [MapPlace]) -> MapPlace? {
+        guard monitor.mapPlaces.count == 1, let key = monitor.mapPlaces.first else { return nil }
+        return all.first { $0.id == key }
     }
 
-    /// Zoom In, Zoom Out and (once zoomed) the whole world again.
-    private var zoomButtons: some View {
-        HStack(spacing: 0) {
-            if camera.isZoomed {
-                IconButton(symbol: "globe", help: "Show the Whole World", size: 24, iconSize: 12) { camera.reset() }
-            }
-            IconButton(symbol: "minus.magnifyingglass", help: "Zoom Out of the Map", size: 24, iconSize: 12, isDisabled: !camera.isZoomed) {
-                camera.zoom(by: 1 / MapCamera.step)
-            }
-            IconButton(symbol: "plus.magnifyingglass", help: "Zoom In on the Map", size: 24, iconSize: 12,
-                       isDisabled: camera.zoom >= MapCamera.range.upperBound) {
-                camera.zoom(by: MapCamera.step)
-            }
-        }
-        .padding(2)
-        .background(Capsule().fill(Theme.surface.opacity(0.94)))
-        .overlay(Capsule().strokeBorder(Theme.divider))
-        .padding(8)
+    private func card(_ place: MapPlace, maxHeight: CGFloat) -> some View {
+        MapPlaceCard(place: place, hosts: MapPlaceCard.hosts(at: place.id, in: monitor), monitor: monitor, maxHeight: max(maxHeight, 120))
     }
 
-    @ViewBuilder private func legend(_ stats: [String: CountryStats]) -> some View {
+    // MARK: VoiceOver
+
+    /// How many places, how many are active, idle and denied (as the colors show), which were denied, and the busiest.
+    /// (Each place is a button of the map's: PlacesMapController.accessibilityElements.)
+    private func summary(_ places: [MapPlace]) -> String {
+        guard !places.isEmpty else { return "No places" }
+        let denied = places.filter { $0.state == .denied }.map(\.title)
+        let active = places.count { $0.state == .active }
+        let idle = places.count - active - denied.count
+        var parts = [places.count == 1 ? "1 place" : "\(places.count) places", "\(active) active", "\(idle) idle"]
+        parts.append(denied.isEmpty ? "none denied" : "\(denied.count) denied: " + denied.prefix(5).joined(separator: "; "))
+        var summary = parts.joined(separator: ", ") + ". The most traffic with " + places.prefix(5).map(\.title).joined(separator: "; ")
+        if !monitor.mapPlaces.isEmpty {
+            let chosen = places.filter { monitor.mapPlaces.contains($0.id) }.map(\.title)
+            summary += ". Only the connections to " + (chosen.isEmpty ? "the places chosen" : chosen.joined(separator: "; ")) + " are listed"
+        }
+        return summary
+    }
+}
+
+/// Active, Idle and Denied, and how many places there are, or which are chosen, with a way to show every place again.
+private struct MapLegend: View {
+    let monitor: MonitorModel
+    let places: [MapPlace]
+
+    var body: some View {
         HStack(spacing: 10) {
             LegendDot(color: Theme.allowed, title: "Active")
             LegendDot(color: Theme.mapIdle, title: "Idle")
             LegendDot(color: Theme.denied, title: "Denied")
-            if let code = monitor.countryFilter {
-                Text("Only \(Countries.flag(code)) \(Countries.name(code))").font(.gd(11, .medium)).foregroundStyle(Theme.accentText)
+            if places.contains(where: \.isCountryOnly) {
+                LegendDot(color: Theme.mapIdle, title: "Country only", hollow: true)
+            }
+            Rectangle().fill(Theme.divider).frame(width: 1, height: 12)
+            if monitor.mapPlaces.isEmpty {
+                Text(places.isEmpty ? "No places" : (places.count == 1 ? "1 place" : "\(places.count) places"))
+                    .font(.gd(11)).foregroundStyle(Theme.textSecondary).monospacedDigit()
             } else {
-                Text(stats.isEmpty ? "No countries" : (stats.count == 1 ? "1 country" : "\(stats.count) countries"))
-                    .font(.gd(11)).foregroundStyle(Theme.textSecondary)
+                Text(chosenText).font(.gd(11, .medium)).foregroundStyle(Theme.accentText).lineLimit(1)
+                Button { monitor.mapPlaces = [] } label: {
+                    Image(systemName: "xmark.circle.fill").font(.system(size: 11)).foregroundStyle(Theme.textSecondary)
+                }
+                .buttonStyle(.plain)
+                .help("Show every place’s connections")
+                .accessibilityLabel("Show Every Place")
             }
         }
-        // Zoomed in, the map runs under the legend: a backing keeps it readable.
-        .padding(.horizontal, camera.isZoomed ? 8 : 0)
-        .padding(.vertical, camera.isZoomed ? 4 : 0)
-        .background(Capsule().fill(Theme.surface.opacity(camera.isZoomed ? 0.94 : 0)))
-        .padding(8)
+        .padding(.horizontal, 10)
+        .frame(height: 26)
+        .background(Capsule().fill(Theme.surface.opacity(0.95)))
+        .overlay(Capsule().strokeBorder(Theme.divider))
+        .shadow(color: .black.opacity(0.12), radius: 3, y: 1)
+        .fixedSize()
+        .accessibilityElement(children: .contain)
+        .accessibilityLabel("Legend")
     }
 
-    /// The largest rectangle of the projection's shape that fits, in the middle.
-    static func fitted(_ size: CGSize) -> CGRect {
-        let inset = size.applying(CGAffineTransform(scaleX: 1, y: 1))
-        let ratio = EqualEarth.aspectRatio
-        var width = inset.width - 16, height = width / ratio
-        if height > inset.height - 16 {
-            height = inset.height - 16
-            width = height * ratio
+    /// "Only Frankfurt am Main", or "3 places chosen".
+    private var chosenText: String {
+        if monitor.mapPlaces.count == 1, let key = monitor.mapPlaces.first {
+            let title = places.first { $0.id == key }?.shortTitle
+                ?? monitor.mapHosts.lazy.compactMap(\.mapLocation).first { $0.key == key }.map { $0.place?.city ?? $0.title }
+            return "Only " + (title ?? "1 place")
         }
-        return CGRect(x: (size.width - width) / 2, y: (size.height - height) / 2, width: max(width, 1), height: max(height, 1))
+        return "\(monitor.mapPlaces.count) places chosen"
     }
-
-    static func point(_ unit: (x: Double, y: Double), in frame: CGRect) -> CGPoint {
-        CGPoint(x: frame.minX + unit.x * frame.width, y: frame.minY + unit.y * frame.height)
-    }
-
-    private func unitPlace(_ point: CGPoint, in frame: CGRect) -> (longitude: Double, latitude: Double)? {
-        EqualEarth.inverse(unitX: (point.x - frame.minX) / frame.width, unitY: (point.y - frame.minY) / frame.height)
-    }
-
-    private func country(at point: CGPoint, in frame: CGRect, map: WorldMap) -> WorldMap.Country? {
-        map.country(atUnitX: (point.x - frame.minX) / frame.width, y: (point.y - frame.minY) / frame.height)
-    }
-
-    /// How many countries are active, idle and denied (as the lines' colors show), which were denied, and the busiest.
-    private var accessibilitySummary: String {
-        let stats = countryStats
-        guard !stats.isEmpty else { return "No countries" }
-        let denied = stats.filter { $0.value.isDeniedOnly }.map { Countries.name($0.key) }.sorted()
-        let active = stats.values.count { !$0.isDeniedOnly && $0.isActive }
-        let idle = stats.count - active - denied.count
-        var parts = [stats.count == 1 ? "1 country" : "\(stats.count) countries", "\(active) active", "\(idle) idle"]
-        parts.append(denied.isEmpty ? "none denied" : "\(denied.count) denied: " + denied.joined(separator: ", "))
-        let names = stats.sorted { $0.value.bytes > $1.value.bytes }.prefix(5).map { Countries.name($0.key) }
-        var summary = parts.joined(separator: ", ") + ". The most traffic with " + names.joined(separator: ", ")
-        if let code = monitor.countryFilter { summary += ". Only \(Countries.name(code))’s connections are listed" }
-        return summary
-    }
-
-    /// The countries on the map, the busiest first: name, connections and state. Choosing one lists only its
-    /// connections; choosing it again lists them all.
-    @ViewBuilder private var countryButtons: some View {
-        let stats = countryStats.sorted { $0.value.bytes > $1.value.bytes }
-        ForEach(stats, id: \.key) { code, entry in
-            let state = entry.isDeniedOnly ? "denied" : (entry.isActive ? "active" : "idle")
-            let connections = entry.connections == 1 ? "1 connection" : "\(entry.connections) connections"
-            Button("\(Countries.name(code)), \(connections), \(state)") { monitor.toggleCountryFilter(code) }
-                .accessibilityAddTraits(monitor.countryFilter == code ? .isSelected : [])
-        }
-    }
-}
-
-/// How far the map is zoomed and which part it shows: at 1× the whole world, fitted in the view; up to 12× a part of
-/// it. Zooming keeps the place under the pointer (or the middle, for the buttons) where it is, and the map never slides
-/// out of the view.
-@MainActor @Observable
-final class MapCamera {
-    static let range: ClosedRange<CGFloat> = 1...12
-    /// What one press of + or − zooms by.
-    static let step: CGFloat = 1.6
-
-    /// How many times bigger than the whole world fitted in the view.
-    private(set) var zoom: CGFloat = 1
-    /// The place in the middle of the view, on the projection's unit square.
-    private(set) var center = CGPoint(x: 0.5, y: 0.5)
-    /// Where the pointer is over the map: what pinching and ⌘-scrolling zoom about. Nil when it's elsewhere.
-    @ObservationIgnored var pointer: CGPoint?
-    @ObservationIgnored private var size = CGSize.zero
-    @ObservationIgnored private var dragStart: CGPoint?
-    @ObservationIgnored private var monitor: Any?
-
-    var isZoomed: Bool { zoom > 1.001 }
-
-    /// Where the world is drawn in a view of a size: fitted, made `zoom` times bigger, with `center` in the middle.
-    func frame(in size: CGSize) -> CGRect {
-        let base = WorldMapView.fitted(size)
-        let width = base.width * zoom, height = base.height * zoom
-        return CGRect(x: size.width / 2 - center.x * width, y: size.height / 2 - center.y * height, width: width, height: height)
-    }
-
-    func resize(_ size: CGSize) {
-        self.size = size
-        #if DEBUG
-        // `-GDMapZoom 3`: the map starts zoomed in on the North Atlantic, for snapshots.
-        let start = UserDefaults.standard.double(forKey: "GDMapZoom")
-        if start > 1, !isZoomed, size.width > 0 {
-            zoom = min(start, Self.range.upperBound)
-            center = CGPoint(x: 0.45, y: 0.3)
-        }
-        #endif
-        clamp()
-    }
-
-    /// Zooms by a factor about a point of the view (the middle when nil).
-    func zoom(by factor: CGFloat, at point: CGPoint? = nil) {
-        guard size.width > 0, size.height > 0 else { return }
-        let anchor = point ?? CGPoint(x: size.width / 2, y: size.height / 2)
-        let old = frame(in: size)
-        let unit = CGPoint(x: (anchor.x - old.minX) / old.width, y: (anchor.y - old.minY) / old.height)
-        let new = min(max(zoom * factor, Self.range.lowerBound), Self.range.upperBound)
-        guard new != zoom else { return }
-        zoom = new
-        let base = WorldMapView.fitted(size)
-        center = CGPoint(x: unit.x - (anchor.x - size.width / 2) / (base.width * new), y: unit.y - (anchor.y - size.height / 2) / (base.height * new))
-        clamp()
-    }
-
-    /// Moves the zoomed map by a distance in points, the way the pointer or the fingers went.
-    func pan(by delta: CGSize) {
-        guard isZoomed else { return }
-        let base = WorldMapView.fitted(size)
-        center.x -= delta.width / (base.width * zoom)
-        center.y -= delta.height / (base.height * zoom)
-        clamp()
-    }
-
-    /// Dragging: the map follows the pointer from where the drag began.
-    func drag(by translation: CGSize) {
-        guard isZoomed else { return }
-        let start = dragStart ?? center
-        dragStart = start
-        let base = WorldMapView.fitted(size)
-        center = CGPoint(x: start.x - translation.width / (base.width * zoom), y: start.y - translation.height / (base.height * zoom))
-        clamp()
-    }
-
-    func endDrag() { dragStart = nil }
-
-    func reset() {
-        zoom = 1
-        center = CGPoint(x: 0.5, y: 0.5)
-    }
-
-    /// Keeps the map covering the view where it's big enough to, and in the middle where it isn't.
-    private func clamp() {
-        guard size.width > 0, size.height > 0 else { return }
-        let base = WorldMapView.fitted(size)
-        let halfX = size.width / 2 / (base.width * zoom), halfY = size.height / 2 / (base.height * zoom)
-        let x = halfX >= 0.5 ? 0.5 : min(max(center.x, halfX), 1 - halfX)
-        let y = halfY >= 0.5 ? 0.5 : min(max(center.y, halfY), 1 - halfY)
-        if x != center.x || y != center.y { center = CGPoint(x: x, y: y) }
-    }
-
-    // MARK: Pinching and scrolling
-
-    /// Listens for pinches and scrolls while the map is shown. SwiftUI has no scroll-wheel gesture, and a view laid over
-    /// the map to catch them would take its clicks and hovering, so a local event monitor does it: only for events over
-    /// the map in the Monitor's window.
-    func listen() {
-        guard monitor == nil else { return }
-        monitor = NSEvent.addLocalMonitorForEvents(matching: [.scrollWheel, .magnify]) { [weak self] event in
-            let handled = MainActor.assumeIsolated { self?.handle(event) == true }
-            return handled ? nil : event
-        }
-    }
-
-    func stopListening() {
-        if let monitor { NSEvent.removeMonitor(monitor) }
-        monitor = nil
-        pointer = nil
-    }
-
-    /// Pinching zooms; ⌘-scrolling zooms too (fingers or wheel away from you: in, whichever way scrolling is set to go);
-    /// scrolling moves the map once it's zoomed.
-    private func handle(_ event: NSEvent) -> Bool {
-        guard let pointer, event.window?.windowController is MainWindowController else { return false }
-        switch event.type {
-        case .magnify:
-            zoom(by: max(0.5, 1 + event.magnification), at: pointer)
-            return true
-        case .scrollWheel where event.modifierFlags.contains(.command):
-            let away = event.isDirectionInvertedFromDevice ? -event.scrollingDeltaY : event.scrollingDeltaY
-            let delta = away * (event.hasPreciseScrollingDeltas ? 0.01 : 0.1)
-            zoom(by: exp(min(max(delta, -0.7), 0.7)), at: pointer)
-            return true
-        case .scrollWheel where isZoomed:
-            let scale: CGFloat = event.hasPreciseScrollingDeltas ? 1 : 10
-            pan(by: CGSize(width: event.scrollingDeltaX * scale, height: event.scrollingDeltaY * scale))
-            return true
-        default:
-            return false
-        }
-    }
-}
-
-/// One country's share of the listed traffic.
-struct CountryStats {
-    var bytes: UInt64 = 0
-    var allowed = 0
-    var denied = 0
-    var hosts = 0
-    var connections = 0
-    var isActive = false
-
-    var isDeniedOnly: Bool { denied > 0 && allowed == 0 }
 }
 
 private struct LegendDot: View {
     let color: Color
     let title: String
+    var hollow = false
 
     var body: some View {
         HStack(spacing: 4) {
-            Circle().fill(color).frame(width: 7, height: 7)
+            if hollow {
+                Circle().strokeBorder(color, lineWidth: 2).frame(width: 9, height: 9)
+            } else {
+                Circle().fill(color).frame(width: 8, height: 8)
+            }
             Text(title).font(.gd(11)).foregroundStyle(Theme.textSecondary)
         }
     }
 }
 
-private struct HoverCountry: View {
-    let code: String
-    let stats: CountryStats?
+/// A note over the map about what it shows: the history, From Now, or the search and filters, with the way back.
+private struct MapNote: View {
+    let symbol: String
+    let text: String
+    let help: String
+    /// A button's title, or nil for a ✕ that clears.
+    var button: String?
+    var buttonHelp: String?
+    var clearHelp: String?
+    let action: () -> Void
 
     var body: some View {
         HStack(spacing: 6) {
-            Text(Countries.flag(code))
-            Text(Countries.name(code)).font(.gd(11.5, .semibold)).foregroundStyle(Theme.textPrimary)
-            if let stats {
-                Text("\(stats.hosts) \(stats.hosts == 1 ? "host" : "hosts") · \(ByteText.string(stats.bytes))")
-                    .font(.gd(11)).foregroundStyle(Theme.textSecondary).monospacedDigit()
+            Image(systemName: symbol).font(.system(size: 11, weight: .semibold)).foregroundStyle(Theme.accentText).accessibilityHidden(true)
+            Text(text).font(.gd(11.5, .medium)).foregroundStyle(Theme.textPrimary).lineLimit(1).truncationMode(.middle)
+            if let button {
+                BarButton(title: button, help: buttonHelp ?? button, action: action).fixedSize()
+            } else {
+                Button(action: action) {
+                    Image(systemName: "xmark.circle.fill").font(.system(size: 11)).foregroundStyle(Theme.textSecondary)
+                }
+                .buttonStyle(.plain)
+                .help(clearHelp ?? "Clear")
+                .accessibilityLabel(clearHelp ?? "Clear")
             }
         }
-        .padding(.horizontal, 8)
-        .padding(.vertical, 4)
-        .background(RoundedRectangle(cornerRadius: 6, style: .continuous).fill(Theme.surface.opacity(0.94)))
-        .overlay(RoundedRectangle(cornerRadius: 6, style: .continuous).strokeBorder(Theme.divider))
-        .padding(8)
+        .padding(.leading, 10)
+        .padding(.trailing, button == nil ? 8 : 3)
+        .frame(height: 28)
+        .frame(maxWidth: 420, alignment: .leading)
+        .background(Capsule().fill(Theme.surface.opacity(0.95)))
+        .overlay(Capsule().strokeBorder(Theme.divider))
+        .shadow(color: .black.opacity(0.12), radius: 3, y: 1)
+        .fixedSize(horizontal: false, vertical: true)
+        .help(help)
+        .accessibilityElement(children: .contain)
+        .accessibilityLabel(text)
+    }
+}
+
+/// Room at the top for MapKit's scale, while it shows.
+private struct UnderScale: ViewModifier {
+    let hover: MapHoverModel
+
+    func body(content: Content) -> some View {
+        content.padding(.top, hover.showsScale ? 46 : 10).animation(.easeOut(duration: 0.2), value: hover.showsScale)
+    }
+}
+
+/// Fits every place and this Mac in the map again.
+private struct ShowAllButton: View {
+    let action: () -> Void
+
+    var body: some View {
+        BarButton(title: "Show All", symbol: "arrow.up.left.and.arrow.down.right",
+                  help: "Show All: every place and this Mac", action: action)
+            .fixedSize()
+            .padding(2)
+            .background(Capsule().fill(Theme.surface.opacity(0.95)))
+            .overlay(Capsule().strokeBorder(Theme.divider))
+            .shadow(color: .black.opacity(0.12), radius: 3, y: 1)
+    }
+}
+
+/// The one place chosen: where it is, and the hosts there with their apps, traffic and what was decided. Choosing a host
+/// shows it in the inspector.
+struct MapPlaceCard: View {
+    let place: MapPlace
+    let hosts: [HostSummary]
+    let monitor: MonitorModel
+    /// As tall as it may be: its hosts scroll.
+    var maxHeight: CGFloat = 420
+
+    static let width: CGFloat = 288
+
+    var body: some View {
+        VStack(alignment: .leading, spacing: 8) {
+            HStack(alignment: .top, spacing: 8) {
+                VStack(alignment: .leading, spacing: 2) {
+                    Text(place.shortTitle).font(.gd(14, .semibold)).foregroundStyle(Theme.textPrimary).lineLimit(2)
+                    if let region = place.location.place?.region, !region.isEmpty, region != place.shortTitle {
+                        Text(region).font(.gd(11.5)).foregroundStyle(Theme.textSecondary)
+                    }
+                    if let country = place.location.country, !place.isCountryOnly {
+                        Text("\(Countries.flag(country)) \(Countries.name(country))").font(.gd(11.5)).foregroundStyle(Theme.textSecondary)
+                    }
+                    if place.isCountryOnly {
+                        Text("Only the country is known for these addresses.").font(.gd(11)).foregroundStyle(Theme.textTertiary)
+                            .fixedSize(horizontal: false, vertical: true)
+                    }
+                }
+                Spacer(minLength: 4)
+                if place.isCountryOnly, let country = place.location.country {
+                    Text(Countries.flag(country)).font(.system(size: 20)).accessibilityHidden(true)
+                }
+                IconButton(symbol: "xmark", help: "Show Every Place", size: 22, iconSize: 10) { monitor.mapPlaces = [] }
+            }
+            HStack(spacing: 8) {
+                StatusCapsule(title: place.state.word.capitalized, color: place.state.color)
+                Text(place.figures).font(.gd(11.5)).foregroundStyle(Theme.textSecondary).monospacedDigit()
+                Spacer(minLength: 0)
+            }
+            Rectangle().fill(Theme.divider).frame(height: 1)
+            ScrollView {
+                VStack(spacing: 1) {
+                    ForEach(hosts) { host in hostRow(host) }
+                }
+            }
+            .frame(maxHeight: max(maxHeight - 150, 60))
+            .fixedSize(horizontal: false, vertical: true)
+        }
+        .padding(12)
+        .frame(width: Self.width)
+        .background(RoundedRectangle(cornerRadius: 12, style: .continuous).fill(Theme.surface))
+        .overlay(RoundedRectangle(cornerRadius: 12, style: .continuous).strokeBorder(Theme.divider))
+        .shadow(color: .black.opacity(0.16), radius: 8, y: 2)
+        .accessibilityElement(children: .contain)
+        .accessibilityLabel("\(place.fullTitle), \(place.figures)")
+    }
+
+    /// The hosts at a place, the busiest first.
+    static func hosts(at key: String, in monitor: MonitorModel) -> [HostSummary] {
+        monitor.mapHosts.filter { $0.mapLocation?.key == key }.sorted { ($0.sent + $0.received, $1.name) > ($1.sent + $1.received, $0.name) }
+    }
+
+    /// Choosing a host: the list and the inspector show it alone, and the map its place. Adding (⌘- or ⇧-click), it joins
+    /// the rows chosen, or leaves them if it was one.
+    static func choose(_ host: HostSummary, in monitor: MonitorModel, adding: Bool = false) {
+        let scope = TrafficScope.host(app: host.app, host: host.id)
+        if !adding {
+            monitor.selection = scope
+        } else if let index = monitor.selections.firstIndex(of: scope) {
+            monitor.selections.remove(at: index)
+        } else {
+            monitor.selections.append(scope)
+        }
+    }
+
+    private func hostRow(_ host: HostSummary) -> some View {
+        let scope = TrafficScope.host(app: host.app, host: host.id)
+        let chosen = monitor.selections.contains(scope)
+        let identity = monitor.identity(host.app)
+        let state = RuleState(host.verdicts, needsReview: monitor.needsReview)
+        let app = identity?.displayName ?? "Unknown app"
+        return Button {
+            Self.choose(host, in: monitor, adding: !NSEvent.modifierFlags.isDisjoint(with: [.command, .shift]))
+        } label: {
+            HStack(spacing: 8) {
+                Group {
+                    if let identity {
+                        Image(nsImage: AppIcons.icon(for: identity)).resizable().interpolation(.high)
+                    } else {
+                        Image(systemName: "questionmark.app.dashed").resizable()
+                    }
+                }
+                .frame(width: 18, height: 18)
+                .accessibilityHidden(true)
+                VStack(alignment: .leading, spacing: 1) {
+                    Text(host.name).font(.gd(12, .medium)).foregroundStyle(chosen ? Theme.onSelection : Theme.textPrimary)
+                        .lineLimit(1).truncationMode(.middle)
+                    Text(host.direction == .incoming ? "\(app), incoming" : app).font(.gd(10.5))
+                        .foregroundStyle(chosen ? Theme.onSelection : Theme.textSecondary).lineLimit(1)
+                }
+                Spacer(minLength: 4)
+                Text(ByteText.string(host.sent + host.received)).font(.gd(11)).foregroundStyle(chosen ? Theme.onSelection : Theme.textSecondary)
+                    .monospacedDigit()
+                Image(systemName: state.symbol).font(.system(size: 12)).foregroundStyle(Color(nsColor: state.color))
+                    .help(state.title)
+            }
+            .padding(.horizontal, 6)
+            .padding(.vertical, 4)
+            .background(RoundedRectangle(cornerRadius: 6, style: .continuous).fill(chosen ? Theme.selection : .clear))
+            .contentShape(Rectangle())
+        }
+        .buttonStyle(.plain)
+        .help("Show \(host.name) in the inspector. ⌘-click to add it to what’s chosen, or take it out.")
+        .accessibilityLabel("\(host.name), \(app), \(ByteText.string(host.sent + host.received)), \(state.title)")
+        .accessibilityAddTraits(chosen ? .isSelected : [])
+    }
+}
+
+extension RuleState {
+    /// What the rules did with a host's connections, as far as their tally says (the card on the map has no rules to
+    /// look at beyond whether they're to be reviewed).
+    init(_ tally: VerdictTally, needsReview: (UUID) -> Bool) {
+        if tally.waiting > 0 {
+            self = .waiting
+        } else if tally.allowed == 0, tally.denied == 0 {
+            self = .none
+        } else if tally.allowed > 0, tally.denied > 0 {
+            self = .partial
+        } else if tally.ruleIDs.contains(where: needsReview) {
+            self = .toReview(allowed: tally.allowed > 0)
+        } else {
+            self = tally.denied > 0 ? .denied : .allowed
+        }
+    }
+}
+
+/// What the pointer is over, beside it: a place with its hosts and traffic, a bubble of places, or this Mac.
+private struct MapHoverLabel: View {
+    let hover: MapHoverModel
+    let places: [String: MapPlace]
+    let home: String
+
+    var body: some View {
+        GeometryReader { geometry in
+            if let hit = hover.hit, let lines = lines(hit) {
+                let point = hover.point
+                let left = point.x > geometry.size.width * 0.62
+                let above = point.y > geometry.size.height * 0.62
+                VStack(alignment: .leading, spacing: 2) {
+                    Text(lines.title).font(.gd(12, .semibold)).foregroundStyle(Theme.textPrimary)
+                    ForEach(Array(lines.details.enumerated()), id: \.offset) { _, line in
+                        Text(line).font(.gd(11)).foregroundStyle(Theme.textSecondary).monospacedDigit()
+                    }
+                }
+                .padding(.horizontal, 9)
+                .padding(.vertical, 6)
+                .background(RoundedRectangle(cornerRadius: 7, style: .continuous).fill(Theme.surface.opacity(0.97)))
+                .overlay(RoundedRectangle(cornerRadius: 7, style: .continuous).strokeBorder(Theme.divider))
+                .shadow(color: .black.opacity(0.14), radius: 4, y: 1)
+                .fixedSize()
+                .frame(width: left ? max(point.x - 12, 0) : nil, height: above ? max(point.y - 10, 0) : nil,
+                       alignment: left ? (above ? .bottomTrailing : .topTrailing) : (above ? .bottomLeading : .topLeading))
+                .offset(x: left ? 0 : point.x + 14, y: above ? 0 : point.y + 18)
+            }
+        }
         .allowsHitTesting(false)
+        .accessibilityHidden(true)
     }
-}
 
-/// The countries' outlines as paths on a unit square, made once.
-@MainActor
-final class MapShapes {
-    static let shared = MapShapes()
-    private var made: [(code: String, path: Path)]?
-
-    func paths(for map: WorldMap) -> [(code: String, path: Path)] {
-        if let made { return made }
-        let paths = map.countries.map { country -> (String, Path) in
-            var path = Path()
-            for ring in country.unitRings {
-                guard let first = ring.first else { continue }
-                path.move(to: CGPoint(x: first.x, y: first.y))
-                for point in ring.dropFirst() { path.addLine(to: CGPoint(x: point.x, y: point.y)) }
-                path.closeSubpath()
-            }
-            return (country.code, path)
+    private func lines(_ hit: MapHit) -> (title: String, details: [String])? {
+        switch hit {
+        case let .place(key):
+            guard let place = places[key] else { return nil }
+            let flag = place.location.country.map { Countries.flag($0) + " " } ?? ""
+            var details = [place.figures + " · " + place.state.word.capitalized]
+            if place.isCountryOnly { details.append("Only the country is known") }
+            details += place.busiest
+            if place.hosts > place.busiest.count { details.append("and \(place.hosts - place.busiest.count) more") }
+            return (flag + place.fullTitle, details)
+        case let .cluster(keys):
+            let members = keys.compactMap { places[$0] }.sorted { $0.bytes > $1.bytes }
+            guard !members.isEmpty else { return nil }
+            let bytes = members.reduce(UInt64(0)) { $0 + $1.bytes }
+            var details = [ByteText.string(bytes)] + members.prefix(3).map(\.title)
+            if members.count > 3 { details.append("and \(members.count - 3) more") }
+            details.append("Click to zoom in")
+            return ("\(members.count) places", details)
+        case .home:
+            return ("This Mac", [home, "Right-click the map to set it"])
         }
-        made = paths
-        return paths
     }
-}
-
-extension Theme {
-    static let mapLand = dynamic(light: 0xE3E8EE, dark: 0x34363B)
-    static let mapBorder = dynamic(light: 0xC9D0D8, dark: 0x4A4D53)
-    static let mapIdle = dynamic(light: 0x7C93B0, dark: 0x8A9BB2)
 }

@@ -61,9 +61,14 @@ enum HelperSelfCheck {
     private static func checkConnection(_ helper: HelperDelegate) async {
         let connected = await waitFor(15) { helper.model.connection == .connected && helper.state.isLoaded }
         check("GuardDog Helper reaches the sample filter", connected)
-        helper.traffic.refresh(helper.currentLink)
-        let traffic = await waitFor(10) { !helper.traffic.chart.isEmpty && !helper.traffic.topApps.isEmpty }
-        check("the panel's chart and busiest apps come from the filter's history", traffic)
+        // Asked until the history has the busiest apps, as the open panel asks every five seconds: the first answer can
+        // come before the last five minutes have any traffic, and a question still on its way makes another wait.
+        let traffic = await waitFor(10) {
+            helper.traffic.refresh(helper.currentLink)
+            return !helper.traffic.chart.isEmpty && !helper.traffic.topApps.isEmpty
+        }
+        check("the panel's chart and busiest apps come from the filter's history", traffic,
+              "\(helper.traffic.chart.count) bars, \(helper.traffic.topApps.count) apps")
         let history = await waitFor(8) { helper.iconHistory.rates.contains { $0.sent > 0 || $0.received > 0 } }
         check("the icon's chart keeps the last five minutes, five seconds a bar", history && helper.iconHistory.rates.count == RateHistory.count,
               "\(helper.iconHistory.rates.count) bars")

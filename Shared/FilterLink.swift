@@ -386,7 +386,10 @@ final class SampleFilterLink: FilterLink {
                 return .dnsTest(SampleTraffic.dnsTest(server, name: name))
             case let .answer(answer): try core.answer(answer, userID: getuid())
             case let .passAlert(id): core.passAlert(id)
-            case let .history(query): return .history(try store().hosts(query))
+            case let .history(query):
+                // As the filter's history has the traffic of a moment ago (it writes every two seconds).
+                writeHistory()
+                return .history(try store().hosts(query))
             case let .chart(query):
                 writeHistory()
                 if query.step < 60 { return .chart(recorder.recentChart(query)) }

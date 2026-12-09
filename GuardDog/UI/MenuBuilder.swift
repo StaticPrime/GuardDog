@@ -111,7 +111,7 @@ enum MenuBuilder {
     }
 
     private static func viewItems() -> [NSMenuItem] {
-        [
+        let pages: [NSMenuItem] = [
             item("Monitor", #selector(W.showMonitor(_:)), "1", symbol: "network"),
             item("Rules", #selector(W.showRules(_:)), "2", symbol: "list.bullet.rectangle"),
             item("To Review", #selector(W.showToReview(_:)), "3", symbol: "checkmark.shield"),
@@ -120,7 +120,9 @@ enum MenuBuilder {
             item("Clean Up", #selector(W.showCleanUp(_:)), "6", symbol: SidebarSymbols.cleanUp),
             item("DNS", #selector(W.showDNS(_:)), "7", symbol: SidebarSymbols.dns),
             .separator(),
-            item("Show Map", #selector(W.toggleMap(_:)), "m", [.command, .shift], symbol: "map"),
+        ]
+        let rest: [NSMenuItem] = [
+            .separator(),
             item("Show Log", #selector(W.toggleLog(_:)), "l", symbol: "list.bullet.rectangle.portrait"),
             groupByItem(),
             sortByItem(),
@@ -135,7 +137,46 @@ enum MenuBuilder {
             .separator(),
             item("Enter Full Screen", #selector(NSWindow.toggleFullScreen(_:)), "f", [.command, .control]),
         ]
+        return pages + layoutItems(keys: true) + rest
     }
+
+    /// View ▸ Map (⌃⌘1), Details (⌃⌘2) and Statistics (⌃⌘3): the Monitor's layouts. The menu bar's copy has the key
+    /// equivalents; the toolbar's View (as a menu, in a narrow window's overflow) doesn't, so no key equivalent is used
+    /// twice.
+    static func layoutItems(keys: Bool) -> [NSMenuItem] {
+        MonitorLayout.allCases.map { layout in
+            item(layout.title, layoutAction(layout), keys ? layoutKey(layout) : "", layoutModifiers, symbol: layout.symbol)
+        }
+    }
+
+    /// The toolbar's View as a menu.
+    static func layoutMenu() -> NSMenu {
+        let menu = NSMenu(title: "View")
+        layoutItems(keys: false).forEach(menu.addItem)
+        return menu
+    }
+
+    static func layoutAction(_ layout: MonitorLayout) -> Selector {
+        switch layout {
+        case .map: #selector(W.showMapLayout(_:))
+        case .details: #selector(W.showDetailsLayout(_:))
+        case .statistics: #selector(W.showStatisticsLayout(_:))
+        }
+    }
+
+    /// The layouts' keys, with ⌃⌘: ⌘1 to ⌘7 choose the pages, and ⌥⌘1 to ⌥⌘3 the modes.
+    static let layoutModifiers: NSEvent.ModifierFlags = [.command, .control]
+
+    static func layoutKey(_ layout: MonitorLayout) -> String {
+        switch layout {
+        case .map: "1"
+        case .details: "2"
+        case .statistics: "3"
+        }
+    }
+
+    /// A layout's shortcut as the menus show it ("⌃⌘1"), for tips and Keyboard Shortcuts.
+    static func layoutShortcut(_ layout: MonitorLayout) -> String { "⌃⌘" + layoutKey(layout) }
 
     /// ⌘= zooms in too, as ⌘+ is typed without ⇧ on many keyboards: an item that's never shown, for its key alone.
     private static func zoomInTwin() -> NSMenuItem {

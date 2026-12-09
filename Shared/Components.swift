@@ -144,7 +144,14 @@ final class SheetCloser {
 
     func close() {
         guard let window else { return }
-        if let parent = window.sheetParent { parent.endSheet(window) } else { window.close() }
+        if let parent = window.sheetParent {
+            parent.endSheet(window)
+        } else {
+            // A window of its own (a sheet with no window to hang from): closing it mustn't release it as well, as
+            // whoever made it still holds it.
+            window.isReleasedWhenClosed = false
+            window.close()
+        }
     }
 }
 

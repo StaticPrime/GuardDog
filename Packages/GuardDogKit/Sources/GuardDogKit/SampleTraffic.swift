@@ -109,20 +109,32 @@ public struct SampleTraffic: Sendable {
     ]
 
     /// Where the sample's addresses are, as a location database would say: they're set aside for examples, so the real
-    /// one knows nothing of them. The organizations are made up.
+    /// one knows nothing of them. The organizations are made up; the places are real towns and cities.
     public static let geo: [String: GeoInfo] = [
-        "192.0.2.10": GeoInfo(country: "US", asn: 64500, organization: "Example Hosting"),
-        "192.0.2.11": GeoInfo(country: "US", asn: 64501, organization: "Example CDN"),
-        "2001:db8::20": GeoInfo(country: "NL", asn: 64502, organization: "Example Video BV"),
-        "198.51.100.40": GeoInfo(country: "DE", asn: 64503, organization: "Example Web GmbH"),
-        "198.51.100.25": GeoInfo(country: "CH", asn: 64504, organization: "Example Mail AG"),
-        "198.51.100.26": GeoInfo(country: "CH", asn: 64504, organization: "Example Mail AG"),
-        "192.0.2.80": GeoInfo(country: "GB", asn: 64505, organization: "Example Networks Ltd"),
-        "203.0.113.50": GeoInfo(country: "US", asn: 64506, organization: "Example Updates"),
-        "203.0.113.90": GeoInfo(country: "US", asn: 64507, organization: "Example Code Hosting"),
-        "203.0.113.7": GeoInfo(country: "SG", asn: 64508, organization: "Example Cloud Pte"),
-        "192.0.2.66": GeoInfo(country: "US", asn: 64509, organization: "Example Ad Network"),
-        "198.51.100.60": GeoInfo(country: "SE", asn: 64510, organization: "Example VPN AB"),
+        "192.0.2.10": GeoInfo(country: "US", asn: 64500, organization: "Example Hosting",
+                              place: GeoPlace(city: "Ashburn", region: "Virginia", latitude: 39.0438, longitude: -77.4874)),
+        "192.0.2.11": GeoInfo(country: "US", asn: 64501, organization: "Example CDN",
+                              place: GeoPlace(city: "San Jose", region: "California", latitude: 37.3394, longitude: -121.895)),
+        "2001:db8::20": GeoInfo(country: "NL", asn: 64502, organization: "Example Video BV",
+                              place: GeoPlace(city: "Amsterdam", region: "North Holland", latitude: 52.374, longitude: 4.8897)),
+        "198.51.100.40": GeoInfo(country: "DE", asn: 64503, organization: "Example Web GmbH",
+                              place: GeoPlace(city: "Frankfurt am Main", region: "Hesse", latitude: 50.1109, longitude: 8.6821)),
+        "198.51.100.25": GeoInfo(country: "CH", asn: 64504, organization: "Example Mail AG",
+                              place: GeoPlace(city: "Zurich", region: "Zurich", latitude: 47.3769, longitude: 8.5417)),
+        "198.51.100.26": GeoInfo(country: "CH", asn: 64504, organization: "Example Mail AG",
+                              place: GeoPlace(city: "Zurich", region: "Zurich", latitude: 47.3769, longitude: 8.5417)),
+        "192.0.2.80": GeoInfo(country: "GB", asn: 64505, organization: "Example Networks Ltd",
+                              place: GeoPlace(city: "London", region: "England", latitude: 51.5074, longitude: -0.1278)),
+        "203.0.113.50": GeoInfo(country: "US", asn: 64506, organization: "Example Updates",
+                              place: GeoPlace(city: "Cupertino", region: "California", latitude: 37.323, longitude: -122.0322)),
+        "203.0.113.90": GeoInfo(country: "US", asn: 64507, organization: "Example Code Hosting",
+                              place: GeoPlace(city: "San Francisco", region: "California", latitude: 37.7749, longitude: -122.4194)),
+        "203.0.113.7": GeoInfo(country: "SG", asn: 64508, organization: "Example Cloud Pte",
+                              place: GeoPlace(city: "Singapore", region: "Singapore", latitude: 1.2897, longitude: 103.8501)),
+        "192.0.2.66": GeoInfo(country: "US", asn: 64509, organization: "Example Ad Network",
+                              place: GeoPlace(city: "New York", region: "New York", latitude: 40.7128, longitude: -74.006)),
+        "198.51.100.60": GeoInfo(country: "SE", asn: 64510, organization: "Example VPN AB",
+                              place: GeoPlace(city: "Stockholm", region: "Stockholm County", latitude: 59.3293, longitude: 18.0686)),
     ]
 
     /// Fills a history with the sample's traffic over the `days` before `now`: busier by day than by night, with the

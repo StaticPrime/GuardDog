@@ -426,8 +426,8 @@ final class AlertPanelController: NSWindowController {
 
 /// A borderless panel that can become key, for the keyboard.
 final class KeyablePanel: NSPanel {
-    /// Debug self-tests and snapshots run while the person types in other apps: their keys must not answer the test's
-    /// alerts.
+    /// Debug self-tests and snapshots run while the person works in other apps, under the alert floating in the corner:
+    /// their keys and clicks must not answer the test's alerts (the tests answer through the model).
     private static let isAutomated: Bool = {
         #if DEBUG
         UserDefaults.standard.bool(forKey: "GDSelfTest") || UserDefaults.standard.string(forKey: "GDSnapshot") != nil
@@ -447,6 +447,7 @@ final class KeyablePanel: NSPanel {
     /// Clicks and keys another program posted (GUI scripting, remote control) are dropped unless allowed: a program
     /// mustn't answer an alert for the person. Events from the keyboard, mouse or trackpad carry no posting process.
     override func sendEvent(_ event: NSEvent) {
+        if Self.isAutomated, Self.answers(event) { return }
         if Self.answers(event), Self.isSimulated(event), !acceptsSimulatedInput() {
             onSimulatedInput()
             return

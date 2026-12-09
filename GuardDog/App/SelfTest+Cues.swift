@@ -16,8 +16,14 @@ extension SelfTest {
         check("a Play Sound rule plays while GuardDog Helper isn’t running", await waitFor(10) { Chimes.shared.startedCount > before },
               "\(Chimes.shared.startedCount) of \(before)")
         app.settings.helper.playsSoundRules = false
-        try? await Task.sleep(for: .milliseconds(300))
-        let quiet = Chimes.shared.startedCount
+        // Sounds already on their way may still start (a busy Mac takes longer): from when a whole second passes
+        // without one, none may. Were the setting ignored, the sample's traffic would keep them coming.
+        var quiet = Chimes.shared.startedCount
+        for _ in 0..<10 {
+            try? await Task.sleep(for: .seconds(1))
+            if Chimes.shared.startedCount == quiet { break }
+            quiet = Chimes.shared.startedCount
+        }
         try? await Task.sleep(for: .seconds(3))
         check("turning sounds off in Settings ▸ Notifications stops them", Chimes.shared.startedCount == quiet,
               "\(Chimes.shared.startedCount - quiet) played")

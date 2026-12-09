@@ -8,13 +8,17 @@ import SwiftUI
 enum KeyboardShortcutsSheet {
     static let groups: [(String, [(String, String)])] = [
         ("Connections", [
+            ("Show the map, with the apps beside it", "⌃⌘1"), ("Show the details: the chart, the list and the log", "⌃⌘2"),
+            ("Show the statistics", "⌃⌘3"),
             ("Search apps, hosts, addresses and rules", "⌘F"), ("Open or close an app’s hosts", "→ / ←, or double-click"),
-            ("Copy the chosen host’s or app’s name", "⌘C"), ("Allow the chosen app or host", "⌥⌘A"),
-            ("Deny the chosen app or host", "⌥⌘D"), ("Show the rules for the chosen app", "⌘R"),
-            ("Focus the list on the chosen row", "⌥⌘F"), ("Show or hide the map", "⇧⌘M"), ("Show or hide the log", "⌘L"),
+            ("Add a row to those chosen, or take it away", "⌘-click"), ("Choose the rows between", "⇧-click"),
+            ("Copy the chosen rows’ names", "⌘C"), ("Allow the chosen rows", "⌥⌘A"),
+            ("Deny the chosen rows", "⌥⌘D"), ("Show the rules for the chosen app", "⌘R"),
+            ("Focus the list on the chosen row", "⌥⌘F"), ("Show or hide the log under the list", "⌘L"),
             ("Show the rules that decided the chosen row", "⌥⌘R"), ("List only what happens from now on, or everything again", "⌘K"),
             ("Show a shorter or a longer time on the chart", "⌘+ / ⌘−"), ("Go to the first or the last page of the chart", "⌘-click ‹ or ›"),
             ("Show the chart’s data per second", "Hold ⌥"), ("Zoom the map, then move it", "Pinch or ⌘-scroll, then drag"),
+            ("Zoom the map in or out, after clicking it", "+ / −"), ("Add a place on the map to those chosen, or take it out", "⌘-click or ⇧-click"),
         ]),
         ("Rules", [
             ("New rule", "⌘N"), ("Edit the chosen rule", "Return or double-click"), ("Delete the chosen rules", "Delete"),

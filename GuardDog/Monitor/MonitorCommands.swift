@@ -32,11 +32,21 @@ extension RuleActions {
         }
     }
 
+    /// The rules Reset deletes for several rows chosen at once: each row's, once.
+    func resetRules(for scopes: [MonitorSelection]) -> [Rule] {
+        var seen = Set<UUID>()
+        return scopes.flatMap { resetRules(for: $0) }.filter { seen.insert($0.id).inserted }
+    }
+
     /// Connection ▸ Reset…: after asking, deletes the rules about nothing but a row's connections, so GuardDog asks about
     /// them again.
     func reset(_ scope: MonitorSelection?) {
-        guard let scope else { return }
-        let rules = resetRules(for: scope)
+        reset(scope.map { [$0] } ?? [])
+    }
+
+    /// Reset… for every row chosen: the rules about nothing but any of them, after one question.
+    func reset(_ scopes: [MonitorSelection]) {
+        let rules = resetRules(for: scopes)
         guard !rules.isEmpty else { return }
         let alert = NSAlert()
         alert.messageText = rules.count == 1 ? "Reset the rule for these connections?" : "Reset the \(rules.count) rules for these connections?"

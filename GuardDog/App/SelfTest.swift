@@ -60,9 +60,17 @@ enum SelfTest {
         checkToolbar(controller)
         checkMenus()
         await checkSetup()
+        await checkSidebarStyles(app, controller)
+        await checkInspector(app, controller)
+        await checkLayouts(app, controller)
         await checkMonitor(app, controller)
         await checkSeeingMore(app, controller)
         await checkMonitorParity(app, controller)
+        await checkMap(app, controller)
+        checkPlaces(app)
+        await checkMyPlace(app, controller)
+        await checkStatistics(app, controller)
+        await checkChoosingSeveral(app, controller)
         await checkCapture(app, controller)
         await checkRules(app, controller)
         await checkAlert(app, controller)
@@ -76,6 +84,7 @@ enum SelfTest {
         await checkModes(delegate, app, controller)
         await checkWindows(app, controller)
         await checkPanel(delegate, app, controller)
+        await checkMapPanel(app, controller)
         await checkUninstall(app)
     }
 
@@ -84,9 +93,9 @@ enum SelfTest {
     private static func checkToolbar(_ controller: MainWindowController) {
         let identifiers = controller.window?.toolbar?.items.map(\.itemIdentifier.rawValue) ?? []
         typealias Item = MainWindowController.ToolbarItem
-        let expected = [NSToolbarItem.Identifier.toggleSidebar, .sidebarTrackingSeparator, Item.status, Item.mode, Item.profile, .flexibleSpace,
-                        Item.allow, Item.deny, Item.newRule, Item.search, .inspectorTrackingSeparator, Item.inspector].map(\.rawValue)
-        check("the toolbar has the sidebar button, the status, the mode, the profile, Allow, Deny, New Rule, search and the inspector button, in that order",
+        let expected = [NSToolbarItem.Identifier.sidebarTrackingSeparator, Item.sidebar, Item.status, Item.mode, Item.profile, Item.layout,
+                        .flexibleSpace, Item.allow, Item.deny, Item.newRule, Item.search, .inspectorTrackingSeparator, Item.inspector].map(\.rawValue)
+        check("the toolbar has the sidebar button, the status, the mode, the profile, the view, Allow, Deny, New Rule, search and the inspector button, in that order",
               identifiers == expected, identifiers.joined(separator: ", "))
         let labelled = controller.window?.toolbar?.items.filter { $0.view != nil || $0.action != nil }.allSatisfy { !$0.label.isEmpty } ?? false
         check("every toolbar item has a label", labelled)
@@ -120,7 +129,7 @@ enum SelfTest {
                              #selector(MainWindowController.showRules(_:)), #selector(MainWindowController.showToReview(_:)),
                              #selector(MainWindowController.setModeAsk(_:)), #selector(MainWindowController.setModeAllowSilently(_:)),
                              #selector(MainWindowController.setModeDenySilently(_:)), #selector(MainWindowController.toggleFilter(_:)),
-                             #selector(MainWindowController.filterOffForAWhile(_:)), #selector(MainWindowController.toggleMap(_:)),
+                             #selector(MainWindowController.filterOffForAWhile(_:)),
                              #selector(MainWindowController.toggleLog(_:)), #selector(MainWindowController.groupByApp(_:)),
                              #selector(MainWindowController.groupByDomain(_:)), #selector(MainWindowController.groupByCountry(_:)),
                              #selector(MainWindowController.focusOnSelection(_:)), #selector(MainWindowController.hideSelection(_:)),
@@ -179,6 +188,7 @@ enum SelfTest {
     // MARK: The Monitor
 
     private static func checkMonitor(_ app: AppModel, _ controller: MainWindowController) async {
+        await showLayout(.details, app, controller)
         let monitor = app.monitor
         check("the sample filter runs", await waitFor { app.setup.state.isRunning }, "\(app.setup.state)")
         let expectedApps = SampleTraffic.apps.count
@@ -187,8 +197,8 @@ enum SelfTest {
         let list = controller.content.list
         check("the list shows a row for each app", await waitFor { list.visibleRowCount == monitor.apps.count }, "\(list.visibleRowCount)")
         let sidebarRows = controller.sidebar.outlineView.numberOfRows
-        check("the sidebar lists All Connections, DNS, the five rules lists, Clean Up, the groups, blocklists, profiles and networks, and each app, under their headings",
-              sidebarRows == expectedApps + 15,
+        check("the sidebar lists All Connections, DNS, the five rules lists, Clean Up, the groups, blocklists, profiles and networks, under their headings, and no apps (the panel and the list have them)",
+              sidebarRows == 14,
               "\(sidebarRows)")
 
         let before = (monitor.revision, monitor.totals.received)
@@ -202,9 +212,15 @@ enum SelfTest {
             return
         }
         monitor.sidebar = .app(safari.id)
-        check("choosing an app in the sidebar shows only its connections, opened",
+        check("focusing on an app shows only its connections, opened",
               await waitFor { monitor.apps.map(\.id) == [safari.id] && list.visibleRowCount == 1 + (monitor.nodes.first?.children.count ?? 0) },
               "\(monitor.apps.count) apps, \(list.visibleRowCount) rows")
+        let sidebarOutline = controller.sidebar.outlineView
+        let allConnectionsChosen = await waitFor {
+            (sidebarOutline.item(atRow: sidebarOutline.selectedRow) as? SidebarController.Node)?.kind == .allConnections
+        }
+        check("…with All Connections still chosen in the sidebar, as the sidebar reloads", allConnectionsChosen && monitor.sidebar == .app(safari.id),
+              "\(monitor.sidebar)")
         monitor.sidebar = .allConnections
         check("All Connections shows every app again", await waitFor { monitor.apps.count == expectedApps })
 

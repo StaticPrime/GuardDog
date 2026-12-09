@@ -196,6 +196,8 @@ struct PanelWidgetFace: View {
             .background(RoundedRectangle(cornerRadius: 8, style: .continuous).fill(Theme.surface))
             .overlay(RoundedRectangle(cornerRadius: 8, style: .continuous).strokeBorder(Theme.divider))
             .accessibilityElement(children: .ignore)
+            // With no role of its own, the tile's value wouldn't be read.
+            .accessibilityAddTraits(.isStaticText)
             .accessibilityLabel(widget.kind.title)
             .accessibilityValue(spoken)
             .help(widget.kind.detail)

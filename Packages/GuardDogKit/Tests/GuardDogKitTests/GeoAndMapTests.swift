@@ -2,7 +2,7 @@ import Foundation
 import Testing
 @testable import GuardDogKit
 
-/// The offline location database and world map.
+/// The offline location database.
 struct GeoAndMapTests {
     static func database() throws -> GeoDatabase {
         var builder = GeoDatabaseBuilder()
@@ -51,6 +51,35 @@ struct GeoAndMapTests {
         #expect(throws: (any Error).self) { try GeoDatabase(data: data) }
     }
 
+    @Test("geo reads DB-IP's city list for its countries, and its country list too: catches a quoted name with a comma shifting the columns")
+    func dbipLists() throws {
+        let cities = """
+            0.0.0.0,0.255.255.255,ZZ,ZZ,,,0,0
+            1.0.0.0,1.0.0.255,OC,AU,Queensland,"South Brisbane",-27.4767,153.017
+            1.0.1.0,1.0.1.255,OC,AU,"New South Wales",Sydney,-33.8688,151.209
+            1.0.2.0,1.0.3.255,AS,JP,Saitama,"Misato, Saitama",35.8437,139.883
+            1.0.4.0,1.0.4.255,ZZ,ZZ,,,0,0
+            1.0.5.0,1.0.5.255,EU,CH,Zurich,Zürich,47.3769,8.5417
+            2001:db8::,2001:db8:ffff:ffff:ffff:ffff:ffff:ffff,EU,DE,Hesse,"Frankfurt am Main",50.1109,8.6821
+            """
+        var builder = GeoDatabaseBuilder()
+        #expect(builder.addDBIP(Data(cities.utf8)) == 7)
+        let geo = try GeoDatabase(data: builder.build())
+        #expect(geo.lookup("1.0.0.1") == GeoInfo(country: "AU") && geo.lookup("1.0.1.200") == GeoInfo(country: "AU"))
+        #expect(geo.lookup("1.0.3.255").country == "JP")
+        #expect(geo.lookup("1.0.4.1").isEmpty, "ZZ is no country")
+        #expect(geo.lookup("1.0.5.1").country == "CH")
+        #expect(geo.lookup("2001:db8:1::1").country == "DE")
+        // AU's two rows make one range: AU, JP, nothing, CH, nothing; then DE, nothing.
+        #expect(geo.rangeCount == 7)
+
+        let countries = "1.0.0.0,1.0.0.255,AU\n\"1.0.1.0\",\"1.0.1.255\",\"JP\"\n"
+        var countryBuilder = GeoDatabaseBuilder()
+        #expect(countryBuilder.addDBIP(Data(countries.utf8)) == 2)
+        let fromCountries = try GeoDatabase(data: countryBuilder.build())
+        #expect(fromCountries.lookup("1.0.0.1").country == "AU" && fromCountries.lookup("1.0.1.1").country == "JP")
+    }
+
     enum GeoDatabaseBuilderBox {
         static func built() throws -> Data {
             var builder = GeoDatabaseBuilder()
@@ -64,63 +93,5 @@ struct GeoAndMapTests {
         #expect(Countries.flag("fr") == "🇫🇷")
         #expect(Countries.flag("") == "" && Countries.flag("F1") == "")
         #expect(Countries.name("FR", locale: Locale(identifier: "en_US")) == "France")
-    }
-
-    @Test("the Equal Earth projection: the world's edges, and back again")
-    func projection() throws {
-        #expect(abs(EqualEarth.halfWidth - 2.7066) < 0.001)
-        #expect(abs(EqualEarth.halfHeight - 1.3173) < 0.001)
-        let centre = EqualEarth.unit(longitude: 0, latitude: 0)
-        #expect(abs(centre.x - 0.5) < 1e-9 && abs(centre.y - 0.5) < 1e-9)
-        let north = EqualEarth.unit(longitude: 0, latitude: 90)
-        #expect(abs(north.y) < 1e-9)
-        for (longitude, latitude) in [(2.35, 48.86), (-74.0, 40.7), (151.2, -33.9), (-179.0, -80.0)] {
-            let point = EqualEarth.unit(longitude: longitude, latitude: latitude)
-            let back = try #require(EqualEarth.inverse(unitX: point.x, unitY: point.y))
-            #expect(abs(back.longitude - longitude) < 1e-6 && abs(back.latitude - latitude) < 1e-6)
-        }
-        #expect(EqualEarth.inverse(unitX: 0.001, unitY: 0.001) == nil, "a corner is off the map")
-    }
-
-    static let naturalEarth = """
-        {"type":"FeatureCollection","features":[
-         {"type":"Feature","properties":{"ISO_A2_EH":"FR","NAME":"France","LABEL_X":2.55,"LABEL_Y":46.7},
-          "geometry":{"type":"MultiPolygon","coordinates":[[[[-1.0,43.0],[7.0,43.0],[7.0,50.0],[-1.0,50.0],[-1.0,43.0]]],
-            [[[8.5,41.4],[9.5,41.4],[9.5,43.0],[8.5,43.0],[8.5,41.4]]]]}},
-         {"type":"Feature","properties":{"ISO_A2_EH":"-99","NAME":"Nowhere","LABEL_X":0,"LABEL_Y":0},
-          "geometry":{"type":"Polygon","coordinates":[[[0,0],[1,0],[1,1],[0,0]]]}},
-         {"type":"Feature","properties":{"ISO_A2_EH":"AU","NAME":"Australia","LABEL_X":134.04,"LABEL_Y":-24.13},
-          "geometry":{"type":"Polygon","coordinates":[[[113.0,-39.0],[154.0,-39.0],[154.0,-11.0],[113.0,-11.0],[113.0,-39.0]]]}}
-        ]}
-        """
-
-    @Test("Natural Earth's countries become the map; a click finds the country under it")
-    func worldMap() throws {
-        let map = try WorldMap.fromNaturalEarth(Data(Self.naturalEarth.utf8))
-        #expect(map.countries.map(\.code) == ["AU", "FR"])
-        let france = try #require(map.country("FR"))
-        #expect(france.rings.count == 2 && france.label == [2.55, 46.7])
-        #expect(france.contains(longitude: 2.35, latitude: 48.86))
-        #expect(france.contains(longitude: 9.0, latitude: 42.0), "Corsica, its second outline")
-        #expect(!france.contains(longitude: 12.0, latitude: 48.0))
-        let paris = EqualEarth.unit(longitude: 2.35, latitude: 48.86)
-        #expect(map.country(atUnitX: paris.x, y: paris.y)?.code == "FR")
-        let sydney = EqualEarth.unit(longitude: 151.2, latitude: -33.9)
-        #expect(map.country(atUnitX: sydney.x, y: sydney.y)?.code == "AU")
-        #expect(map.country(atUnitX: 0.5, y: 0.5) == nil)
-        // It round-trips as GuardDog ships it.
-        let decoded = try WorldMap(data: JSONEncoder().encode(map))
-        #expect(decoded.countries.count == 2 && decoded.country("AU")?.rings.first?.count == 10)
-    }
-
-    @Test("small countries the coarse map leaves out come from a detailed one: catches Singapore drawing no line")
-    func filledIn() throws {
-        let coarse = try WorldMap.fromNaturalEarth(Data(Self.naturalEarth.utf8))
-        let singapore = WorldMap.Country(code: "SG", name: "Singapore", label: [103.8, 1.35], rings: [[103.6, 1.2, 104.0, 1.2, 104.0, 1.5, 103.6, 1.5]])
-        let detailedFrance = WorldMap.Country(code: "FR", name: "France", label: [0, 0], rings: [])
-        let filled = coarse.filledIn(from: WorldMap(countries: [singapore, detailedFrance]))
-        #expect(filled.countries.map(\.code) == ["AU", "FR", "SG"])
-        #expect(filled.country("FR")?.label == [2.55, 46.7], "the coarse map's countries stay as they were")
-        #expect(filled.country("SG")?.label == [103.8, 1.35])
     }
 }

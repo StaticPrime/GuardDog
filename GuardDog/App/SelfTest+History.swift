@@ -6,6 +6,7 @@ extension SelfTest {
     /// The Monitor's phase of seeing more: groupings, the filter bar, the chart, the history, the map, the log and hide
     /// rules, all with the sample traffic and the week of history the sample filter makes up.
     static func checkSeeingMore(_ app: AppModel, _ controller: MainWindowController) async {
+        await showLayout(.details, app, controller)
         let monitor = app.monitor
         let list = controller.content.list
 
@@ -39,11 +40,12 @@ extension SelfTest {
         check("-app:Safari leaves Safari out", await waitFor { !monitor.hosts.isEmpty && !monitor.apps.contains { $0.identity == SampleTraffic.safari } })
         monitor.search = ""
 
-        // The map's click narrows the list to a country, and clicking it again shows every country.
+        // A country in the inspector narrows the list to it, and asking again shows every country. (The map chooses
+        // places instead: SelfTest+Map.)
         monitor.toggleCountryFilter("DE")
-        check("clicking a country on the map searches for it", monitor.search == "country:de" && monitor.countryFilter == "DE", monitor.search)
+        check("listing only a country's connections searches for it", monitor.search == "country:de" && monitor.countryFilter == "DE", monitor.search)
         monitor.toggleCountryFilter("DE")
-        check("clicking it again shows every country", monitor.search.isEmpty, monitor.search)
+        check("asking again shows every country", monitor.search.isEmpty, monitor.search)
 
         // The chart, live: five minutes, five seconds a bar.
         monitor.page = .fiveMinutes
@@ -74,6 +76,8 @@ extension SelfTest {
         check("Now shows the live list again", await waitFor { !monitor.showsHistory })
 
         // The log, in the drawer, follows the selection.
+        app.settings.drawer = nil
+        _ = await waitFor { !monitor.logVisible }
         controller.toggleLog(nil)
         check("View ▸ Show Log opens the log", await waitFor { app.settings.drawer == .log && monitor.logVisible })
         check("the log lists connections", await waitFor(6) { !monitor.log.isEmpty }, "\(monitor.log.count)")
@@ -82,11 +86,10 @@ extension SelfTest {
             check("the log follows the selection", await waitFor(6) { !monitor.log.isEmpty && monitor.log.allSatisfy { $0.app.key == safari.id } })
             monitor.selection = nil
         }
-        controller.toggleMap(nil)
-        check("View ▸ Show Map shows the map in the drawer", await waitFor { app.settings.drawer == .map && !monitor.logVisible })
         check("the sample's addresses have places", monitor.hosts.contains { $0.geo?.country != nil })
-        controller.toggleMap(nil)
-        check("Hide Map closes the drawer", await waitFor { app.settings.drawer == nil })
+        controller.toggleLog(nil)
+        check("Hide Log closes the drawer", await waitFor { app.settings.drawer == nil && !monitor.logVisible })
+        controller.toggleLog(nil)
 
         // Hide rules: a hidden connection is decided but never listed or kept.
         if let host = monitor.hosts.first(where: { $0.direction == .outgoing }) {

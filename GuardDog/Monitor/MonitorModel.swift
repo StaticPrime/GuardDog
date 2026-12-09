@@ -146,12 +146,15 @@ enum ChartPage: String, CaseIterable, Hashable {
 @Observable
 @MainActor
 final class MonitorModel {
-    /// Every app, whatever the search: the sidebar's list.
+    /// Every app, whatever the search or the focus on one app.
     private(set) var allApps: [AppSummary] = []
-    /// The apps the list shows: the sidebar's choice, and what passes the filter.
+    /// The apps the list shows: all of them or the one focused on (`sidebar`), and what passes the filter.
     private(set) var apps: [AppSummary] = []
     /// The hosts the list shows, with where they are.
     private(set) var hosts: [HostSummary] = []
+    /// The hosts the map shows: those the list would show if no place were chosen on the map, so every place stays on
+    /// the map to be chosen.
+    private(set) var mapHosts: [HostSummary] = []
     /// The list's rows, arranged by `grouping`.
     private(set) var nodes: [TrafficNode] = []
     /// Changes whenever what's shown does, for the AppKit views to reload.
@@ -187,7 +190,17 @@ final class MonitorModel {
     /// traffic again.
     var showsNetworkExtensions = true { didSet { if showsNetworkExtensions != oldValue { filterChanged() } } }
     var sidebar: SidebarItem = .allConnections { didSet { if sidebar != oldValue { filterChanged() } } }
-    var selection: MonitorSelection? { didSet { if selection != oldValue { selectionChanged() } } }
+    /// The rows chosen in the lists (the Map view's and Details'), in the lists' order: the inspector, the chart, the
+    /// log, the map and the statistics show what they cover together. None chosen: everything shown.
+    var selections: [MonitorSelection] = [] { didSet { if selections != oldValue { selectionChanged() } } }
+
+    /// The row chosen, while just one is; nil with none or several. Setting it chooses that row alone, or none.
+    var selection: MonitorSelection? {
+        get { selections.count == 1 ? selections[0] : nil }
+        set { selections = newValue.map { [$0] } ?? [] }
+    }
+    /// The places chosen on the map (their `MapLocation` keys): only their hosts are listed. Empty: every place.
+    var mapPlaces: Set<String> = [] { didSet { if mapPlaces != oldValue { filterChanged() } } }
     /// The rules chosen in the Rules list.
     var ruleSelection: Set<UUID> = []
     /// The app whose rules the Rules list shows alone (its key), when it's focused on one.
@@ -236,7 +249,7 @@ final class MonitorModel {
     /// Set while the page, its end and the range change together, so what's shown is worked out once.
     @ObservationIgnored private var holdsTimeChanges = false
 
-    init(geo: GeoLookup = GeoLookup(database: nil, map: nil)) {
+    init(geo: GeoLookup = GeoLookup(database: nil)) {
         self.geo = geo
         let timer = Timer(timeInterval: 1, repeats: true) { [weak self] _ in
             MainActor.assumeIsolated { self?.tick() }
@@ -450,7 +463,7 @@ final class MonitorModel {
             }
             refreshSoon(immediately: true)
             // The chart's and the log's scope come from the hosts listed, which have just come.
-            if selection != nil || !search.isEmpty || isFiltered || sidebar != .allConnections {
+            if !selections.isEmpty || !search.isEmpty || isFiltered || sidebar != .allConnections {
                 reloadChart()
                 reloadLog()
             }
@@ -461,8 +474,8 @@ final class MonitorModel {
     /// no host at all (as while the history loads), which the history would read as everything.
     private var chosenScope: HistoryScope? {
         let scope: HistoryScope
-        if let selection {
-            scope = selection.historyScope(hosts)
+        if !selections.isEmpty {
+            scope = selections.historyScope(hosts)
         } else if !search.isEmpty || isFiltered || sidebar != .allConnections {
             scope = HistoryScope(hosts: hosts.map(\.key))
         } else {
@@ -505,8 +518,8 @@ final class MonitorModel {
         let shown = Set(hosts.map(\.id))
         let filtered = !search.isEmpty || isFiltered || sidebar != .allConnections
         var scope = HistoryScope.everything
-        if let selection {
-            scope = selection.historyScope(hosts)
+        if !selections.isEmpty {
+            scope = selections.historyScope(hosts)
             if scope.isEverything {
                 log = []
                 return
@@ -549,7 +562,9 @@ final class MonitorModel {
         let filter = MonitorFilter(search: SearchQuery(search), direction: direction, verdict: verdict, showLocalNetwork: showsLocalNetwork,
                                    showOtherUsers: showsOtherUsers, currentUser: getuid(), showNetworkExtensions: showsNetworkExtensions,
                                    networkExtensions: networkExtensions)
-        hosts = filter.apply(scoped, identities: identities, needsReview: needsReview, tells: verdict == .told ? tellingRules() : { _ in false })
+        mapHosts = filter.apply(scoped, identities: identities, needsReview: needsReview, tells: verdict == .told ? tellingRules() : { _ in false })
+        let places = mapPlaces
+        hosts = places.isEmpty ? mapHosts : mapHosts.filter { $0.mapLocation.map { places.contains($0.key) } ?? false }
         apps = AppSummary.build(hosts, identities: identities, order: order)
         let identities = identities
         nodes = TrafficTree.build(hosts, grouping: grouping, order: order) { identities[$0]?.displayName ?? $0 }
@@ -561,9 +576,14 @@ final class MonitorModel {
         }
         updateRates(liveHosts, now: now)
         // (Not while the history loads: what's chosen may well be in it.)
-        if !isLoadingHistory, let selection, !hosts.contains(where: selection.contains), selection.host != nil || selection.country == nil {
-            // What was chosen isn't listed any more.
-            if case .app = sidebar, selection.isSingleApp {} else { self.selection = nil }
+        if !isLoadingHistory, !selections.isEmpty {
+            // What was chosen and isn't listed any more stops being chosen (but not the app focused on).
+            let kept = selections.filter { selection in
+                if hosts.contains(where: selection.contains) || (selection.host == nil && selection.country != nil) { return true }
+                if case .app = sidebar, selection.isSingleApp { return true }
+                return false
+            }
+            if kept != selections { selections = kept }
         }
         revision += 1
     }
@@ -647,12 +667,50 @@ final class MonitorModel {
         hosts.filter(scope.contains)
     }
 
-    /// The node for a scope, wherever it is in the list.
+    /// The hosts listed that are in any of the scopes; for none, every host listed.
+    func hosts(inAny scopes: [TrafficScope]) -> [HostSummary] {
+        scopes.isEmpty ? hosts : hosts.filter { host in scopes.contains { $0.contains(host) } }
+    }
+
+    /// What a row chosen is called, for the header and the inspector: an app's name; a host's, a domain's or a group's,
+    /// with its app's after it ("example.com · Safari"); a country's.
+    func title(of selection: MonitorSelection) -> String {
+        let appName = selection.app.map { key in identity(key)?.displayName ?? app(key)?.identity.displayName ?? "Unknown" }
+        let part: String
+        if let id = selection.host {
+            part = host(id).map { DomainName.unicode($0.name) } ?? "A host"
+        } else if let domain = selection.domain {
+            part = DomainName.unicode(domain)
+        } else if let group = selection.group {
+            part = group.title
+        } else if let country = selection.country {
+            part = country.isEmpty ? "No Known Place" : Countries.name(country)
+        } else {
+            return appName ?? "Everything"
+        }
+        return appName.map { "\(part) · \($0)" } ?? part
+    }
+
+    /// The rows chosen, in words: one's name, two names, or the first and how many more.
+    var selectionsTitle: String? {
+        switch selections.count {
+        case 0: nil
+        case 1: title(of: selections[0])
+        case 2: "\(title(of: selections[0])) and \(title(of: selections[1]))"
+        default: "\(title(of: selections[0])) and \(selections.count - 1) more"
+        }
+    }
+
+    /// The node for a scope, wherever it is in the list. An app chosen in the Map view's panel while the list is
+    /// arranged by domain or country (where the list has no row for the app alone): its node, made as the list by app
+    /// would make it.
     func node(for scope: TrafficScope) -> TrafficNode? {
         for node in nodes {
             if let found = node.flattened().first(where: { $0.scope == scope }) { return found }
         }
-        return nil
+        guard scope.isSingleApp, grouping != .app else { return nil }
+        let identities = identities
+        return TrafficTree.build(hosts(in: scope), grouping: .app, order: order) { identities[$0]?.displayName ?? $0 }.first
     }
 
     /// The live connections behind a scope (since From Now, when it's on), newest first: for the inspector.

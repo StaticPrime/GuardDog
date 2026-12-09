@@ -39,8 +39,8 @@ final class AppSettings {
         didSet { defaults.set(rateUnit.rawValue, forKey: Keys.rateUnit) }
     }
 
-    /// Where the map's lines start: a place chosen on the map (longitude, latitude), else the country set in macOS's
-    /// Language & Region settings. Choosing a place turns Use Location Services off.
+    /// Where the map's lines start: a place chosen on the map, or a country's middle chosen in Settings (longitude,
+    /// latitude); nil finds this Mac by its public address (Automatic). Choosing a place turns Use Location Services off.
     var myLocation: [Double]? {
         didSet {
             defaults.set(myLocation, forKey: Keys.myLocation)
@@ -51,21 +51,84 @@ final class AppSettings {
     /// Where Location Services says the Mac is, as GuardDog Helper last heard (Use Location Services).
     private(set) var servicesLocation: ServicesLocation.Standing = .waiting
 
-    /// Where the map's lines start: where Location Services says the Mac is while Use Location Services is on and it
-    /// has said, else the place chosen on the map (nil: the country set in macOS).
-    var mapLocation: [Double]? {
-        if helper.usesLocationServices, case let .located(place) = servicesLocation { return place.pair }
-        return myLocation
+    /// Where this Mac's public address puts it, for My location ▸ Automatic, as `MyPlace` last found. A place found is
+    /// kept (its point and names, never the address), so the map starts there the next time GuardDog opens; an answer
+    /// that places nothing forgets it.
+    var publicPlace: MyPlace.Standing {
+        didSet {
+            switch publicPlace {
+            case let .found(place): defaults.set(try? JSONEncoder().encode(place), forKey: Keys.publicPlace)
+            case .unknown: defaults.removeObject(forKey: Keys.publicPlace)
+            case .notLooked, .looking: break
+            }
+        }
     }
 
-    /// Whether the drawer under the list (the map or the log) is open, and which it shows.
+    /// Where the map's lines start, and what put them there: where Location Services says the Mac is while Use Location
+    /// Services is on and it has said, else the place chosen on the map or the country chosen in Settings, else where
+    /// this Mac's public address puts it, else the middle of the country set in macOS's Language & Region settings.
+    var mapHome: MapHome? {
+        var services: CoarseLocation?
+        if helper.usesLocationServices, case let .located(place) = servicesLocation { services = place }
+        return MapHome.resolve(locationServices: services, chosen: myLocation, publicPlace: publicPlace.place,
+                               region: Locale.current.region?.identifier)
+    }
+
+    /// Where the map's lines start, as longitude and latitude (`mapHome`); nil for the country set in macOS.
+    var mapLocation: [Double]? {
+        guard let home = mapHome, home.source != .region else { return nil }
+        return [home.longitude, home.latitude]
+    }
+
+    /// Whether the log under the Details list is open: open until someone closes it.
     var drawer: DrawerTab? {
-        didSet { defaults.set(drawer?.rawValue, forKey: Keys.drawer) }
+        didSet { defaults.set(drawer?.rawValue ?? Self.closedDrawer, forKey: Keys.drawer) }
+    }
+
+    /// What the Monitor's main area shows for connections: the map, the details (chart, list and drawer) or the
+    /// statistics. The map until someone chooses otherwise.
+    var monitorLayout: MonitorLayout {
+        didSet { defaults.set(monitorLayout.rawValue, forKey: Keys.monitorLayout) }
+    }
+
+    /// What `drawer` is kept as while the drawer is closed, so a closed drawer stays closed.
+    private static let closedDrawer = "closed"
+
+    /// How the map is drawn: Apple Maps' standard look, a muted one, or satellite pictures with the names on them.
+    var mapStyle: MapStyle {
+        didSet { defaults.set(mapStyle.rawValue, forKey: Keys.mapStyle) }
+    }
+
+    /// How far back the Monitor's Statistics look: the last 24 hours until someone chooses otherwise.
+    var statisticsRange: StatisticsRange {
+        didSet { defaults.set(statisticsRange.rawValue, forKey: Keys.statisticsRange) }
     }
 
     /// Whether the main window floats above other apps' windows (Window ▸ Float on Top).
     var floatsOnTop: Bool {
         didSet { defaults.set(floatsOnTop, forKey: Keys.floatsOnTop) }
+    }
+
+    /// How the main window's sidebar shows: its icons alone, in a narrow rail (until someone chooses otherwise), or its
+    /// icons with their names and counts. The toolbar's Sidebar button switches between them.
+    var sidebarStyle: SidebarStyle {
+        didSet { defaults.set(sidebarStyle.rawValue, forKey: Keys.sidebarStyle) }
+    }
+
+    /// How wide the full sidebar was, so it comes back as wide after the rail.
+    var sidebarWidth: Double {
+        didSet { defaults.set(sidebarWidth, forKey: Keys.sidebarWidth) }
+    }
+
+    /// Whether View ▸ Hide Sidebar hid the sidebar: it stays hidden the next time GuardDog opens, until it's shown again.
+    var sidebarHidden: Bool {
+        didSet { defaults.set(sidebarHidden, forKey: Keys.sidebarHidden) }
+    }
+
+    /// Whether the inspector is open: closed until someone opens it, then open or closed as it was left, the next time
+    /// GuardDog opens too.
+    var inspectorShown: Bool {
+        didSet { defaults.set(inspectorShown, forKey: Keys.inspectorShown) }
     }
 
     /// How GuardDog Helper shows itself and what it tells people about: kept where the helper reads it.
@@ -85,8 +148,16 @@ final class AppSettings {
         static let meterStyle = "MonitorMeterStyle"
         static let rateUnit = "MonitorRateUnit"
         static let myLocation = "MonitorMyLocation"
+        static let publicPlace = "MonitorPublicPlace"
         static let drawer = "MonitorDrawer"
+        static let monitorLayout = "MonitorLayout"
+        static let mapStyle = "MonitorMapStyle"
+        static let statisticsRange = "MonitorStatisticsRange"
         static let floatsOnTop = "MainWindowFloatsOnTop"
+        static let sidebarStyle = "MainWindowSidebarStyle"
+        static let sidebarWidth = "MainWindowSidebarWidth"
+        static let sidebarHidden = "MainWindowSidebarHidden"
+        static let inspectorShown = "MainWindowInspectorShown"
     }
 
     /// `helperDefaults`: where GuardDog Helper's preferences are kept, if not the defaults the app and the helper share.
@@ -101,8 +172,19 @@ final class AppSettings {
         meterStyle = defaults.string(forKey: Keys.meterStyle).flatMap(MeterStyle.init) ?? .rate
         rateUnit = defaults.string(forKey: Keys.rateUnit).flatMap(RateUnit.init) ?? .bytes
         myLocation = (defaults.array(forKey: Keys.myLocation) as? [Double]).flatMap { $0.count == 2 ? $0 : nil }
-        drawer = defaults.string(forKey: Keys.drawer).flatMap(DrawerTab.init)
+        publicPlace = defaults.data(forKey: Keys.publicPlace).flatMap { try? JSONDecoder().decode(PublicPlace.self, from: $0) }
+            .map { .found($0) } ?? .notLooked
+        // Never set: open. Closed: "closed", which isn't a tab. A drawer left at the map (before the map had a view of its
+        // own) opens at the log.
+        drawer = defaults.string(forKey: Keys.drawer) == Self.closedDrawer ? nil : DrawerTab.log
+        monitorLayout = defaults.string(forKey: Keys.monitorLayout).flatMap(MonitorLayout.init) ?? MonitorLayout.map
+        mapStyle = defaults.string(forKey: Keys.mapStyle).flatMap(MapStyle.init) ?? MapStyle.standard
+        statisticsRange = defaults.string(forKey: Keys.statisticsRange).flatMap(StatisticsRange.init) ?? StatisticsRange.day
         floatsOnTop = defaults.bool(forKey: Keys.floatsOnTop)
+        sidebarStyle = defaults.string(forKey: Keys.sidebarStyle).flatMap(SidebarStyle.init) ?? SidebarStyle.minimized
+        sidebarWidth = defaults.object(forKey: Keys.sidebarWidth) as? Double ?? Double(SidebarController.initialWidth)
+        sidebarHidden = defaults.bool(forKey: Keys.sidebarHidden)
+        inspectorShown = defaults.bool(forKey: Keys.inspectorShown)
         servicesLocation = ServicesLocation.load(from: self.helperDefaults)
         DistributedNotificationCenter.default().addObserver(forName: ServicesLocation.changedNotification, object: nil, queue: .main) { [weak self] _ in
             MainActor.assumeIsolated {
@@ -167,14 +249,43 @@ enum RateUnit: String, CaseIterable {
     }
 }
 
-/// The drawer under the Monitor's list.
-enum DrawerTab: String, CaseIterable {
-    case map, log
+/// What the Monitor's main area shows while the sidebar shows connections.
+enum MonitorLayout: String, CaseIterable {
+    /// The map, with the apps and their connections beside it.
+    case map
+    /// The chart, the list of apps and connections, and the log under it.
+    case details
+    /// Charts of the traffic and what was decided.
+    case statistics
 
     var title: String {
         switch self {
         case .map: "Map"
-        case .log: "Log"
+        case .details: "Details"
+        case .statistics: "Statistics"
         }
     }
+
+    var symbol: String {
+        switch self {
+        case .map: "map"
+        case .details: "list.bullet.below.rectangle"
+        case .statistics: "chart.bar.xaxis"
+        }
+    }
+}
+
+/// The main window's sidebar: its icons alone, or its icons with their names.
+enum SidebarStyle: String, CaseIterable {
+    /// A narrow rail of icons, each named in its tooltip.
+    case minimized
+    /// The icons with their names and counts.
+    case full
+}
+
+/// The drawer under the Details list: the log. (The map has a view of its own.)
+enum DrawerTab: String, CaseIterable {
+    case log
+
+    var title: String { "Log" }
 }

@@ -134,6 +134,26 @@ struct MonitorQueryTests {
         #expect(hosts.filter(TrafficScope(group: .localNetwork).contains).map(\.name) == ["192.168.1.30"])
     }
 
+    @Test("several rows chosen: the apps chosen whole, and the other rows' hosts; catches a host counted twice with its app")
+    func severalScopes() {
+        let (hosts, _) = Self.hosts()
+        let terminal = TrafficScope.app(Fixtures.terminal.key)
+        let examples = TrafficScope(app: Fixtures.safari.key, domain: "example.com")
+        let both = [terminal, examples].historyScope(hosts)
+        #expect(both.apps == [Fixtures.terminal.key])
+        #expect(both.hosts.map(\.name).sorted() == ["static.example.com", "www.example.com"])
+        // A host of Terminal's, chosen with Terminal itself, is already in it.
+        let api = hosts.first { $0.name == "api.example.com" }!
+        let withHost = [terminal, .host(app: Fixtures.terminal.key, host: api.id)].historyScope(hosts)
+        #expect(withHost == HistoryScope(apps: [Fixtures.terminal.key]))
+        // One scope says what it says alone; none says nothing.
+        #expect([examples].historyScope(hosts) == examples.historyScope(hosts))
+        #expect([TrafficScope]().historyScope(hosts).isEverything)
+        // The hosts in any of them, each once.
+        let covered = hosts.filter { host in [terminal, examples, .host(app: Fixtures.terminal.key, host: api.id)].contains { $0.contains(host) } }
+        #expect(covered.map(\.name).sorted() == ["api.example.com", "static.example.com", "www.example.com"])
+    }
+
     @Test("a host from the history reads like a live one")
     func fromHistory() {
         let key = HostKey(app: Fixtures.safari.key, direction: .outgoing, name: "www.example.com")
@@ -142,5 +162,26 @@ struct MonitorQueryTests {
                                            ruleIDs: [], firstSeen: Self.t0, lastActivity: Self.t0 + 1))
         #expect(host.id == key.id && host.domain == "example.com" && host.scope == .internet)
         #expect(host.verdicts.allowed == 3 && host.verdicts.denied == 2 && host.openConnections == 0)
+    }
+
+    @Test("city: matches a host's town or city, or its region: catches places left out of the search")
+    func cityScope() {
+        let (hosts, identities) = Self.hosts()
+        let places = ["203.0.113.5": GeoPlace(city: "Paris", region: "Île-de-France", latitude: 48.8566, longitude: 2.3522),
+                      "198.51.100.7": GeoPlace(city: "London", region: "England", latitude: 51.5074, longitude: -0.1278)]
+        let placed = hosts.map { host in
+            var host = host
+            if let address = host.internetAddress { host.geo?.place = places[address] }
+            return host
+        }
+        func found(_ text: String) -> [String] {
+            MonitorFilter(search: SearchQuery(text)).apply(placed, identities: identities).map(\.name).sorted()
+        }
+        #expect(found("city:london") == ["news.example.co.uk"])
+        #expect(found("city:england") == ["news.example.co.uk"], "its region")
+        #expect(found(#"city:"Île-de""#) == ["www.example.com"])
+        #expect(found("city:berlin").isEmpty)
+        #expect(found("paris") == ["www.example.com"], "a word without a scope looks at places too")
+        #expect(!found("-city:paris").contains("www.example.com"))
     }
 }

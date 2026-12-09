@@ -156,7 +156,7 @@ struct ConnectionLogView: View {
     }
 }
 
-/// The drawer under the list: the map or the log.
+/// The drawer under the list: the log.
 struct MonitorDrawer: View {
     let monitor: MonitorModel
     let settings: AppSettings
@@ -164,10 +164,10 @@ struct MonitorDrawer: View {
 
     var body: some View {
         VStack(spacing: 0) {
-            switch settings.drawer {
-            case .map?: WorldMapView(monitor: monitor, settings: settings)
-            case .log?: ConnectionLogView(monitor: monitor, actions: actions)
-            case nil: Color.clear
+            if settings.drawer == .log {
+                ConnectionLogView(monitor: monitor, actions: actions)
+            } else {
+                Color.clear
             }
         }
         .overlay(alignment: .top) { Rectangle().fill(Theme.divider).frame(height: 1) }

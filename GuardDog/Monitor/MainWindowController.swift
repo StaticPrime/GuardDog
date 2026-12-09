@@ -2,23 +2,26 @@ import AppKit
 import GuardDogKit
 import SwiftUI
 
-/// GuardDog's window: the sidebar (All Connections, the rules, then each app), the connections or the rules beside it,
-/// and the inspector on the right, under a unified toolbar. Until the network filter runs, the setup takes their place.
+/// GuardDog's window: the sidebar (All Connections, DNS and the rules), the connections (on the map, in detail or as
+/// statistics, as the toolbar's View chooses) or the rules beside it, and the inspector on the right, under a unified
+/// toolbar. Until the network filter runs, the setup takes their place.
 final class MainWindowController: NSWindowController, NSWindowDelegate, NSToolbarDelegate, NSMenuItemValidation, NSToolbarItemValidation {
     let app: AppModel
     let split = NSSplitViewController()
     let sidebar: SidebarController
+    let sidebarItem: NSSplitViewItem
     let content: MonitorContentController
     let inspectorItem: NSSplitViewItem
 
     static let frameAutosaveName = "GuardDogMainWindow"
     static let splitAutosaveName = "GuardDogMainSplit"
     /// Named anew when the toolbar's items change, so a toolbar saved before shows the new ones.
-    static let toolbarIdentifier = "GuardDogMainToolbar"
+    static let toolbarIdentifier = "GuardDogToolbar"
 
     init(app: AppModel) {
         self.app = app
         sidebar = SidebarController(monitor: app.monitor, state: app.state, actions: app.actions)
+        sidebarItem = NSSplitViewItem(sidebarWithViewController: sidebar)
         content = MonitorContentController(app: app)
         let inspectorHost = NSHostingController(rootView: InspectorView(app: app))
         inspectorHost.sizingOptions = []
@@ -38,9 +41,8 @@ final class MainWindowController: NSWindowController, NSWindowDelegate, NSToolba
         super.init(window: window)
         window.delegate = self
 
-        let sidebarItem = NSSplitViewItem(sidebarWithViewController: sidebar)
-        sidebarItem.minimumThickness = 200
-        sidebarItem.maximumThickness = 420
+        sidebarItem.minimumThickness = SidebarController.fullWidths.lowerBound
+        sidebarItem.maximumThickness = SidebarController.fullWidths.upperBound
         sidebarItem.canCollapse = true
         split.addSplitViewItem(sidebarItem)
         let contentItem = NSSplitViewItem(viewController: content)
@@ -52,9 +54,14 @@ final class MainWindowController: NSWindowController, NSWindowDelegate, NSToolba
         window.setContentSize(NSSize(width: 1280, height: 820))
         if !Self.remembersLayout || UserDefaults.standard.object(forKey: "NSSplitView Subview Frames " + Self.splitAutosaveName) == nil {
             split.splitView.layoutSubtreeIfNeeded()
-            split.splitView.setPosition(240, ofDividerAt: 0)
+            split.splitView.setPosition(SidebarController.initialWidth, ofDividerAt: 0)
             split.splitView.setPosition(1280 - 300, ofDividerAt: 1)
         }
+        // The sidebar as it was last time: the rail of icons (at first) or the full sidebar, hidden or not; and the
+        // inspector, closed at first, then open or closed as it was left.
+        applySidebarStyle(restoringWidth: false)
+        if app.settings.sidebarHidden { sidebarItem.isCollapsed = true }
+        if !app.settings.inspectorShown { inspectorItem.isCollapsed = true }
 
         let toolbar = NSToolbar(identifier: Self.toolbarIdentifier)
         toolbar.delegate = self
@@ -77,11 +84,26 @@ final class MainWindowController: NSWindowController, NSWindowDelegate, NSToolba
             _ = controller.app.state.library.profiles
             _ = controller.app.monitor.sidebar
         }, changed: { controller in controller.updateSubtitle() })
-        // The map and Focus on This change the search: the field shows it.
+        // Focus on This, the inspector's lines and links change the search: the field shows it.
         follow(self, read: { _ = $0.app.monitor.search }, changed: { controller in
             guard let field = controller.searchField, field.stringValue != controller.app.monitor.search else { return }
             field.stringValue = controller.app.monitor.search
         })
+        // The toolbar's View shows the layout on screen, and the connections shown last are kept to go back to.
+        lastConnections = app.monitor.sidebar.isRules ? .allConnections : app.monitor.sidebar
+        follow(self, read: { controller in
+            _ = controller.app.monitor.sidebar
+            _ = controller.app.settings.monitorLayout
+        }, changed: { controller in
+            if !controller.app.monitor.sidebar.isRules { controller.lastConnections = controller.app.monitor.sidebar }
+            controller.updateLayoutControl()
+        })
+        follow(self, read: { _ = $0.app.settings.sidebarStyle }, changed: { $0.applySidebarStyle() })
+        // A sidebar hidden and an inspector opened or closed: kept for next time.
+        NotificationCenter.default.addObserver(forName: NSSplitView.didResizeSubviewsNotification, object: split.splitView,
+                                               queue: .main) { [weak self] _ in
+            MainActor.assumeIsolated { self?.panesResized() }
+        }
         updateSubtitle()
     }
 
@@ -113,6 +135,7 @@ final class MainWindowController: NSWindowController, NSWindowDelegate, NSToolba
             window.subtitle = app.setup.state.title
         }
         updateModeItem()
+        updateLayoutControl()
         window.toolbar?.validateVisibleItems()
     }
 
@@ -129,9 +152,11 @@ final class MainWindowController: NSWindowController, NSWindowDelegate, NSToolba
     // MARK: Toolbar
 
     enum ToolbarItem {
+        static let sidebar = NSToolbarItem.Identifier("SidebarStyle")
         static let status = NSToolbarItem.Identifier("FilterStatus")
         static let mode = NSToolbarItem.Identifier("Mode")
         static let profile = NSToolbarItem.Identifier("Profile")
+        static let layout = NSToolbarItem.Identifier("Layout")
         static let allow = NSToolbarItem.Identifier("Allow")
         static let deny = NSToolbarItem.Identifier("Deny")
         static let newRule = NSToolbarItem.Identifier("NewRule")
@@ -140,8 +165,8 @@ final class MainWindowController: NSWindowController, NSWindowDelegate, NSToolba
     }
 
     func toolbarDefaultItemIdentifiers(_ toolbar: NSToolbar) -> [NSToolbarItem.Identifier] {
-        [.toggleSidebar, .sidebarTrackingSeparator, ToolbarItem.status, ToolbarItem.mode, ToolbarItem.profile, .flexibleSpace, ToolbarItem.allow,
-         ToolbarItem.deny, ToolbarItem.newRule, ToolbarItem.search, .inspectorTrackingSeparator, ToolbarItem.inspector]
+        [.sidebarTrackingSeparator, ToolbarItem.sidebar, ToolbarItem.status, ToolbarItem.mode, ToolbarItem.profile, ToolbarItem.layout, .flexibleSpace,
+         ToolbarItem.allow, ToolbarItem.deny, ToolbarItem.newRule, ToolbarItem.search, .inspectorTrackingSeparator, ToolbarItem.inspector]
     }
 
     func toolbarAllowedItemIdentifiers(_ toolbar: NSToolbar) -> [NSToolbarItem.Identifier] {
@@ -151,6 +176,20 @@ final class MainWindowController: NSWindowController, NSWindowDelegate, NSToolba
     func toolbar(_ toolbar: NSToolbar, itemForItemIdentifier identifier: NSToolbarItem.Identifier,
                  willBeInsertedIntoToolbar flag: Bool) -> NSToolbarItem? {
         switch identifier {
+        case ToolbarItem.sidebar:
+            // At the start of the window's own part of the toolbar, beside the rail, which has room for nothing more.
+            let item = NSToolbarItem(itemIdentifier: identifier)
+            item.label = "Sidebar"
+            item.paletteLabel = "Sidebar"
+            item.image = NSImage(systemSymbolName: "sidebar.left", accessibilityDescription: "Sidebar")
+            item.target = self
+            item.action = #selector(toggleSidebarStyle(_:))
+            item.isBordered = true
+            item.isNavigational = true
+            item.visibilityPriority = .high
+            sidebarToolbarItem = item
+            updateSidebarItem()
+            return item
         case ToolbarItem.status:
             let item = NSToolbarItem(itemIdentifier: identifier)
             item.label = "Filter"
@@ -184,6 +223,26 @@ final class MainWindowController: NSWindowController, NSWindowDelegate, NSToolba
             item.visibilityPriority = .low
             profileItem = item
             updateModeItem()
+            return item
+        case ToolbarItem.layout:
+            let item = NSToolbarItem(itemIdentifier: identifier)
+            item.label = "View"
+            item.paletteLabel = "View"
+            let layouts = MonitorLayout.allCases
+            let images = layouts.map { NSImage(systemSymbolName: $0.symbol, accessibilityDescription: $0.title) ?? NSImage() }
+            let control = NSSegmentedControl(images: images, trackingMode: .selectOne, target: self, action: #selector(chooseLayout(_:)))
+            for (index, layout) in layouts.enumerated() {
+                control.setToolTip("\(layout.title) (\(MenuBuilder.layoutShortcut(layout)))", forSegment: index)
+            }
+            control.setAccessibilityLabel("View")
+            item.view = control
+            // In a narrow window's overflow menu, and with text only: the layouts as a menu.
+            let menuItem = NSMenuItem(title: "View", action: nil, keyEquivalent: "")
+            menuItem.submenu = MenuBuilder.layoutMenu()
+            item.menuFormRepresentation = menuItem
+            item.visibilityPriority = .high
+            layoutControl = control
+            updateLayoutControl()
             return item
         case ToolbarItem.allow, ToolbarItem.deny:
             let allow = identifier == ToolbarItem.allow
@@ -237,7 +296,19 @@ final class MainWindowController: NSWindowController, NSWindowDelegate, NSToolba
     }
 
     private(set) weak var modeItem: NSMenuToolbarItem?
+    private(set) weak var sidebarToolbarItem: NSToolbarItem?
     private(set) weak var profileItem: NSMenuToolbarItem?
+    /// The toolbar's View: a segment for each layout.
+    private(set) weak var layoutControl: NSSegmentedControl?
+
+    /// The toolbar's View shows the layout on screen (no segment while the rules or the setup show), and is turned off
+    /// while the layouts can't be chosen, as their menu items are.
+    private func updateLayoutControl() {
+        guard let layoutControl else { return }
+        layoutControl.isEnabled = canPerform(#selector(showMapLayout(_:)))
+        let shown = layoutShown.flatMap { MonitorLayout.allCases.firstIndex(of: $0) } ?? -1
+        if layoutControl.selectedSegment != shown { layoutControl.selectedSegment = shown }
+    }
 
     /// The Mode item shows the mode (the profile's, when it sets one), or that the filter is off; the Profile item, the
     /// profile that's on.
@@ -259,22 +330,27 @@ final class MainWindowController: NSWindowController, NSWindowDelegate, NSToolba
 
     private var actions: RuleActions { app.actions }
 
-    /// The selection the Monitor's commands act on.
+    /// The selection the Monitor's commands act on, when one row is chosen.
     private var monitorSelection: MonitorSelection? {
         app.monitor.sidebar.isRules ? nil : app.monitor.selection
     }
 
+    /// Every row chosen, for the commands that act on several at once: Allow, Deny, Reset, Hide and Remove from List.
+    private var monitorSelections: [MonitorSelection] {
+        app.monitor.sidebar.isRules ? [] : app.monitor.selections
+    }
+
     /// Connection ▸ Allow (⌥⌘A) and the toolbar's Allow.
-    @objc func allowSelection(_ sender: Any?) { actions.decide(monitorSelection, .allow) }
+    @objc func allowSelection(_ sender: Any?) { actions.decide(monitorSelections, .allow) }
     /// Connection ▸ Deny (⌥⌘D) and the toolbar's Deny.
-    @objc func denySelection(_ sender: Any?) { actions.decide(monitorSelection, .deny) }
-    @objc func allowSelectionForAWhile(_ sender: Any?) { actions.decide(monitorSelection, .allow, duration: 300) }
-    @objc func denySelectionForAWhile(_ sender: Any?) { actions.decide(monitorSelection, .deny, duration: 300) }
+    @objc func denySelection(_ sender: Any?) { actions.decide(monitorSelections, .deny) }
+    @objc func allowSelectionForAWhile(_ sender: Any?) { actions.decide(monitorSelections, .allow, duration: 300) }
+    @objc func denySelectionForAWhile(_ sender: Any?) { actions.decide(monitorSelections, .deny, duration: 300) }
     /// Connection ▸ Allow and Deny for 1 Hour and Until Logout, as the list's context menu has them.
-    @objc func allowSelectionForAnHour(_ sender: Any?) { actions.decide(monitorSelection, .allow, duration: 3_600) }
-    @objc func denySelectionForAnHour(_ sender: Any?) { actions.decide(monitorSelection, .deny, duration: 3_600) }
-    @objc func allowSelectionUntilLogout(_ sender: Any?) { actions.decideUntilLogout(monitorSelection, .allow) }
-    @objc func denySelectionUntilLogout(_ sender: Any?) { actions.decideUntilLogout(monitorSelection, .deny) }
+    @objc func allowSelectionForAnHour(_ sender: Any?) { actions.decide(monitorSelections, .allow, duration: 3_600) }
+    @objc func denySelectionForAnHour(_ sender: Any?) { actions.decide(monitorSelections, .deny, duration: 3_600) }
+    @objc func allowSelectionUntilLogout(_ sender: Any?) { actions.decideUntilLogout(monitorSelections, .allow) }
+    @objc func denySelectionUntilLogout(_ sender: Any?) { actions.decideUntilLogout(monitorSelections, .deny) }
 
     /// The row chosen in the list, for Connection ▸ Copy and Show in Finder.
     private var selectedNode: TrafficNode? { monitorSelection.flatMap { app.monitor.node(for: $0) } }
@@ -353,7 +429,7 @@ final class MainWindowController: NSWindowController, NSWindowDelegate, NSToolba
     }
 
     /// Connection ▸ Reset…: the rules about nothing but what's chosen deleted, after asking, so GuardDog asks again.
-    @objc func resetSelection(_ sender: Any?) { actions.reset(monitorSelection) }
+    @objc func resetSelection(_ sender: Any?) { actions.reset(monitorSelections) }
 
     /// Connection ▸ Show in Blocklist: the list with the entry that denied what's chosen.
     @objc func showSelectionInBlocklist(_ sender: Any?) {
@@ -365,16 +441,10 @@ final class MainWindowController: NSWindowController, NSWindowDelegate, NSToolba
     @objc func focusOnSelection(_ sender: Any?) { content.list.focusOnSelection() }
 
     /// Connection ▸ Hide Connections…: a hide rule for what's chosen.
-    @objc func hideSelection(_ sender: Any?) {
-        guard let selection = monitorSelection else { return }
-        actions.hide(selection)
-    }
+    @objc func hideSelection(_ sender: Any?) { actions.hide(monitorSelections) }
 
     /// Connection ▸ Remove from List…: what's chosen, and its history, forgotten.
-    @objc func removeSelectionFromList(_ sender: Any?) {
-        guard let selection = monitorSelection else { return }
-        actions.removeFromList(selection)
-    }
+    @objc func removeSelectionFromList(_ sender: Any?) { actions.removeFromList(monitorSelections) }
 
     /// A search to run, sent by a view (an `NSString`).
     @objc func searchFor(_ sender: Any?) {
@@ -383,13 +453,50 @@ final class MainWindowController: NSWindowController, NSWindowDelegate, NSToolba
         setSearch(text)
     }
 
-    /// View ▸ Map (⇧⌘M) and Log (⌘L): the drawer under the list.
-    @objc func toggleMap(_ sender: Any?) { toggleDrawer(.map) }
+    // MARK: Layouts
+
+    /// The layout the connections are shown in; none while the rules or the setup show.
+    var layoutShown: MonitorLayout? { content.layoutShown }
+
+    /// The connections the sidebar showed last (All Connections or an app), to go back to from a rules page.
+    private(set) var lastConnections: SidebarItem = .allConnections
+
+    /// View ▸ Map (⌃⌘1), Details (⌃⌘2) and Statistics (⌃⌘3).
+    @objc func showMapLayout(_ sender: Any?) { showLayout(.map) }
+    @objc func showDetailsLayout(_ sender: Any?) { showLayout(.details) }
+    @objc func showStatisticsLayout(_ sender: Any?) { showLayout(.statistics) }
+
+    /// The toolbar's View: the segment clicked.
+    @objc func chooseLayout(_ sender: NSSegmentedControl) {
+        let layouts = MonitorLayout.allCases
+        guard layouts.indices.contains(sender.selectedSegment) else { return }
+        showLayout(layouts[sender.selectedSegment])
+    }
+
+    /// The connections in a layout. From a rules page, the connections shown last: the app chosen last while it's still
+    /// listed, else All Connections.
+    func showLayout(_ layout: MonitorLayout) {
+        if app.monitor.sidebar.isRules {
+            if case let .app(id) = lastConnections, app.monitor.allApps.contains(where: { $0.id == id }) {
+                app.monitor.sidebar = lastConnections
+            } else {
+                app.monitor.sidebar = .allConnections
+            }
+        }
+        if app.settings.monitorLayout != layout { app.settings.monitorLayout = layout }
+    }
+
+    /// View ▸ Show Log (⌘L): the drawer under the Details layout's list. In Details it opens and closes it; from the Map
+    /// or Statistics layout or a rules page, it shows Details with the log open.
     @objc func toggleLog(_ sender: Any?) { toggleDrawer(.log) }
 
     private func toggleDrawer(_ tab: DrawerTab) {
-        if app.monitor.sidebar.isRules { app.monitor.sidebar = .allConnections }
-        app.settings.drawer = app.settings.drawer == tab ? nil : tab
+        if layoutShown == .details {
+            app.settings.drawer = app.settings.drawer == tab ? nil : tab
+        } else {
+            showLayout(.details)
+            app.settings.drawer = tab
+        }
     }
 
     /// View ▸ Group By ▸ App, Domain, Country.
@@ -465,6 +572,72 @@ final class MainWindowController: NSWindowController, NSWindowDelegate, NSToolba
         ModeChoiceSheet.show(over: window, state: app.state, actions: actions, isSample: app.isSample)
     }
 
+    // MARK: The sidebar
+
+    /// The toolbar's Sidebar button steps through the sidebar's three looks in turn: the full sidebar, only its icons (the
+    /// rail), then hidden, and the full sidebar again. GuardDog opens next time as it was left. View ▸ Hide Sidebar (⌃⌘S)
+    /// hides it and shows it again as it was. Each step is at once, so a quick second click takes the next one.
+    @objc func toggleSidebarStyle(_ sender: Any?) {
+        if sidebarItem.isCollapsed {
+            if app.settings.sidebarStyle == .minimized {
+                // Hidden from the rail: the full sidebar, as wide as it was.
+                app.settings.sidebarStyle = .full
+                sidebarItem.isCollapsed = false
+                applySidebarStyle()
+            } else {
+                sidebarItem.isCollapsed = false
+            }
+        } else if app.settings.sidebarStyle == .full {
+            app.settings.sidebarStyle = .minimized
+            applySidebarStyle()
+        } else {
+            sidebarItem.isCollapsed = true
+        }
+    }
+
+    /// The sidebar as its style says: the rail at its one width, or the full sidebar as wide as it was before the rail.
+    /// Without `restoringWidth`, the width the window opens with stands, as wide as last time (as narrow, for the rail).
+    func applySidebarStyle(restoringWidth: Bool = true) {
+        let minimized = app.settings.sidebarStyle == .minimized
+        let widths = minimized ? SidebarController.railWidth...SidebarController.railWidth : SidebarController.fullWidths
+        guard sidebar.isMinimized != minimized || sidebarItem.minimumThickness != widths.lowerBound
+                || sidebarItem.maximumThickness != widths.upperBound else { return }
+        let width = sidebar.view.frame.width
+        if minimized, !sidebar.isMinimized, !sidebarItem.isCollapsed, SidebarController.fullWidths.contains(width) {
+            app.settings.sidebarWidth = Double(width)
+        }
+        sidebar.isMinimized = minimized
+        // The limits move so they never cross: down from the full sidebar's, up from the rail's.
+        if minimized {
+            sidebarItem.minimumThickness = widths.lowerBound
+            sidebarItem.maximumThickness = widths.upperBound
+        } else {
+            sidebarItem.maximumThickness = widths.upperBound
+            sidebarItem.minimumThickness = widths.lowerBound
+        }
+        if restoringWidth, !sidebarItem.isCollapsed {
+            let wanted = min(max(CGFloat(app.settings.sidebarWidth), widths.lowerBound), widths.upperBound)
+            split.splitView.layoutSubtreeIfNeeded()
+            split.splitView.setPosition(wanted, ofDividerAt: 0)
+        }
+        updateSidebarItem()
+    }
+
+    /// Whether the sidebar is hidden and the inspector open, kept for the next time GuardDog opens.
+    private func panesResized() {
+        let hidden = sidebarItem.isCollapsed
+        if app.settings.sidebarHidden != hidden { app.settings.sidebarHidden = hidden }
+        let inspectorShown = !inspectorItem.isCollapsed
+        if app.settings.inspectorShown != inspectorShown { app.settings.inspectorShown = inspectorShown }
+        updateSidebarItem()
+    }
+
+    /// The toolbar's Sidebar button says what it does next.
+    private func updateSidebarItem() {
+        sidebarToolbarItem?.toolTip = sidebarItem.isCollapsed ? "Show the Full Sidebar"
+            : app.settings.sidebarStyle == .minimized ? "Hide the Sidebar" : "Show Only the Sidebar’s Icons"
+    }
+
     /// View ▸ Show Inspector (⌃⌘I) and the toolbar's Inspector button.
     @objc func toggleInspector(_ sender: Any?) {
         inspectorItem.animator().isCollapsed.toggle()
@@ -505,8 +678,7 @@ final class MainWindowController: NSWindowController, NSWindowDelegate, NSToolba
         case #selector(allowSelection(_:)), #selector(denySelection(_:)), #selector(allowSelectionForAWhile(_:)), #selector(denySelectionForAWhile(_:)),
              #selector(allowSelectionForAnHour(_:)), #selector(denySelectionForAnHour(_:)), #selector(allowSelectionUntilLogout(_:)),
              #selector(denySelectionUntilLogout(_:)):
-            guard running, let selection = monitorSelection else { return false }
-            return actions.rule(for: selection, action: .allow, duration: nil) != nil
+            return running && !actions.rules(for: monitorSelections, action: .allow, duration: nil).isEmpty
         case #selector(copySelectionDomain(_:)):
             return selectedDomain != nil
         case #selector(copySelectionAddresses(_:)):
@@ -514,8 +686,7 @@ final class MainWindowController: NSWindowController, NSWindowDelegate, NSToolba
         case #selector(copySelectionPath(_:)), #selector(showSelectionInFinder(_:)):
             return selectedProgram != nil
         case #selector(hideSelection(_:)):
-            guard running, let selection = monitorSelection else { return false }
-            return actions.rule(for: selection, action: .hide, duration: nil) != nil
+            return running && !actions.rules(for: monitorSelections, action: .hide, duration: nil).isEmpty
         case #selector(showRulesForSelection(_:)):
             return running && monitorSelection?.app != nil
         case #selector(showRecentlyUsedRulesForSelection(_:)):
@@ -523,7 +694,7 @@ final class MainWindowController: NSWindowController, NSWindowDelegate, NSToolba
         case #selector(deleteRuleForSelection(_:)):
             return running && selectedNode.map { !actions.decidingRules($0.verdicts).isEmpty } == true
         case #selector(resetSelection(_:)):
-            return running && monitorSelection.map { !actions.resetRules(for: $0).isEmpty } == true
+            return running && !actions.resetRules(for: monitorSelections).isEmpty
         case #selector(showSelectionInBlocklist(_:)):
             return running && selectedNode?.verdicts.entries.isEmpty == false
         case #selector(toggleFromNow(_:)):
@@ -537,9 +708,11 @@ final class MainWindowController: NSWindowController, NSWindowDelegate, NSToolba
         case #selector(focusOnSelection(_:)):
             return monitorSelection != nil && monitorSelection?.group == nil
         case #selector(removeSelectionFromList(_:)):
-            return running && monitorSelection != nil
-        case #selector(toggleMap(_:)), #selector(toggleLog(_:)), #selector(groupByApp(_:)), #selector(groupByDomain(_:)),
+            return running && !monitorSelections.isEmpty
+        case #selector(toggleLog(_:)), #selector(groupByApp(_:)), #selector(groupByDomain(_:)),
              #selector(groupByCountry(_:)), #selector(sortConnections(_:)), #selector(searchFor(_:)):
+            return app.setup.state.isRunning
+        case #selector(showMapLayout(_:)), #selector(showDetailsLayout(_:)), #selector(showStatisticsLayout(_:)):
             return app.setup.state.isRunning
         case #selector(setModeAsk(_:)), #selector(setModeAllowSilently(_:)), #selector(setModeDenySilently(_:)):
             // While a profile sets the mode, it's the profile's to change.
@@ -586,8 +759,11 @@ final class MainWindowController: NSWindowController, NSWindowDelegate, NSToolba
         case #selector(showMonitor(_:)): menuItem.state = app.monitor.sidebar.isRules ? .off : .on
         case #selector(showRules(_:)): menuItem.state = app.monitor.sidebar == .rules(.all) ? .on : .off
         case #selector(showToReview(_:)): menuItem.state = app.monitor.sidebar == .rules(.toReview) ? .on : .off
-        case #selector(toggleMap(_:)): menuItem.title = app.settings.drawer == .map ? "Hide Map" : "Show Map"
-        case #selector(toggleLog(_:)): menuItem.title = app.settings.drawer == .log ? "Hide Log" : "Show Log"
+        // Hide only while the drawer is on screen; elsewhere they show it.
+        case #selector(toggleLog(_:)): menuItem.title = layoutShown == .details && app.settings.drawer == .log ? "Hide Log" : "Show Log"
+        case #selector(showMapLayout(_:)): menuItem.state = layoutShown == .map ? .on : .off
+        case #selector(showDetailsLayout(_:)): menuItem.state = layoutShown == .details ? .on : .off
+        case #selector(showStatisticsLayout(_:)): menuItem.state = layoutShown == .statistics ? .on : .off
         case #selector(groupByApp(_:)): menuItem.state = app.monitor.grouping == .app ? .on : .off
         case #selector(groupByDomain(_:)): menuItem.state = app.monitor.grouping == .domain ? .on : .off
         case #selector(groupByCountry(_:)): menuItem.state = app.monitor.grouping == .country ? .on : .off

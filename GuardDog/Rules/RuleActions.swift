@@ -161,41 +161,81 @@ final class RuleActions {
         }
     }
 
+    /// The rules for several rows chosen at once: each row's (see `rule(for:action:duration:)`), less those another of
+    /// them already covers: a host's, when its app or its domain is chosen too, and a second rule the same as one made.
+    func rules(for selections: [MonitorSelection], action: RuleAction, duration: TimeInterval?) -> [Rule] {
+        let made = selections.compactMap { rule(for: $0, action: action, duration: duration) }
+        return made.indices.filter { index in
+            !made.indices.contains { other in
+                other != index && RuleMaintenance.covers(made[other], made[index])
+                    && (!RuleMaintenance.covers(made[index], made[other]) || other < index)
+            }
+        }.map { made[$0] }
+    }
+
     /// Allow or Deny on what's chosen in the Monitor: forever, or for a while.
     func decide(_ selection: MonitorSelection?, _ action: RuleAction, duration: TimeInterval? = nil) {
-        guard let selection, let rule = rule(for: selection, action: action, duration: duration) else { return }
-        run("The rule couldn’t be made.") { try await self.state.add([rule]) }
+        decide(selection.map { [$0] } ?? [], action, duration: duration)
+    }
+
+    /// Allow or Deny on every row chosen: a rule each, made together.
+    func decide(_ selections: [MonitorSelection], _ action: RuleAction, duration: TimeInterval? = nil) {
+        let rules = rules(for: selections, action: action, duration: duration)
+        guard !rules.isEmpty else { return }
+        run(rules.count == 1 ? "The rule couldn’t be made." : "The rules couldn’t be made.") { try await self.state.add(rules) }
     }
 
     /// Allow or Deny until the person logs out.
     func decideUntilLogout(_ selection: MonitorSelection?, _ action: RuleAction) {
-        guard let selection, var rule = rule(for: selection, action: action, duration: nil) else { return }
+        decideUntilLogout(selection.map { [$0] } ?? [], action)
+    }
+
+    /// Allow or Deny until the person logs out, for every row chosen.
+    func decideUntilLogout(_ selections: [MonitorSelection], _ action: RuleAction) {
         // The filter fills in this login session and this boot.
-        rule.lifetime = .untilLogout(LoginSession(userID: getuid(), sessionID: ""), bootSession: "")
-        run("The rule couldn’t be made.") { try await self.state.add([rule]) }
+        let rules = rules(for: selections, action: action, duration: nil).map { rule in
+            var rule = rule
+            rule.lifetime = .untilLogout(LoginSession(userID: getuid(), sessionID: ""), bootSession: "")
+            return rule
+        }
+        guard !rules.isEmpty else { return }
+        run(rules.count == 1 ? "The rule couldn’t be made." : "The rules couldn’t be made.") { try await self.state.add(rules) }
     }
 
     /// Connection ▸ Hide Connections…: after asking, a Hide rule for what's chosen, so its connections are left out of
     /// the Monitor and the history from now on.
     func hide(_ selection: MonitorSelection?) {
-        guard let selection, let rule = rule(for: selection, action: .hide, duration: nil) else { return }
+        hide(selection.map { [$0] } ?? [])
+    }
+
+    /// Hide Connections… for every row chosen: one question, a rule each.
+    func hide(_ selections: [MonitorSelection]) {
+        let rules = rules(for: selections, action: .hide, duration: nil)
+        guard let first = rules.first else { return }
         let alert = NSAlert()
         alert.messageText = "Hide these connections?"
+        let seeAgain = rules.count == 1 ? "To see them again, delete or turn off the rule: \(first.sentence)."
+            : "To see them again, delete or turn off the \(rules.count) Hide rules this makes, listed in Rules."
         alert.informativeText = "From now on, connections like these aren’t listed and their history isn’t kept. They’re still decided by your rules. "
-            + "To see them again, delete or turn off the rule: \(rule.sentence)."
+            + seeAgain
         alert.addButton(withTitle: "Hide")
         alert.addButton(withTitle: "Cancel")
         confirm(alert) { [weak self] in
-            self?.run("The connections couldn’t be hidden.") { try await self?.state.add([rule]) }
+            self?.run("The connections couldn’t be hidden.") { try await self?.state.add(rules) }
         }
     }
 
     /// Connection ▸ Remove from List…: after asking, deletes the history of what's chosen.
     func removeFromList(_ selection: MonitorSelection?) {
-        guard let selection else { return }
-        let hosts = app.monitor.hosts(in: selection)
+        removeFromList(selection.map { [$0] } ?? [])
+    }
+
+    /// Remove from List… for every row chosen: one question, and the history of all they cover deleted.
+    func removeFromList(_ selections: [MonitorSelection]) {
+        guard !selections.isEmpty else { return }
+        let hosts = app.monitor.hosts(inAny: selections)
         guard !hosts.isEmpty else { return }
-        let scope = selection.historyScope(hosts)
+        let scope = selections.historyScope(hosts)
         let alert = NSAlert()
         alert.messageText = hosts.count == 1 ? "Remove \(DomainName.unicode(hosts[0].name)) from the list?" : "Remove \(hosts.count) hosts from the list?"
         alert.informativeText = "Their history is deleted: their traffic, their connections and where they were reached. Connections still open stay listed until they close."

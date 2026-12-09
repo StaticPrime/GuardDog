@@ -49,69 +49,60 @@ struct MonitorSettings: View {
                     Text("Use Location Services")
                     Text(servicesLocationText)
                 }
-                let countries = mapCountries
-                if countries.isEmpty {
-                    LabeledContent("My location", value: locationText)
-                    if app.settings.myLocation != nil {
-                        HStack {
-                            Spacer()
-                            Button("Use My Region’s Country") { app.settings.myLocation = nil }
-                        }
-                    }
-                } else {
-                    // A country can be chosen here as well as on the map, which needs a pointer.
-                    Picker("My location", selection: Binding(get: { locationChoice(countries) }, set: { choose($0, countries) })) {
-                        Text(regionTitle).tag(Self.regionChoice)
-                        if locationChoice(countries) == Self.placeChoice { Text(locationText).tag(Self.placeChoice) }
-                        Divider()
-                        ForEach(countries, id: \.code) { Text(Countries.name($0.code)).tag($0.code) }
-                    }
-                    .disabled(app.settings.helper.usesLocationServices)
+                // A country can be chosen here as well as on the map, which needs a pointer.
+                Picker(selection: Binding(get: { Self.choice(for: app.settings.myLocation) }, set: { choose($0) })) {
+                    Text("Automatic").tag(Self.automaticChoice)
+                    if Self.choice(for: app.settings.myLocation) == Self.placeChoice { Text(locationText).tag(Self.placeChoice) }
+                    Divider()
+                    ForEach(Self.countries, id: \.self) { Text(Countries.name($0)).tag($0) }
+                } label: {
+                    Text("My location")
+                    if let automaticText { Text(automaticText) }
+                }
+                .disabled(app.settings.helper.usesLocationServices)
+                Picker("Map style", selection: $appSettings.mapStyle) {
+                    ForEach(MapStyle.allCases, id: \.self) { Text($0.title).tag($0) }
                 }
             } header: {
                 Text("Map")
             } footer: {
-                Text("The map’s lines start where you are: the country set in System Settings ▸ General ▸ Language & Region, a country you choose here, or a place you choose by Control-clicking the map. Where servers are comes from a database inside GuardDog, so nothing is looked up online. With Location Services, GuardDog Helper asks macOS where this Mac is, rounds it to a tenth of a degree (about a town) and keeps it on this Mac.")
+                Text("The map’s lines start where you are. Automatic finds this Mac’s public address on the Mac itself, or asks its router for it (with UPnP, NAT-PMP or PCP, on your local network), and never asks a server on the internet. GuardDog’s own databases give the address’s town or city, and only that place is kept. When the address isn’t known, the lines start in the country set in System Settings ▸ General ▸ Language & Region. You can choose a country here instead, or a place by Control-clicking the map. Where servers are comes from the same databases, so no address is looked up online. The map itself comes from Apple Maps, which learns only the part of the world it shows. With Location Services, GuardDog Helper asks macOS where this Mac is, rounds it to a tenth of a degree (about a town) and keeps it on this Mac.")
                     .font(.gd(11.5))
                     .foregroundStyle(.secondary)
             }
         }
         .formStyle(.grouped)
         .frame(width: 520)
+        // Where this Mac is is checked again, if it wasn't lately.
+        .onAppear { app.myPlace.refresh() }
     }
 
-    private static let regionChoice = ""
-    private static let placeChoice = "place"
+    /// My location ▸ Automatic: this Mac's public address places it.
+    static let automaticChoice = ""
+    static let placeChoice = "place"
 
-    /// The map's countries, by name, each once.
-    private var mapCountries: [WorldMap.Country] {
-        var seen = Set<String>()
-        return (app.monitor.geo.map?.countries ?? [])
-            .filter { $0.code.count == 2 && $0.label.count == 2 && seen.insert($0.code).inserted }
-            .sorted { Countries.name($0.code).localizedStandardCompare(Countries.name($1.code)) == .orderedAscending }
+    /// Every country the map knows the middle of, by name.
+    static let countries: [String] = CountryCenters.all.keys.sorted {
+        Countries.name($0).localizedStandardCompare(Countries.name($1)) == .orderedAscending
     }
 
-    private var regionTitle: String {
-        Locale.current.region.map { "My region’s country (\(Countries.name($0.identifier)))" } ?? "My region’s country"
+    /// The picker's choice for a location: Automatic, a country chosen here (its middle), or a place chosen on the map.
+    static func choice(for place: [Double]?) -> String {
+        guard let place, place.count == 2 else { return automaticChoice }
+        return countries.first { middle(of: $0) == place } ?? placeChoice
     }
 
-    /// The region's country, a country chosen here (its middle), or a place chosen on the map.
-    private func locationChoice(_ countries: [WorldMap.Country]) -> String {
-        guard let place = app.settings.myLocation, place.count == 2 else { return Self.regionChoice }
-        return countries.first { Self.middle(of: $0) == place }?.code ?? Self.placeChoice
-    }
-
-    private func choose(_ choice: String, _ countries: [WorldMap.Country]) {
+    private func choose(_ choice: String) {
         switch choice {
-        case Self.regionChoice: app.settings.myLocation = nil
+        case Self.automaticChoice: app.settings.myLocation = nil
         case Self.placeChoice: break
-        default: app.settings.myLocation = countries.first { $0.code == choice }.map(Self.middle)
+        default: app.settings.myLocation = Self.middle(of: choice)
         }
     }
 
-    /// Where a country's lines start: where its name goes on the map, as a place chosen on the map is kept.
-    private static func middle(of country: WorldMap.Country) -> [Double] {
-        country.label.map { ($0 * 100).rounded() / 100 }
+    /// Where a country's lines start, as [longitude, latitude], rounded the way a place chosen on the map is.
+    static func middle(of country: String) -> [Double]? {
+        CountryCenters.center(country).map { [($0.longitude * 100).rounded() / 100, ($0.latitude * 100).rounded() / 100] }
     }
 
     /// What Location Services said, while it's used for the map.
@@ -123,23 +114,53 @@ struct MonitorSettings: View {
         case .notAllowed:
             return "GuardDog Helper isn’t allowed to use Location Services. You can allow it in System Settings ▸ Privacy & Security ▸ Location Services."
         case let .located(place):
-            let unit = EqualEarth.unit(longitude: place.longitude, latitude: place.latitude)
-            let country = app.monitor.geo.map?.country(atUnitX: unit.x, y: unit.y).map { Countries.name($0.code) }
-            let latitude = place.latitude, longitude = place.longitude
-            let coordinates = String(format: "%.1f°%@, %.1f°%@", abs(latitude), latitude >= 0 ? "N" : "S", abs(longitude), longitude >= 0 ? "E" : "W")
-            return "Now: " + (country.map { "\($0) (\(coordinates))" } ?? coordinates)
+            return "Now: " + Self.coordinates(longitude: place.longitude, latitude: place.latitude)
+        }
+    }
+
+    /// Where Automatic puts this Mac, or why it can't, while Automatic is what places it.
+    private var automaticText: String? {
+        switch app.settings.mapHome?.source {
+        case .publicAddress?, .region?, nil: Self.automaticText(app.settings.publicPlace)
+        case .locationServices?, .chosen?: nil
+        }
+    }
+
+    /// "Zurich, Switzerland, from this Mac’s public address.", or why the address doesn't place this Mac, and where the
+    /// lines start instead.
+    static func automaticText(_ standing: MyPlace.Standing, region: String? = Locale.current.region?.identifier) -> String {
+        let country = region.flatMap { CountryCenters.center($0) == nil ? nil : Countries.name($0) }
+        let instead = country.map { "The lines start from your region’s country, \($0)." }
+            ?? "Choose a country here, or a place on the map, for the lines to start from."
+        switch standing {
+        case let .found(place):
+            return place.title + ", from this Mac’s public address" + (place.isCountryOnly ? " (the town isn’t known)." : ".")
+        case .notLooked:
+            return instead
+        case .looking:
+            return "Looking for this Mac’s public address. "
+                + (country.map { "Until it’s found, the lines start from your region’s country, \($0)." } ?? instead)
+        case .unknown(.offline):
+            return "Not known while this Mac is offline. " + instead
+        case .unknown(.noAnswer):
+            return "Not known: this Mac has no public address of its own, and its router doesn’t give its address (routers can, with UPnP or NAT-PMP turned on). " + instead
+        case .unknown(.behindAnother):
+            return "Not known: this Mac’s router is behind another router, or shares its provider’s address. " + instead
+        case .unknown(.notInDatabase):
+            return "Not known: GuardDog’s location database doesn’t place this Mac’s public address. " + instead
         }
     }
 
     private var locationText: String {
         if let place = app.settings.myLocation, place.count == 2 {
-            let longitude = place[0], latitude = place[1]
-            let unit = EqualEarth.unit(longitude: longitude, latitude: latitude)
-            let country = app.monitor.geo.map?.country(atUnitX: unit.x, y: unit.y).map { Countries.name($0.code) }
-            let coordinates = String(format: "%.1f°%@, %.1f°%@", abs(latitude), latitude >= 0 ? "N" : "S", abs(longitude), longitude >= 0 ? "E" : "W")
-            return country.map { "\($0) (\(coordinates))" } ?? coordinates
+            return Self.coordinates(longitude: place[0], latitude: place[1]) + " (chosen on the map)"
         }
         if let region = Locale.current.region?.identifier { return Countries.name(region) + " (your region)" }
         return "Not set"
+    }
+
+    /// "47.37°N, 8.54°E".
+    static func coordinates(longitude: Double, latitude: Double) -> String {
+        String(format: "%.2f°%@, %.2f°%@", abs(latitude), latitude >= 0 ? "N" : "S", abs(longitude), longitude >= 0 ? "E" : "W")
     }
 }

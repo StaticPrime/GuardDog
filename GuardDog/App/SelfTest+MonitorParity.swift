@@ -4,14 +4,15 @@ import GuardDogKit
 
 /// The Monitor's finer points: Float on Top, From Now, the 10-minute chart and its zooming, Sort By ▸ Denied, the rows'
 /// badges, the network extensions' switch, Sound or Notification, Delete Rule and Reset, Show Recently Used Rules, Show in
-/// Blocklist, the log's lines, the map's zoom, and what the inspector reads (Code ID, continent, the developer's note).
-/// Everything changed is put back.
+/// Blocklist, the log's lines, and what the inspector reads (Code ID, continent, the developer's note). Everything
+/// changed is put back. (The map's zoom: SelfTest+Map.)
 extension SelfTest {
     static func checkMonitorParity(_ app: AppModel, _ controller: MainWindowController) async {
         let monitor = app.monitor
         let sidebar = monitor.sidebar
         let order = monitor.order
         monitor.sidebar = .allConnections
+        await showLayout(.details, app, controller)
         monitor.selection = nil
         monitor.search = ""
         checkParityMenus()
@@ -22,7 +23,6 @@ extension SelfTest {
         await checkParityFilters(app, controller)
         await checkRuleCommands(app, controller)
         await checkLogLines(app, controller)
-        checkMapZoom(app)
         await checkInspectorFacts(app)
         monitor.order = order
         monitor.selection = nil
@@ -284,42 +284,6 @@ extension SelfTest {
         controller.toggleLog(nil)
         check("closing the log forgets the line chosen", await waitFor { !monitor.logVisible && monitor.logChoice == nil })
         app.settings.drawer = drawer
-    }
-
-    // MARK: The map
-
-    private static func checkMapZoom(_ app: AppModel) {
-        let camera = MapCamera()
-        let size = CGSize(width: 800, height: 300)
-        camera.resize(size)
-        let whole = camera.frame(in: size)
-        func near(_ a: CGRect, _ b: CGRect) -> Bool {
-            abs(a.minX - b.minX) < 0.001 && abs(a.minY - b.minY) < 0.001 && abs(a.width - b.width) < 0.001 && abs(a.height - b.height) < 0.001
-        }
-        check("the map starts with the whole world, fitted", near(whole, WorldMapView.fitted(size)) && !camera.isZoomed)
-        // Over Germany, if the map is in this copy; else a point in the middle.
-        let germany = app.monitor.geo.map?.country("DE").map { WorldMapView.point($0.unitLabel, in: whole) }
-        let point = germany ?? CGPoint(x: 470, y: 110)
-        func unit(_ frame: CGRect) -> CGPoint { CGPoint(x: (point.x - frame.minX) / frame.width, y: (point.y - frame.minY) / frame.height) }
-        let before = unit(whole)
-        camera.zoom(by: 3, at: point)
-        let after = unit(camera.frame(in: size))
-        check("pinching or ⌘-scrolling keeps the place under the pointer under it", camera.isZoomed && abs(after.x - before.x) < 1e-6 && abs(after.y - before.y) < 1e-6,
-              "\(before) → \(after)")
-        if let map = app.monitor.geo.map, germany != nil {
-            check("…so clicking there, zoomed in, still finds the country", map.country(atUnitX: after.x, y: after.y)?.code == "DE")
-        }
-        camera.pan(by: CGSize(width: 10_000, height: 10_000))
-        let panned = camera.frame(in: size)
-        check("the zoomed map can't be moved out of the view", panned.minX <= 0.001 && panned.minY <= 0.001
-              && panned.maxX >= size.width - 0.001 && panned.maxY >= size.height - 0.001, "\(panned)")
-        camera.zoom(by: 100)
-        check("zooming in stops at 12×", camera.zoom == MapCamera.range.upperBound)
-        camera.zoom(by: 0.000_1)
-        check("zooming out stops at the whole world", !camera.isZoomed && near(camera.frame(in: size), whole))
-        camera.zoom(by: 2)
-        camera.reset()
-        check("Show the Whole World does", !camera.isZoomed && near(camera.frame(in: size), whole))
     }
 
     // MARK: The inspector

@@ -116,6 +116,8 @@ extension SelfTest {
 
     private static func checkShortcutRecorder() {
         let window = NSWindow(contentRect: NSRect(x: 0, y: 0, width: 220, height: 40), styleMask: [.titled], backing: .buffered, defer: true)
+        // Swift keeps the window: closing it mustn't release it too, or it's freed while AppKit still lists it.
+        window.isReleasedWhenClosed = false
         let recorder = ShortcutRecorderView(frame: NSRect(x: 10, y: 9, width: 160, height: 22))
         recorder.name = "Show the Monitor"
         var recorded: [HotKey?] = []
