@@ -1,0 +1,9 @@
+// Settings for release builds (Tools/make-installer.sh, and the Release workflow on GitHub).
+//
+// The build is signed to run on this Mac only, and make-installer.sh signs it again with PuggleSoft's Developer ID and
+// provisioning profiles. The team below is in the app group and in the name of the filter's XPC service, so it must be
+// the team of that Developer ID.
+
+CODE_SIGN_STYLE = Automatic
+CODE_SIGN_IDENTITY = -
+GUARDDOG_TEAM_ID = PNQZ3UU9R9

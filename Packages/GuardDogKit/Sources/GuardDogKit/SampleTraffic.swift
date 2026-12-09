@@ -1,0 +1,188 @@
+import Foundation
+
+/// Made-up connections from made-up but typical apps, for running GuardDog without its network filter: the self-tests,
+/// screenshots and trying the interface out. The same seed always gives the same traffic. Names and addresses are the
+/// ones set aside for examples (example.com, 192.0.2.0/24, 2001:db8::/32…), or macOS's own.
+public struct SampleTraffic: Sendable {
+    // MARK: The apps
+
+    public static let safari = ProcessIdentity(signingID: "com.apple.Safari", teamID: nil, signer: .apple,
+                                               path: "/Applications/Safari.app/Contents/MacOS/Safari", cdhash: "5afa21", bundleID: "com.apple.Safari")
+    public static let webKitNetworking = ProcessIdentity(
+        signingID: "com.apple.WebKit.Networking", teamID: nil, signer: .apple,
+        path: "/System/Library/Frameworks/WebKit.framework/Versions/A/XPCServices/com.apple.WebKit.Networking.xpc/Contents/MacOS/com.apple.WebKit.Networking",
+        cdhash: "3e7b10", bundleID: "com.apple.WebKit.Networking")
+    public static let mail = ProcessIdentity(signingID: "com.apple.mail", teamID: nil, signer: .apple,
+                                             path: "/System/Applications/Mail.app/Contents/MacOS/Mail", cdhash: "a11c0d", bundleID: "com.apple.mail")
+    public static let terminal = ProcessIdentity(signingID: "com.apple.Terminal", teamID: nil, signer: .apple,
+                                                 path: "/System/Applications/Utilities/Terminal.app/Contents/MacOS/Terminal", cdhash: "7e3a11",
+                                                 bundleID: "com.apple.Terminal")
+    public static let curl = ProcessIdentity(signingID: "com.apple.curl", teamID: nil, signer: .apple, path: "/usr/bin/curl", cdhash: "c0ffee")
+    public static let softwareUpdate = ProcessIdentity(signingID: "com.apple.softwareupdated", teamID: nil, signer: .apple,
+                                                       path: "/System/Library/PrivateFrameworks/SoftwareUpdate.framework/Versions/A/Resources/softwareupdated",
+                                                       cdhash: "50f7a2")
+    public static let mDNSResponder = ProcessIdentity(signingID: "com.apple.mDNSResponder", teamID: nil, signer: .apple,
+                                                      path: "/usr/sbin/mDNSResponder", cdhash: "d45e01")
+    public static let sshd = ProcessIdentity(signingID: "com.apple.sshd-session", teamID: nil, signer: .apple,
+                                             path: "/usr/libexec/sshd-session", cdhash: "55ad01")
+    public static let guardDog = ProcessIdentity(signingID: "com.pugglesoft.GuardDog", teamID: "PNQZ3UU9R9", signer: .developerID,
+                                                 path: "/Applications/GuardDog.app/Contents/MacOS/GuardDog", cdhash: "9d0901", bundleID: "com.pugglesoft.GuardDog")
+    public static let puggleDocs = ProcessIdentity(signingID: "com.pugglesoft.PuggleDocs", teamID: "PNQZ3UU9R9", signer: .developerID,
+                                                   path: "/Applications/PuggleDocs.app/Contents/MacOS/PuggleDocs", cdhash: "d0c501",
+                                                   bundleID: "com.pugglesoft.PuggleDocs")
+    public static let syncTool = ProcessIdentity(signingID: "sync-tool", teamID: nil, signer: .adHoc, path: "/Users/Shared/bin/sync-tool", cdhash: "ad40c1")
+
+    /// A connection the sample makes now and then: who, where, how, and how much traffic it carries each second.
+    struct Pattern: Sendable {
+        var app: ProcessIdentity
+        var via: ProcessIdentity?
+        var host: String?
+        var address: String
+        var port: UInt16
+        var transport: TransportProtocol = .tcp
+        var direction: FlowDirection = .outgoing
+        /// Bytes per second, received and sent, at their busiest.
+        var receiveRate: UInt64
+        var sendRate: UInt64
+        /// How long a connection lasts, in seconds.
+        var lifetime: ClosedRange<Double>
+    }
+
+    /// Every app in the sample, once each.
+    public static var apps: [ProcessIdentity] {
+        var seen = Set<String>()
+        return patterns.map(\.app).filter { seen.insert($0.key).inserted }
+    }
+
+    static let patterns: [Pattern] = [
+        Pattern(app: safari, via: webKitNetworking, host: "www.example.com", address: "192.0.2.10", port: 443, receiveRate: 180_000, sendRate: 6_000, lifetime: 8...40),
+        Pattern(app: safari, via: webKitNetworking, host: "static.example.com", address: "192.0.2.11", port: 443, receiveRate: 420_000, sendRate: 3_000, lifetime: 4...20),
+        Pattern(app: safari, via: webKitNetworking, host: "video.example.org", address: "2001:db8::20", port: 443, transport: .udp, receiveRate: 1_400_000, sendRate: 20_000, lifetime: 20...90),
+        Pattern(app: safari, via: webKitNetworking, host: "www.pugglesoft.com", address: "198.51.100.40", port: 443, receiveRate: 90_000, sendRate: 4_000, lifetime: 5...25),
+        Pattern(app: mail, host: "imap.mail.example.net", address: "198.51.100.25", port: 993, receiveRate: 40_000, sendRate: 2_000, lifetime: 60...300),
+        Pattern(app: mail, host: "smtp.mail.example.net", address: "198.51.100.26", port: 587, receiveRate: 2_000, sendRate: 60_000, lifetime: 3...10),
+        Pattern(app: terminal, via: curl, host: "example.com", address: "192.0.2.80", port: 443, receiveRate: 30_000, sendRate: 1_000, lifetime: 1...3),
+        Pattern(app: softwareUpdate, host: "swscan.apple.com", address: "203.0.113.50", port: 443, receiveRate: 250_000, sendRate: 5_000, lifetime: 5...15),
+        Pattern(app: mDNSResponder, host: nil, address: "192.168.1.1", port: 53, transport: .udp, receiveRate: 600, sendRate: 300, lifetime: 0.2...1),
+        Pattern(app: sshd, host: nil, address: "192.168.1.20", port: 22, direction: .incoming, receiveRate: 3_000, sendRate: 9_000, lifetime: 120...600),
+        Pattern(app: guardDog, host: "github.com", address: "203.0.113.90", port: 443, receiveRate: 12_000, sendRate: 1_500, lifetime: 1...3),
+        Pattern(app: puggleDocs, host: "github.com", address: "203.0.113.90", port: 443, receiveRate: 12_000, sendRate: 1_500, lifetime: 1...3),
+        Pattern(app: syncTool, host: nil, address: "203.0.113.7", port: 8443, receiveRate: 80_000, sendRate: 300_000, lifetime: 10...60),
+    ]
+
+    private struct Running: Sendable {
+        var record: FlowRecord
+        var pattern: Int
+        var ends: Date
+        var intensity: Double
+    }
+
+    private var random: SplitMix64
+    private var running: [UUID: Running] = [:]
+    private var closedLately: [FlowRecord] = []
+
+    public init(seed: UInt64 = 0x6775_6172_6464_6F67) {
+        random = SplitMix64(seed: seed)
+    }
+
+    /// Starts the sample at `now`: every pattern has had a connection lately (some closed, some still open), so the
+    /// Monitor starts out full. Returns them, as a filter's snapshot would.
+    public mutating func start(now: Date) -> [FlowRecord] {
+        running = [:]
+        closedLately = []
+        for (index, pattern) in Self.patterns.enumerated() {
+            let count = index % 3 == 0 ? 2 : 1
+            for copy in 0..<count {
+                let age = Double(random.next(in: 10...600))
+                var flow = open(index, at: now.addingTimeInterval(-age))
+                let carried = UInt64(min(age, (pattern.lifetime.upperBound)) * flow.intensity)
+                flow.record.traffic.received = pattern.receiveRate * carried / 4
+                flow.record.traffic.sent = pattern.sendRate * carried / 4
+                flow.record.traffic.at = now.addingTimeInterval(-Double(copy))
+                if copy == 1 || flow.ends < now {
+                    flow.record.closed = min(flow.ends, now)
+                    closedLately.append(flow.record)
+                } else {
+                    running[flow.record.facts.id] = flow
+                }
+            }
+        }
+        return closedLately + running.values.map(\.record)
+    }
+
+    /// What happened in the `seconds` before `now`: traffic on the open connections, some closing, a few new ones.
+    public mutating func tick(now: Date, seconds: Double = 1) -> [FilterEvent] {
+        var events: [FilterEvent] = []
+        for (id, var flow) in running.sorted(by: { $0.key.uuidString < $1.key.uuidString }) {
+            let pattern = Self.patterns[flow.pattern]
+            let share = seconds * flow.intensity * Double(random.next(in: 40...100)) / 100
+            flow.record.traffic.received += UInt64(Double(pattern.receiveRate) * share)
+            flow.record.traffic.sent += UInt64(Double(pattern.sendRate) * share)
+            flow.record.traffic.at = now
+            if flow.ends <= now {
+                flow.record.closed = now
+                events.append(.closed(flow.record.traffic))
+                running.removeValue(forKey: id)
+            } else {
+                events.append(.traffic(flow.record.traffic))
+                running[id] = flow
+            }
+        }
+        // About one new connection a second.
+        let newCount = Int(random.next(in: 0...2))
+        for _ in 0..<newCount {
+            let index = Int(random.next(in: 0...UInt64(Self.patterns.count - 1)))
+            let flow = open(index, at: now)
+            running[flow.record.facts.id] = flow
+            events.append(.opened(flow.record.facts))
+        }
+        return events
+    }
+
+    private mutating func open(_ index: Int, at date: Date) -> Running {
+        let pattern = Self.patterns[index]
+        let id = UUID(uuid: random.uuid())
+        let localPort = UInt16(random.next(in: 49152...65535))
+        let facts = FlowFacts(id: id, started: date, direction: pattern.direction, transport: pattern.transport,
+                              remote: NetworkEndpoint(address: pattern.address, port: pattern.direction == .incoming ? localPort : pattern.port),
+                              local: NetworkEndpoint(address: pattern.address.contains(":") ? "2001:db8::5" : "192.168.1.5",
+                                                     port: pattern.direction == .incoming ? pattern.port : localPort),
+                              remoteHostname: pattern.host, app: pattern.app, via: pattern.via, pid: Int32(random.next(in: 300...9000)))
+        let lifetime = pattern.lifetime.lowerBound + (pattern.lifetime.upperBound - pattern.lifetime.lowerBound) * Double(random.next(in: 0...1000)) / 1000
+        let traffic = FlowTraffic(id: id, received: 0, sent: 0, at: date)
+        return Running(record: FlowRecord(facts: facts, traffic: traffic, closed: nil), pattern: index,
+                       ends: date.addingTimeInterval(lifetime), intensity: Double(random.next(in: 20...100)) / 100)
+    }
+}
+
+/// A small, fast random number generator with a seed, so the sample is the same every run.
+struct SplitMix64: Sendable {
+    private var state: UInt64
+
+    init(seed: UInt64) { state = seed }
+
+    mutating func next() -> UInt64 {
+        state &+= 0x9E37_79B9_7F4A_7C15
+        var z = state
+        z = (z ^ (z >> 30)) &* 0xBF58_476D_1CE4_E5B9
+        z = (z ^ (z >> 27)) &* 0x94D0_49BB_1331_11EB
+        return z ^ (z >> 31)
+    }
+
+    mutating func next(in range: ClosedRange<UInt64>) -> UInt64 {
+        range.lowerBound + next() % (range.upperBound - range.lowerBound + 1)
+    }
+
+    mutating func uuid() -> uuid_t {
+        let a = next(), b = next()
+        var bytes = [UInt8](repeating: 0, count: 16)
+        for i in 0..<8 {
+            bytes[i] = UInt8(truncatingIfNeeded: a >> (8 * i))
+            bytes[8 + i] = UInt8(truncatingIfNeeded: b >> (8 * i))
+        }
+        bytes[6] = (bytes[6] & 0x0F) | 0x40
+        bytes[8] = (bytes[8] & 0x3F) | 0x80
+        return (bytes[0], bytes[1], bytes[2], bytes[3], bytes[4], bytes[5], bytes[6], bytes[7],
+                bytes[8], bytes[9], bytes[10], bytes[11], bytes[12], bytes[13], bytes[14], bytes[15])
+    }
+}

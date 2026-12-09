@@ -1,0 +1,19 @@
+# Build products
+build/
+.build/
+DerivedData/
+*.xcresult
+
+# Xcode user state
+xcuserdata/
+*.xcuserstate
+.swiftpm/
+
+# macOS
+.DS_Store
+
+# This Mac's signing for debug builds (see Config/Debug.xcconfig)
+Config/Signing.xcconfig
+
+# Offline data downloaded by Tools/fetch-data.sh (each with its own license)
+Data/

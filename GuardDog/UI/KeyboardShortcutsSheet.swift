@@ -1,0 +1,63 @@
+import AppKit
+import SwiftUI
+
+/// Help ▸ Keyboard Shortcuts: every shortcut, by where it works.
+@MainActor
+enum KeyboardShortcutsSheet {
+    static let groups: [(String, [(String, String)])] = [
+        ("Monitor", [
+            ("Search apps, hosts and addresses", "⌘F"), ("Open or close an app’s hosts", "→ / ←, or double-click"),
+            ("Copy the chosen host’s or app’s name", "⌘C"),
+        ]),
+        ("Windows", [
+            ("Show or hide the sidebar", "⌃⌘S"), ("Show or hide the inspector", "⌃⌘I"), ("The main window", "⌘0"),
+            ("Full screen", "⌃⌘F"), ("Settings", "⌘,"), ("Keyboard Shortcuts", "⌘/"),
+        ]),
+    ]
+
+    static func show(over window: NSWindow?) {
+        let closer = SheetCloser()
+        let host = NSHostingController(rootView: ShortcutsView(closer: closer))
+        let sheet = NSWindow(contentViewController: host)
+        sheet.title = "Keyboard Shortcuts"
+        sheet.styleMask = [.titled, .closable]
+        closer.window = sheet
+        if let window { window.beginSheet(sheet) } else { sheet.center(); sheet.makeKeyAndOrderFront(nil) }
+    }
+}
+
+private struct ShortcutsView: View {
+    let closer: SheetCloser
+
+    var body: some View {
+        VStack(alignment: .leading, spacing: 0) {
+            Text("Keyboard Shortcuts").font(.gd(16, .bold)).padding(16)
+            Divider()
+            ScrollView {
+                VStack(alignment: .leading, spacing: 16) {
+                    ForEach(KeyboardShortcutsSheet.groups, id: \.0) { group in
+                        VStack(alignment: .leading, spacing: 5) {
+                            Text(group.0).font(.gd(12, .semibold)).foregroundStyle(Theme.textSecondary)
+                            ForEach(group.1, id: \.0) { item in
+                                HStack {
+                                    Text(item.0).font(.gd(12.5))
+                                    Spacer()
+                                    Text(item.1).font(.gd(12.5, .medium)).foregroundStyle(Theme.textSecondary)
+                                }
+                            }
+                        }
+                    }
+                }
+                .padding(16)
+            }
+            Divider()
+            HStack {
+                Spacer()
+                Button("Done") { closer.close() }
+                    .keyboardShortcut(.defaultAction)
+            }
+            .padding(12)
+        }
+        .frame(width: 480, height: 360)
+    }
+}

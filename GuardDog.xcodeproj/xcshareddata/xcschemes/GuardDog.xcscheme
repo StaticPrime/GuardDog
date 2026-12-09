@@ -1,0 +1,120 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<Scheme
+   LastUpgradeVersion = "2720"
+   version = "1.7">
+   <BuildAction
+      parallelizeBuildables = "YES"
+      buildImplicitDependencies = "YES">
+      <PostActions>
+         <ExecutionAction
+            ActionType = "Xcode.IDEStandardExecutionActionsCore.ExecutionActionType.ShellScriptAction">
+            <ActionContent
+               title = "Copy GuardDog into Applications"
+               scriptText = "# A debug build is copied into Applications, where macOS lets GuardDog install its network filter, and the&#10;# scheme&apos;s Run starts that copy. GUARDDOG_INSTALL_DEBUG = NO leaves Applications alone (see Config/Debug.xcconfig).&#10;[ &quot;$CONFIGURATION&quot; = Debug ] &amp;&amp; [ &quot;${GUARDDOG_INSTALL_DEBUG:-NO}&quot; = YES ] || exit 0&#10;[ -n &quot;$FULL_PRODUCT_NAME&quot; ] &amp;&amp; [ -d &quot;$BUILT_PRODUCTS_DIR/$FULL_PRODUCT_NAME&quot; ] || exit 0&#10;staging=$(mktemp -d &quot;${TMPDIR:-/tmp}/GuardDog.XXXXXX&quot;)&#10;ditto &quot;$BUILT_PRODUCTS_DIR/$FULL_PRODUCT_NAME&quot; &quot;$staging/$FULL_PRODUCT_NAME&quot;&#10;rm -rf &quot;/Applications/$FULL_PRODUCT_NAME&quot;&#10;mv &quot;$staging/$FULL_PRODUCT_NAME&quot; &quot;/Applications/$FULL_PRODUCT_NAME&quot;&#10;rmdir &quot;$staging&quot;&#10;echo &quot;Copied $FULL_PRODUCT_NAME into /Applications&quot;&#10;"
+               shellToInvoke = "/bin/bash">
+               <EnvironmentBuildable>
+                  <BuildableReference
+                     BuildableIdentifier = "primary"
+                     BlueprintIdentifier = "474400000000000000000030"
+                     BuildableName = "GuardDog.app"
+                     BlueprintName = "GuardDog"
+                     ReferencedContainer = "container:GuardDog.xcodeproj">
+                  </BuildableReference>
+               </EnvironmentBuildable>
+            </ActionContent>
+         </ExecutionAction>
+      </PostActions>
+      <BuildActionEntries>
+         <BuildActionEntry
+            buildForTesting = "YES"
+            buildForRunning = "YES"
+            buildForProfiling = "YES"
+            buildForArchiving = "YES"
+            buildForAnalyzing = "YES">
+            <BuildableReference
+               BuildableIdentifier = "primary"
+               BlueprintIdentifier = "474400000000000000000030"
+               BuildableName = "GuardDog.app"
+               BlueprintName = "GuardDog"
+               ReferencedContainer = "container:GuardDog.xcodeproj">
+            </BuildableReference>
+         </BuildActionEntry>
+      </BuildActionEntries>
+   </BuildAction>
+   <TestAction
+      buildConfiguration = "Debug"
+      selectedDebuggerIdentifier = "Xcode.DebuggerFoundation.Debugger.LLDB"
+      selectedLauncherIdentifier = "Xcode.DebuggerFoundation.Launcher.LLDB"
+      shouldUseLaunchSchemeArgsEnv = "YES">
+      <Testables>
+         <TestableReference
+            skipped = "NO">
+            <BuildableReference
+               BuildableIdentifier = "primary"
+               BlueprintIdentifier = "GuardDogKitTests"
+               BuildableName = "GuardDogKitTests"
+               BlueprintName = "GuardDogKitTests"
+               ReferencedContainer = "container:Packages/GuardDogKit">
+            </BuildableReference>
+         </TestableReference>
+         <TestableReference
+            skipped = "NO">
+            <BuildableReference
+               BuildableIdentifier = "primary"
+               BlueprintIdentifier = "PuggleUpdateTests"
+               BuildableName = "PuggleUpdateTests"
+               BlueprintName = "PuggleUpdateTests"
+               ReferencedContainer = "container:Packages/GuardDogKit">
+            </BuildableReference>
+         </TestableReference>
+      </Testables>
+   </TestAction>
+   <LaunchAction
+      buildConfiguration = "Debug"
+      selectedDebuggerIdentifier = "Xcode.DebuggerFoundation.Debugger.LLDB"
+      selectedLauncherIdentifier = "Xcode.DebuggerFoundation.Launcher.LLDB"
+      launchStyle = "0"
+      useCustomWorkingDirectory = "NO"
+      ignoresPersistentStateOnLaunch = "NO"
+      debugDocumentVersioning = "YES"
+      debugServiceExtension = "internal"
+      allowLocationSimulation = "YES">
+      <PathRunnable
+         runnableDebuggingMode = "0"
+         FilePath = "/Applications/GuardDog.app">
+      </PathRunnable>
+      <MacroExpansion>
+         <BuildableReference
+            BuildableIdentifier = "primary"
+            BlueprintIdentifier = "474400000000000000000030"
+            BuildableName = "GuardDog.app"
+            BlueprintName = "GuardDog"
+            ReferencedContainer = "container:GuardDog.xcodeproj">
+         </BuildableReference>
+      </MacroExpansion>
+   </LaunchAction>
+   <ProfileAction
+      buildConfiguration = "Release"
+      shouldUseLaunchSchemeArgsEnv = "YES"
+      savedToolIdentifier = ""
+      useCustomWorkingDirectory = "NO"
+      debugDocumentVersioning = "YES">
+      <BuildableProductRunnable
+         runnableDebuggingMode = "0">
+         <BuildableReference
+            BuildableIdentifier = "primary"
+            BlueprintIdentifier = "474400000000000000000030"
+            BuildableName = "GuardDog.app"
+            BlueprintName = "GuardDog"
+            ReferencedContainer = "container:GuardDog.xcodeproj">
+         </BuildableReference>
+      </BuildableProductRunnable>
+   </ProfileAction>
+   <AnalyzeAction
+      buildConfiguration = "Debug">
+   </AnalyzeAction>
+   <ArchiveAction
+      buildConfiguration = "Release"
+      revealArchiveInOrganizer = "YES">
+   </ArchiveAction>
+</Scheme>

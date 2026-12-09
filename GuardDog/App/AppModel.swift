@@ -1,0 +1,70 @@
+import AppKit
+import GuardDogKit
+import os
+
+/// GuardDog's app: its settings, setting up the network filter, the Monitor, and the main window.
+@MainActor
+final class AppModel {
+    let settings: AppSettings
+    let setup: FilterSetup
+    let monitor = MonitorModel()
+    private(set) var mainWindow: MainWindowController?
+    /// Whether the Monitor is on screen: its traffic is then reported every second rather than every five.
+    private var monitorVisible = false
+    private let log = Logger(subsystem: "com.pugglesoft.GuardDog", category: "Monitor")
+
+    init(settings: AppSettings, setup: FilterSetup) {
+        self.settings = settings
+        self.setup = setup
+        monitor.order = settings.order
+        setup.onConnected = { [weak self] link in self?.connected(link) }
+        setup.onDisconnected = { [weak self] in self?.monitor.clear() }
+    }
+
+    /// The real filter, installed from this app bundle.
+    static func live(settings: AppSettings) -> AppModel {
+        let build = GuardDogBundles.filterVersion(inApp: Bundle.main.bundleURL)?.build
+        let setup = FilterSetup(installer: SystemFilterInstaller(), requiresApplicationsFolder: true, bundledBuild: build) {
+            FilterConnection.forThisApp()
+        }
+        return AppModel(settings: settings, setup: setup)
+    }
+
+    /// GuardDog's main window: the one there is, or a new one.
+    @discardableResult
+    func showMainWindow() -> MainWindowController {
+        let controller = mainWindow ?? MainWindowController(app: self)
+        mainWindow = controller
+        controller.showWindow(nil)
+        controller.window?.makeKeyAndOrderFront(nil)
+        return controller
+    }
+
+    /// Connected to the filter: hear what happens, and start from what it knows.
+    private func connected(_ link: FilterLink) {
+        link.onEvents = { [weak self] events in
+            guard let self else { return }
+            monitor.apply(events)
+            for case let .status(status) in events { setup.update(status) }
+        }
+        Task {
+            do {
+                _ = try await link.send(.subscribe(true))
+                _ = try await link.send(.setReportRate(monitorVisible ? .medium : .low))
+                if case let .snapshot(records) = try await link.send(.snapshot) {
+                    monitor.clear()
+                    monitor.load(records)
+                }
+            } catch {
+                log.error("Starting the Monitor failed: \(error.localizedDescription, privacy: .public)")
+            }
+        }
+    }
+
+    func monitorVisibilityChanged(_ visible: Bool) {
+        guard visible != monitorVisible else { return }
+        monitorVisible = visible
+        guard let link = setup.link, setup.state.isRunning else { return }
+        Task { _ = try? await link.send(.setReportRate(visible ? .medium : .low)) }
+    }
+}

@@ -1,0 +1,23 @@
+// Settings for debug builds, the ones run from Xcode.
+//
+// GuardDog's network filter is a system extension, and macOS runs one only when it's signed by a team, with a
+// provisioning profile that lets it filter network content. So unlike the other PuggleSoft apps, a debug build can't
+// be signed to run on this Mac only. Put these lines, with your team's ID, in Config/Signing.xcconfig, which Git
+// ignores, and build with automatic signing (Xcode does; with xcodebuild, add -allowProvisioningUpdates), which
+// registers GuardDog's identifiers with the team and makes the profiles:
+//
+//     DEVELOPMENT_TEAM = ABCDE12345
+//     CODE_SIGN_IDENTITY = Apple Development
+//
+// After each build the GuardDog scheme copies the app into Applications, where macOS lets it install its filter, and
+// its Run starts that copy. To leave Applications alone, add GUARDDOG_INSTALL_DEBUG = NO to Config/Signing.xcconfig
+// (or pass it to xcodebuild).
+
+CODE_SIGN_STYLE = Automatic
+CODE_SIGN_IDENTITY = Apple Development
+
+// The team in the app group and in the name of the filter's XPC service: the team that signs this build.
+GUARDDOG_TEAM_ID = $(DEVELOPMENT_TEAM)
+GUARDDOG_INSTALL_DEBUG = YES
+
+#include? "Signing.xcconfig"

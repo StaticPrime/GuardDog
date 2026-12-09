@@ -1,0 +1,158 @@
+#if DEBUG
+import AppKit
+import GuardDogKit
+
+/// Launch arguments for checking the app without clicking through it, all starting with `GD`:
+/// `-GDSampleData YES` shows the made-up sample traffic instead of installing and reaching the network filter;
+/// `-GDSnapshot <file name>` writes a PNG of the window to the app's temporary folder (with `-GDSnapshotPrint YES` it
+/// prints it as base64) and quits. The rest set up what the snapshot shows (see `setUp`). `-GDReinstallFilter YES`
+/// installs the filter again as GuardDog opens, even at the same version (Tools/dev-install.sh passes it).
+enum DebugLaunchOptions {
+    static var defaults: UserDefaults { .standard }
+
+    /// Snapshots and the self-test always use the sample traffic, so automated runs never install the filter or change
+    /// the Mac's settings.
+    static var usesSampleData: Bool {
+        defaults.bool(forKey: "GDSampleData") || isAutomated
+    }
+
+    /// A self-test or a snapshot: no splash.
+    static var isAutomated: Bool {
+        defaults.bool(forKey: "GDSelfTest") || defaults.string(forKey: "GDSnapshot") != nil
+    }
+
+    static var reinstallsFilter: Bool { defaults.bool(forKey: "GDReinstallFilter") }
+
+    /// A fresh folder for what sample runs keep (downloaded updates), so the real ones are never touched.
+    static let sampleStorage = FileManager.default.temporaryDirectory
+        .appendingPathComponent("GuardDog Sample \(UUID().uuidString)", isDirectory: true)
+
+    /// Settings for sample runs, emptied at launch so every run starts the same way.
+    static let sampleDefaults: UserDefaults = {
+        let name = "com.pugglesoft.GuardDog.sample"
+        let defaults = UserDefaults(suiteName: name) ?? .standard
+        defaults.removePersistentDomain(forName: name)
+        return defaults
+    }()
+
+    /// The app with the sample traffic in place of the filter. `-GDSetup notInstalled|awaitingApproval|filterOff|failed`
+    /// starts the setup at that step instead, for its screenshots.
+    static func makeSampleAppModel() -> AppModel {
+        let installer = SampleFilterInstaller()
+        switch defaults.string(forKey: "GDSetup") {
+        case "notInstalled": installer.state = .notInstalled
+        case "awaitingApproval": installer.state = .awaitingApproval
+        case "filterOff": installer.filterEnabled = false
+        default: break
+        }
+        let failing = defaults.string(forKey: "GDSetup") == "failed"
+        let setup = FilterSetup(installer: installer, requiresApplicationsFolder: false, bundledBuild: "1") {
+            failing ? FailingFilterLink() as any FilterLink : SampleFilterLink()
+        }
+        return AppModel(settings: AppSettings(defaults: sampleDefaults), setup: setup)
+    }
+
+    /// Sets up what a sample run or a snapshot shows.
+    static func runIfRequested(_ delegate: AppDelegate) {
+        guard usesSampleData, !defaults.bool(forKey: "GDSelfTest") else { return }
+        DispatchQueue.main.asyncAfter(deadline: .now() + 0.4) { setUp(delegate) }
+        guard let name = defaults.string(forKey: "GDSnapshot") else { return }
+        let delay = defaults.double(forKey: "GDSnapshotDelay") > 0 ? defaults.double(forKey: "GDSnapshotDelay") : 2.6
+        // A timer in the common modes fires while a menu is open, too.
+        let timer = Timer(timeInterval: delay, repeats: false) { _ in MainActor.assumeIsolated { snapshot(name, delegate: delegate) } }
+        RunLoop.main.add(timer, forMode: .common)
+    }
+
+    /// `-GDSidebar <app name>` chooses an app in the sidebar; `-GDSelect <app name>[/<host>]` chooses a row (opening its
+    /// app); `-GDSearch <text>` searches; `-GDInspector NO` hides the inspector; `-GDShowAbout YES`, `-GDSettings
+    /// general` and `-GDShortcuts YES` open those windows.
+    private static func setUp(_ delegate: AppDelegate) {
+        guard let app = delegate.app, let window = app.mainWindow else { return }
+        let monitor = app.monitor
+        if let name = defaults.string(forKey: "GDSidebar"), let summary = monitor.allApps.first(where: { $0.identity.displayName == name }) {
+            monitor.sidebar = .app(summary.id)
+        }
+        if let text = defaults.string(forKey: "GDSearch") { monitor.search = text }
+        if let target = defaults.string(forKey: "GDSelect") {
+            let parts = target.split(separator: "/", maxSplits: 1).map(String.init)
+            if let summary = monitor.apps.first(where: { $0.identity.displayName == parts[0] }) {
+                if parts.count == 2, let host = summary.hosts.first(where: { $0.name == parts[1] }) {
+                    window.content.list.expand(appID: summary.id)
+                    monitor.selection = .host(app: summary.id, host: host.id)
+                } else {
+                    monitor.selection = .app(summary.id)
+                }
+                monitor.refreshSoon(immediately: true)
+            }
+        }
+        if defaults.object(forKey: "GDInspector") != nil, !defaults.bool(forKey: "GDInspector") { window.inspectorItem.isCollapsed = true }
+        if defaults.bool(forKey: "GDShowAbout") { AboutWindowController.show() }
+        if let pane = defaults.string(forKey: "GDSettings") {
+            SettingsWindowController.show(app, pane: SettingsWindowController.Pane.allCases.first { $0.title.lowercased() == pane.lowercased() })
+        }
+        if defaults.bool(forKey: "GDShortcuts") { KeyboardShortcutsSheet.show(over: window.window) }
+    }
+
+    private static func snapshot(_ name: String, delegate: AppDelegate) {
+        let windows = NSApp.windows.filter { $0.isVisible && $0.frame.width > 1 }
+        let main = delegate.app?.mainWindow?.window
+        let about = windows.first { $0.windowController is AboutWindowController }
+        let settings = windows.first { $0.identifier?.rawValue == "GuardDogSettings" }
+        guard let base = about ?? settings ?? main else {
+            print("GDSnapshot: no window")
+            exit(1)
+        }
+        // The window, then every window of GuardDog's over it (sheets, popovers, menus), each drawn where it is.
+        let others = base === main ? windows.filter { $0 !== base && $0.frame.intersects(base.frame) && $0 !== about && $0 !== settings } : []
+        let scale = base.backingScaleFactor
+        let size = NSSize(width: base.frame.width * scale, height: base.frame.height * scale)
+        guard let rep = NSBitmapImageRep(bitmapDataPlanes: nil, pixelsWide: Int(size.width), pixelsHigh: Int(size.height), bitsPerSample: 8,
+                                         samplesPerPixel: 4, hasAlpha: true, isPlanar: false, colorSpaceName: .deviceRGB, bytesPerRow: 0,
+                                         bitsPerPixel: 0) else { exit(1) }
+        NSGraphicsContext.saveGraphicsState()
+        NSGraphicsContext.current = NSGraphicsContext(bitmapImageRep: rep)
+        for window in [base] + others.sorted(by: { $0.level.rawValue < $1.level.rawValue }) {
+            guard let image = windowImage(window) else { continue }
+            let origin = NSPoint(x: (window.frame.minX - base.frame.minX) * scale, y: (window.frame.minY - base.frame.minY) * scale)
+            image.draw(in: NSRect(x: origin.x, y: origin.y, width: window.frame.width * scale, height: window.frame.height * scale))
+        }
+        NSGraphicsContext.restoreGraphicsState()
+        let png = rep.representation(using: .png, properties: [:])
+        let url = FileManager.default.temporaryDirectory.appendingPathComponent(name)
+        try? png?.write(to: url)
+        print("GDSnapshot: \(url.path)")
+        if defaults.bool(forKey: "GDSnapshotPrint"), let png { print("GDSnapshotData: " + png.base64EncodedString()) }
+        fflush(stdout)
+        exit(0)
+    }
+
+    /// One window as the window server draws it, whatever is in front of it (through `CGWindowListCreateImage`,
+    /// looked up at run time: it's deprecated, but a debug build may still use it), else drawn by its views.
+    /// `-GDSnapshotViews YES` always draws the views: the window server's images are blank while the screen is locked.
+    static func windowImage(_ window: NSWindow) -> NSImage? {
+        typealias Create = @convention(c) (CGRect, UInt32, UInt32, UInt32) -> Unmanaged<CGImage>?
+        if !defaults.bool(forKey: "GDSnapshotViews"), let symbol = dlsym(UnsafeMutableRawPointer(bitPattern: -2), "CGWindowListCreateImage") {
+            let create = unsafeBitCast(symbol, to: Create.self)
+            if let image = create(.null, 1 << 3, UInt32(window.windowNumber), 1 << 0 | 1 << 3)?.takeRetainedValue() {
+                return NSImage(cgImage: image, size: window.frame.size)
+            }
+        }
+        guard let view = window.contentView?.superview ?? window.contentView,
+              let rep = view.bitmapImageRepForCachingDisplay(in: view.bounds) else { return nil }
+        view.cacheDisplay(in: view.bounds, to: rep)
+        let image = NSImage(size: view.bounds.size)
+        image.addRepresentation(rep)
+        return image
+    }
+}
+
+/// A filter that never answers: for the setup's failure screen.
+@MainActor
+final class FailingFilterLink: FilterLink {
+    var onEvents: (([FilterEvent]) -> Void)?
+    var onLost: ((String) -> Void)?
+    func connect(role: ClientRole) async throws -> FilterStatus { throw FilterLinkError("GuardDog’s network filter didn’t answer.") }
+    func send(_ request: FilterRequest) async throws -> FilterResponse { .failure("Not connected.") }
+    func disconnect() {}
+}
+#endif

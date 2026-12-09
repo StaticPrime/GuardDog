@@ -1,0 +1,87 @@
+import AppKit
+import ServiceManagement
+
+final class AppDelegate: NSObject, NSApplicationDelegate {
+    private(set) var app: AppModel!
+
+    func applicationWillFinishLaunching(_ notification: Notification) {
+        UserDefaults.standard.register(defaults: ["NSFullScreenMenuItemEverywhere": false])
+        app = makeAppModel()
+        NSApp.mainMenu = MenuBuilder.makeMainMenu()
+    }
+
+    func applicationDidFinishLaunching(_ notification: Notification) {
+        #if DEBUG
+        if UserDefaults.standard.bool(forKey: "GDDark") { NSApp.appearance = NSAppearance(named: .darkAqua) }
+        if UserDefaults.standard.bool(forKey: "GDLight") { NSApp.appearance = NSAppearance(named: .aqua) }
+        #endif
+        // The splash screen and the update check come first; the window waits for them (see UpdateController), so an
+        // update that restarts GuardDog as it opens doesn't cut anything off as it starts.
+        let updates = UpdateController.shared
+        updates.onLaunch = { [weak self] in self?.finishOpening() }
+        updates.start()
+        stopOpeningAtLogin()
+    }
+
+    /// GuardDog's app never opens by itself when you log in: if it was ever added to the apps that open at login, it's
+    /// taken back out. (Its network filter runs without it; sample runs leave the Mac's login items alone.)
+    private func stopOpeningAtLogin() {
+        #if DEBUG
+        if DebugLaunchOptions.usesSampleData { return }
+        #endif
+        Task.detached(priority: .utility) {
+            let service = SMAppService.mainApp
+            guard service.status == .enabled || service.status == .requiresApproval else { return }
+            try? await service.unregister()
+        }
+    }
+
+    /// What opening GuardDog does once the splash screen is gone: its window, and where its network filter stands.
+    private func finishOpening() {
+        app.showMainWindow()
+        var reinstall = false
+        #if DEBUG
+        reinstall = DebugLaunchOptions.reinstallsFilter
+        #endif
+        app.setup.start(reinstall: reinstall)
+        #if DEBUG
+        DebugLaunchOptions.runIfRequested(self)
+        SelfTest.runIfRequested(self)
+        #endif
+    }
+
+    /// The network filter, or (in debug runs that ask for it) the sample traffic.
+    private func makeAppModel() -> AppModel {
+        #if DEBUG
+        if DebugLaunchOptions.usesSampleData { return DebugLaunchOptions.makeSampleAppModel() }
+        #endif
+        return AppModel.live(settings: AppSettings(defaults: .standard))
+    }
+
+    // MARK: Windows
+
+    /// Window ▸ GuardDog (and the Dock icon): the main window comes forward.
+    @objc func showMainWindow(_ sender: Any?) {
+        // Not while GuardDog is still opening (or updating as it opens): the window opens once it has.
+        guard UpdateController.shared.hasLaunched else { return }
+        app.showMainWindow()
+    }
+
+    func applicationShouldHandleReopen(_ sender: NSApplication, hasVisibleWindows flag: Bool) -> Bool {
+        if !flag { showMainWindow(nil) }
+        return true
+    }
+
+    func applicationShouldTerminateAfterLastWindowClosed(_ sender: NSApplication) -> Bool { false }
+
+    func applicationSupportsSecureRestorableState(_ app: NSApplication) -> Bool { true }
+
+    func applicationShouldTerminate(_ sender: NSApplication) -> NSApplication.TerminateReply {
+        // Never while macOS's installer is changing GuardDog (see UpdateController).
+        UpdateController.shared.isInstalling ? .terminateCancel : .terminateNow
+    }
+
+    @objc func showAboutWindow(_ sender: Any?) { AboutWindowController.show() }
+
+    @objc func showSettings(_ sender: Any?) { SettingsWindowController.show(app) }
+}
