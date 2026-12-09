@@ -82,6 +82,12 @@ enum MenuBuilder {
         [
             item("New Rule…", #selector(W.newRule(_:)), "n", symbol: "plus"),
             .separator(),
+            item("Import Rules…", #selector(W.importRules(_:)), "i", [.command, .shift], symbol: "square.and.arrow.down"),
+            item("Export Rules…", #selector(W.exportRules(_:)), "e", [.command, .shift], symbol: "square.and.arrow.up"),
+            .separator(),
+            item("Back Up…", #selector(W.backUp(_:)), symbol: "externaldrive"),
+            item("Restore…", #selector(W.restoreBackup(_:)), symbol: "clock.arrow.circlepath"),
+            .separator(),
             item("Close", #selector(NSWindow.performClose(_:)), "w"),
         ]
     }
@@ -106,6 +112,9 @@ enum MenuBuilder {
             item("Monitor", #selector(W.showMonitor(_:)), "1", symbol: "network"),
             item("Rules", #selector(W.showRules(_:)), "2", symbol: "list.bullet.rectangle"),
             item("To Review", #selector(W.showToReview(_:)), "3", symbol: "checkmark.shield"),
+            item("Blocklists", #selector(W.showBlocklists(_:)), "4", symbol: SidebarSymbols.blocklists),
+            item("Networks", #selector(W.showNetworks(_:)), "5", symbol: SidebarSymbols.networks),
+            item("Clean Up", #selector(W.showCleanUp(_:)), "6", symbol: SidebarSymbols.cleanUp),
             .separator(),
             item("Show Map", #selector(W.toggleMap(_:)), "m", [.command, .shift], symbol: "map"),
             item("Show Log", #selector(W.toggleLog(_:)), "l", symbol: "list.bullet.rectangle.portrait"),
@@ -145,7 +154,12 @@ enum MenuBuilder {
     }
 
     private static func filterItems() -> [NSMenuItem] {
-        modeItems(keys: true) + [
+        let profiles = NSMenuItem(title: "Profiles", action: nil, keyEquivalent: "")
+        profiles.image = NSImage(systemSymbolName: SidebarSymbols.profiles, accessibilityDescription: nil)
+        profiles.submenu = profilesMenu()
+        return modeItems(keys: true) + [
+            .separator(),
+            profiles,
             .separator(),
             item("Open Network Extension Settings", #selector(W.openExtensionSettings(_:))),
             item("Reinstall Network Filter…", #selector(W.reinstallFilter(_:))),
@@ -172,6 +186,15 @@ enum MenuBuilder {
         return menu
     }
 
+    /// Filter ▸ Profiles and the toolbar's Profile menu: No Profile, each profile, and Edit Profiles. Made again each
+    /// time it opens, from the profiles there are then.
+    static func profilesMenu() -> NSMenu {
+        let menu = NSMenu(title: "Profiles")
+        menu.delegate = ProfilesMenuDelegate.shared
+        ProfilesMenuDelegate.shared.menuNeedsUpdate(menu)
+        return menu
+    }
+
     /// Every key equivalent in a menu and its submenus, with its modifiers: for checking none is used twice.
     static func keyEquivalents(in menu: NSMenu) -> [String] {
         menu.items.flatMap { item -> [String] in
@@ -182,5 +205,27 @@ enum MenuBuilder {
             if let submenu = item.submenu { keys += keyEquivalents(in: submenu) }
             return keys
         }
+    }
+}
+
+/// Fills a Profiles menu with the profiles there are.
+@MainActor
+final class ProfilesMenuDelegate: NSObject, NSMenuDelegate {
+    static let shared = ProfilesMenuDelegate()
+
+    func menuNeedsUpdate(_ menu: NSMenu) {
+        menu.removeAllItems()
+        let none = MenuBuilder.item("No Profile", #selector(MainWindowController.activateProfileItem(_:)))
+        menu.addItem(none)
+        let profiles = (NSApp.delegate as? AppDelegate)?.app?.state.library.profiles ?? []
+        if !profiles.isEmpty { menu.addItem(.separator()) }
+        for profile in profiles {
+            let item = MenuBuilder.item(profile.name, #selector(MainWindowController.activateProfileItem(_:)))
+            item.representedObject = profile.id
+            if let mode = profile.mode { item.toolTip = "Sets the mode to \(mode.title)" }
+            menu.addItem(item)
+        }
+        menu.addItem(.separator())
+        menu.addItem(MenuBuilder.item("Edit Profiles…", #selector(MainWindowController.showProfiles(_:))))
     }
 }

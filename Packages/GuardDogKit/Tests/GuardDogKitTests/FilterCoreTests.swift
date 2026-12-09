@@ -365,7 +365,7 @@ struct FilterCoreTests {
         try core.updateRules([edited])
         let stored = try #require(core.currentRules.first)
         #expect(stored.action == .deny && stored.useCount == 1 && stored.modified == clock.now)
-        core.deleteRules([rule.id])
+        try core.deleteRules([rule.id])
         #expect(core.currentRules.isEmpty)
     }
 

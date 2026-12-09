@@ -10,16 +10,32 @@ import os
 @MainActor
 final class FilterState {
     private(set) var rules: [Rule] = [] {
-        didSet { compiled = CompiledRules(rules) }
+        didSet { recompile() }
     }
-    private(set) var settings = FilterSettings()
+    private(set) var settings = FilterSettings() {
+        didSet { if settings.activeProfileID != oldValue.activeProfileID { recompile() } }
+    }
     private(set) var alerts: [PendingAlert] = []
+    /// Profiles, networks, groups and blocklists.
+    private(set) var library = RuleLibrary() {
+        didSet { if library.groups != oldValue.groups { recompile() } }
+    }
+    /// Temporary rules that ended lately (read when they're shown).
+    private(set) var ended: [EndedRule] = []
+    /// Something the filter tells about (a profile switched, a new network, a subscription failing).
+    @ObservationIgnored var onNotice: ((FilterNotice) -> Void)?
     /// Whether the rules and settings have come from the filter.
     private(set) var isLoaded = false
 
     @ObservationIgnored private(set) var link: FilterLink?
     @ObservationIgnored private(set) var compiled = CompiledRules([])
     @ObservationIgnored private let log = Logger(subsystem: Bundle.main.bundleIdentifier ?? "com.pugglesoft.GuardDog", category: "Rules")
+
+    /// The rules that apply now, compiled: those in the profile that's on (or every profile), in groups that are on.
+    private func recompile() {
+        let library = library, active = settings.activeProfileID
+        compiled = CompiledRules(rules.filter { library.applies($0, activeProfile: active) })
+    }
 
     /// Connected: the rules, settings and alerts as the filter has them now.
     func attach(_ link: FilterLink) async {
@@ -28,6 +44,7 @@ final class FilterState {
             if case let .rules(rules) = try await link.send(.rules) { self.rules = rules }
             if case let .settings(settings) = try await link.send(.settings) { self.settings = settings }
             if case let .alerts(alerts) = try await link.send(.alerts) { self.alerts = alerts }
+            if case let .library(library) = try await link.send(.library) { self.library = library }
             isLoaded = true
         } catch {
             log.error("Reading the rules failed: \(error.localizedDescription, privacy: .public)")
@@ -47,6 +64,8 @@ final class FilterState {
             case let .rules(rules): self.rules = rules
             case let .settings(settings): self.settings = settings
             case let .alerts(alerts): self.alerts = alerts
+            case let .library(library): self.library = library
+            case let .notice(notice): onNotice?(notice)
             default: break
             }
         }
@@ -61,6 +80,15 @@ final class FilterState {
     // MARK: Looking up
 
     func rule(_ id: UUID) -> Rule? { rules.first { $0.id == id } }
+
+    /// The profile that's on.
+    var activeProfile: Profile? { library.profile(settings.activeProfileID) }
+
+    /// The mode in effect: the profile's, when the profile that's on has one.
+    var mode: FilterMode { activeProfile?.mode ?? settings.mode }
+
+    /// Whether a rule comes from a subscribed group: it can be turned off, not changed.
+    func isSubscribed(_ rule: Rule) -> Bool { library.group(rule.groupID)?.isRemote == true }
 
     var reviewCount: Int { rules.count { $0.needsReview } }
     var temporaryCount: Int { rules.count { $0.lifetime.isTemporary } }
@@ -90,6 +118,55 @@ final class FilterState {
     func update(_ rules: [Rule]) async throws { try await perform(.updateRules(rules)) }
     func delete(_ ids: [UUID]) async throws { try await perform(.deleteRules(ids)) }
     func answer(_ answer: AlertAnswer) async throws { try await perform(.answer(answer)) }
+    func change(_ changes: RuleChanges) async throws {
+        guard !changes.isEmpty else { return }
+        try await perform(.changeRules(changes))
+    }
+
+    func activateProfile(_ id: UUID?) async throws { try await perform(.activateProfile(id)) }
+    func save(_ profile: Profile) async throws { try await perform(.saveProfile(profile)) }
+    func deleteProfile(_ id: UUID) async throws { try await perform(.deleteProfile(id)) }
+    func save(_ group: RuleGroup) async throws { try await perform(.saveGroup(group)) }
+    func deleteGroup(_ id: UUID) async throws { try await perform(.deleteGroup(id)) }
+    func save(_ list: Blocklist) async throws { try await perform(.saveBlocklist(list)) }
+    func deleteBlocklist(_ id: UUID) async throws { try await perform(.deleteBlocklist(id)) }
+    func updateSubscriptions(_ ids: [UUID]) async throws { try await perform(.updateSubscriptions(ids)) }
+    func setEntries(_ entries: [String], enabled: Bool) async throws { try await perform(.setEntriesEnabled(entries, enabled)) }
+    func save(_ network: KnownNetwork) async throws { try await perform(.saveNetwork(network)) }
+    func forgetNetworks(_ ids: [String]) async throws { try await perform(.forgetNetworks(ids)) }
+    func noteWiFiName(_ name: String?) async throws { try await perform(.noteWiFiName(name)) }
+    func restoreEnded(_ ids: [UUID]) async throws {
+        try await perform(.restoreEnded(ids))
+        await refreshEnded()
+    }
+    func forgetEnded(_ ids: [UUID]) async throws {
+        try await perform(.forgetEnded(ids))
+        await refreshEnded()
+    }
+
+    /// The temporary rules that ended lately, again.
+    func refreshEnded() async {
+        guard let link, case let .endedRules(ended)? = try? await link.send(.endedRules) else { return }
+        self.ended = ended
+    }
+
+    /// A page of blocklist entries.
+    func entries(_ query: BlocklistEntryQuery) async throws -> BlocklistEntryPage {
+        guard let link else { throw FilterLinkError("GuardDog isn’t connected to its network filter.") }
+        switch try await link.send(.blocklistEntries(query)) {
+        case let .blocklistEntries(page): return page
+        case let .failure(message): throw FilterLinkError(message)
+        default: throw FilterLinkError("GuardDog’s network filter answered something unexpected.")
+        }
+    }
+
+    /// Asks the filter something that answers with a value.
+    func ask(_ request: FilterRequest) async throws -> FilterResponse {
+        guard let link else { throw FilterLinkError("GuardDog isn’t connected to its network filter.") }
+        let response = try await link.send(request)
+        if case let .failure(message) = response { throw FilterLinkError(message) }
+        return response
+    }
 
     /// Changes the settings: `edit` is applied to them as they are now.
     func change(_ edit: (inout FilterSettings) -> Void) async throws {
@@ -124,7 +201,7 @@ final class FilterState {
         })
     }
 
-    private func perform(_ request: FilterRequest) async throws {
+    func perform(_ request: FilterRequest) async throws {
         guard let link else { throw FilterLinkError("GuardDog isn’t connected to its network filter.") }
         switch try await link.send(request) {
         case .ok: break

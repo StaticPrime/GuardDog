@@ -58,11 +58,15 @@ public struct FlowResolution: Sendable, Equatable {
 public enum FilterCoreError: Error, Equatable, LocalizedError {
     case noSuchAlert
     case invalidRule(String)
+    case subscribedRule
+    case invalid(String)
 
     public var errorDescription: String? {
         switch self {
         case .noSuchAlert: "That connection was already decided."
         case let .invalidRule(reason): reason
+        case .subscribedRule: "Rules from a subscribed group can’t be changed or deleted here: turn them off instead, or unsubscribe from the group."
+        case let .invalid(reason): reason
         }
     }
 }
@@ -79,17 +83,38 @@ public final class FilterCore: @unchecked Sendable {
     /// forever: beyond it, connections are decided without a rule.
     public static let reviewRuleLimit = 5_000
 
-    private let lock = NSLock()
-    private let environment: FilterEnvironment
-    private let clock: @Sendable () -> Date
+    let lock = NSLock()
+    let environment: FilterEnvironment
+    let clock: @Sendable () -> Date
 
-    private var rules: [Rule]
-    private var indexByID: [UUID: Int] = [:]
+    /// Every rule: this Mac's, and those of subscribed groups (which aren't kept with them, but come again with each
+    /// download).
+    var rules: [Rule]
+    var indexByID: [UUID: Int] = [:]
     /// The programs enabled rules are about, by path, for telling when a program's code changed.
     private var identitiesByPath: [String: [ProcessIdentity]] = [:]
-    private var compiled: CompiledRules
-    private var settings: FilterSettings
+    /// The rules that apply now: those in no profile or the one that's on, in no group or one that's on.
+    var compiled: CompiledRules
+    var settings: FilterSettings
     private var sessions: Set<String>?
+
+    /// Profiles, networks, groups and blocklists.
+    var library: RuleLibrary
+    /// The entries of the blocklists (and remote groups) that are on, filed for lookups.
+    var blocklist = BlocklistIndex()
+    /// What each blocklist and remote group lists, by its identifier.
+    var listContents: [UUID: BlocklistContent] = [:]
+    /// Changes when what the blocklists list does, so the index is filed again (`rebuildBlocklistIndex`).
+    var listGeneration = 0
+    var indexedGeneration = 0
+    /// How often each blocklist entry denied a connection.
+    var entryUse: [String: BlocklistEntryUse] = [:]
+    /// Temporary rules that ended lately, newest first.
+    var ended: [EndedRule] = []
+    /// Subscriptions to download at once (Update Now).
+    var forcedUpdates: Set<UUID> = []
+    /// The most ended rules kept.
+    public static let endedKept = 100
 
     private struct Waiting {
         var flowID: UUID
@@ -106,22 +131,42 @@ public final class FilterCore: @unchecked Sendable {
     private var alerts: [UUID: AlertState] = [:]
     private var alertKeys: [String: UUID] = [:]
 
-    private var events: [FilterEvent] = []
+    var events: [FilterEvent] = []
     private var resolutions: [FlowResolution] = []
-    /// Changes worth keeping on disk: the rules (which includes their use) and the settings.
-    private var rulesChanged = false
-    private var settingsChanged = false
+    /// Changes worth keeping on disk: the rules (which includes their use), the settings, the library, the ended rules
+    /// and the blocklist entries' use.
+    var rulesChanged = false
+    var settingsChanged = false
+    var libraryChanged = false
+    var endedChanged = false
+    var entryUseChanged = false
 
-    public init(rules: [Rule], settings: FilterSettings, environment: FilterEnvironment, clock: @escaping @Sendable () -> Date = { Date() }) {
+    public init(rules: [Rule], settings: FilterSettings, library: RuleLibrary = RuleLibrary(), ended: [EndedRule] = [],
+                entryUse: [String: BlocklistEntryUse] = [:], environment: FilterEnvironment, clock: @escaping @Sendable () -> Date = { Date() }) {
         self.environment = environment
         self.clock = clock
-        self.rules = rules
+        var library = library
+        library.addFactoryGroups(now: clock())
+        // Rules that come with GuardDog, kept before their group existed, are filed in it.
+        self.rules = rules.map { rule in
+            var rule = rule
+            if rule.groupID == nil, rule.origin == .factory { rule.groupID = FactoryGroups.group(ofFactoryRule: rule.id) }
+            return rule
+        }
+        var settings = settings
+        if library.profile(settings.activeProfileID) == nil { settings.activeProfileID = nil }
         self.settings = settings
-        compiled = CompiledRules(rules)
+        self.library = library
+        self.ended = ended
+        self.entryUse = entryUse
+        compiled = CompiledRules([])
         sessions = environment.loginSessions()
         reindex()
-        // Rules from before the Mac last restarted, or for a session or app instance that has gone, are let go now.
-        lock.withLock { expireLocked(clock()) }
+        lock.withLock {
+            compiled = CompiledRules(self.rules.filter { self.applies($0) })
+            // Rules from before the Mac last restarted, or for a session or app instance that has gone, are let go now.
+            expireLocked(clock())
+        }
         events = []
     }
 
@@ -130,6 +175,19 @@ public final class FilterCore: @unchecked Sendable {
     public var currentRules: [Rule] { lock.withLock { rules } }
     public var currentSettings: FilterSettings { lock.withLock { settings } }
     public var currentAlerts: [PendingAlert] { lock.withLock { sortedAlerts() } }
+    public var currentLibrary: RuleLibrary { lock.withLock { library } }
+    public var currentEnded: [EndedRule] { lock.withLock { ended } }
+
+    /// The mode in effect: the profile's that's on, when it has one; else the mode set.
+    public var mode: FilterMode { lock.withLock { effectiveMode } }
+
+    var effectiveMode: FilterMode { library.profile(settings.activeProfileID)?.mode ?? settings.mode }
+
+    /// Whether a rule applies with the profile that's on and the groups as they are.
+    func applies(_ rule: Rule) -> Bool { library.applies(rule, activeProfile: settings.activeProfileID) }
+
+    /// Whether a rule comes from a subscribed group, and so can be turned off but not changed or deleted.
+    func isSubscribed(_ rule: Rule) -> Bool { library.group(rule.groupID)?.isRemote == true }
 
     /// The rules that apply to a connection, the one that decides first.
     /// Whether a Hide rule covers a connection: it's then left out of the history and the Monitor.
@@ -155,12 +213,13 @@ public final class FilterCore: @unchecked Sendable {
                 events = []
                 resolutions = []
             }
-            var latestRules: Int?, latestSettings: Int?, latestAlerts: Int?
+            var latestRules: Int?, latestSettings: Int?, latestAlerts: Int?, latestLibrary: Int?
             for (index, event) in events.enumerated() {
                 switch event {
                 case .rules: latestRules = index
                 case .settings: latestSettings = index
                 case .alerts: latestAlerts = index
+                case .library: latestLibrary = index
                 default: break
                 }
             }
@@ -169,6 +228,7 @@ public final class FilterCore: @unchecked Sendable {
                 case .rules: index == latestRules
                 case .settings: index == latestSettings
                 case .alerts: index == latestAlerts
+                case .library: index == latestLibrary
                 default: true
                 }
             }.map(\.element)
@@ -176,14 +236,27 @@ public final class FilterCore: @unchecked Sendable {
         }
     }
 
-    /// Whether the rules or the settings changed since the last call, so they're saved.
-    public func takeChanges() -> (rules: [Rule]?, settings: FilterSettings?) {
+    /// What changed since the last call and is kept on disk: nil for what didn't.
+    public struct Changes: Sendable {
+        /// This Mac's rules (not those of subscribed groups).
+        public var rules: [Rule]?
+        public var settings: FilterSettings?
+        public var library: RuleLibrary?
+        public var ended: [EndedRule]?
+        public var entryUse: [String: BlocklistEntryUse]?
+    }
+
+    public func takeChanges() -> Changes {
         lock.withLock {
             defer {
                 rulesChanged = false
                 settingsChanged = false
+                libraryChanged = false
+                endedChanged = false
+                entryUseChanged = false
             }
-            return (rulesChanged ? rules : nil, settingsChanged ? settings : nil)
+            return Changes(rules: rulesChanged ? rules.filter { !isSubscribed($0) } : nil, settings: settingsChanged ? settings : nil,
+                           library: libraryChanged ? library : nil, ended: endedChanged ? ended : nil, entryUse: entryUseChanged ? entryUse : nil)
         }
     }
 
@@ -196,7 +269,12 @@ public final class FilterCore: @unchecked Sendable {
             if Self.isResolverLookup(facts) { return .allow(.exempt) }
             if !settings.filterSwitch.isOn(at: now) { return .allow(.filterOff) }
             var askRule: UUID?
-            if let match = compiled.decide(facts, isActive: { self.lasts($0, for: facts, at: now) }) {
+            let match = compiled.decide(facts, isActive: { self.lasts($0, for: facts, at: now) })
+            if let listed = blocklist.match(facts, disabled: library.disabledEntries), match.map({ $0.rank < listed.rank }) ?? true {
+                noteEntryUse(listed.entry, at: now)
+                return .deny(FlowVerdict(.denied, .blocklist, entry: listed.entry))
+            }
+            if let match {
                 noteUse(match.rule.id, at: now)
                 switch match.rule.action {
                 case .allow: return .allow(FlowVerdict(.allowed, .rule, rule: match.rule.id))
@@ -206,8 +284,9 @@ public final class FilterCore: @unchecked Sendable {
                 }
             }
             let changed = askRule == nil ? changedIdentity(of: facts.app) : nil
-            if askRule == nil, changed == nil, settings.mode != .ask {
-                return silently(facts, action: settings.mode == .allowSilently ? .allow : .deny, reason: .silentMode, at: now)
+            let mode = effectiveMode
+            if askRule == nil, changed == nil, mode != .ask {
+                return silently(facts, action: mode == .allowSilently ? .allow : .deny, reason: .silentMode, at: now)
             }
             guard let presenter else {
                 if askRule != nil {
@@ -255,9 +334,10 @@ public final class FilterCore: @unchecked Sendable {
         } else {
             alert.defaultRemote(settings.defaultRemote)
         }
+        // Made in the profile that's on: a profile that denies silently shouldn't leave its denials everywhere.
         return Rule(process: .program(ProgramMatch(identity: facts.app)), direction: DirectionMatch(facts.direction), remote: remote.remote,
                     ports: facts.servicePort.map(PortSet.single) ?? .any, transport: facts.transport == .other ? nil : facts.transport,
-                    action: action, needsReview: true, origin: origin, created: now)
+                    action: action, needsReview: true, origin: origin, created: now, profileID: settings.activeProfileID)
     }
 
     /// Holds a connection for an alert: a new one, or the one already waiting for a connection like it.
@@ -327,7 +407,8 @@ public final class FilterCore: @unchecked Sendable {
                                 remote: answer.remote.remote,
                                 ports: answer.onlyPort ? facts.servicePort.map(PortSet.single) ?? .any : .any,
                                 transport: answer.onlyPort && facts.transport != .other ? facts.transport : nil,
-                                action: answer.action, lifetime: lifetime, notes: answer.notes, origin: .alert, created: now)
+                                action: answer.action, lifetime: lifetime, notes: answer.notes, origin: .alert, created: now,
+                                profileID: library.profile(answer.profileID)?.id)
                 insert([rule])
                 noteUse(rule.id, at: now)
                 ruleID = rule.id
@@ -381,23 +462,38 @@ public final class FilterCore: @unchecked Sendable {
     }
 
     /// Decides the waiting connections of an alert, and lets the alert go.
-    private func resolve(_ alertID: UUID, _ verdict: FlowVerdict) {
+    func resolve(_ alertID: UUID, _ verdict: FlowVerdict) {
         guard let state = alerts.removeValue(forKey: alertID) else { return }
         if alertKeys[state.key] == alertID { alertKeys.removeValue(forKey: state.key) }
         for waiting in state.waiting { resolutions.append(FlowResolution(flowID: waiting.flowID, verdict: verdict, resume: true)) }
         events.append(.alerts(sortedAlerts()))
     }
 
-    /// The alerts the rules decide now (after a rule was added or changed, say) are decided.
-    private func reconsiderAlerts(at now: Date) {
+    /// The alerts the rules (or the blocklists) decide now, after a rule was added or changed, say, are decided.
+    func reconsiderAlerts(at now: Date) {
         if !settings.filterSwitch.isOn(at: now) {
             for id in Array(alerts.keys) { resolve(id, .filterOff) }
             return
         }
         for (id, state) in alerts {
             let facts = state.alert.facts
-            guard let match = compiled.decide(facts, isActive: { self.lasts($0, for: facts, at: now) }), match.rule.action != .ask else { continue }
+            let match = compiled.decide(facts, isActive: { self.lasts($0, for: facts, at: now) })
+            if let listed = blocklist.match(facts, disabled: library.disabledEntries), match.map({ $0.rank < listed.rank }) ?? true {
+                resolve(id, FlowVerdict(.denied, .blocklist, entry: listed.entry))
+                continue
+            }
+            guard let match, match.rule.action != .ask else { continue }
             resolve(id, FlowVerdict(match.rule.action == .allow ? .allowed : .denied, .rule, rule: match.rule.id))
+        }
+    }
+
+    /// Decides the alerts waiting when GuardDog stopped asking (the mode, or the profile that's on, changed) as the new
+    /// mode decides.
+    func decideWaiting(ifModeWas old: FilterMode, at now: Date) {
+        let new = effectiveMode
+        guard old == .ask, new != .ask else { return }
+        for id in Array(alerts.keys) {
+            decideWithoutAnswer(id, action: new == .allowSilently ? .allow : .deny, reason: .silentMode, at: now)
         }
     }
 
@@ -422,7 +518,7 @@ public final class FilterCore: @unchecked Sendable {
     }
 
     /// Decides an alert no one answered, with a rule made for review.
-    private func decideWithoutAnswer(_ id: UUID, action: RuleAction, reason: FlowVerdict.Reason, at now: Date) {
+    func decideWithoutAnswer(_ id: UUID, action: RuleAction, reason: FlowVerdict.Reason, at now: Date) {
         guard let state = alerts[id] else { return }
         let origin: RuleOrigin = reason == .fallback ? .fallback : (reason == .autoAnswered ? .autoAnswer : .silentMode)
         let rule = reviewRule(for: state.alert.facts, action: action, origin: origin, at: now)
@@ -470,19 +566,25 @@ public final class FilterCore: @unchecked Sendable {
         }
     }
 
-    /// Lets go of the temporary rules that ended.
+    /// Lets go of the temporary rules that ended, keeping the latest of them for a while (they can be brought back).
     private func expireLocked(_ now: Date) {
-        let before = rules.count
+        var gone: [Rule] = []
         rules.removeAll { rule in
-            switch rule.lifetime {
+            let over = switch rule.lifetime {
             case .forever: false
             case let .until(end): now >= end
             case let .untilQuit(instance, boot): boot != environment.bootSession || !environment.isRunning(instance)
             case let .untilLogout(session, boot): boot != environment.bootSession || !sessionLasts(session)
             case let .untilRestart(boot): boot != environment.bootSession
             }
+            if over { gone.append(rule) }
+            return over
         }
-        if rules.count != before { rulesDidChange() }
+        guard !gone.isEmpty else { return }
+        ended.insert(contentsOf: gone.reversed().map { EndedRule(rule: $0, ended: now) }, at: 0)
+        if ended.count > Self.endedKept { ended.removeLast(ended.count - Self.endedKept) }
+        endedChanged = true
+        rulesDidChange()
     }
 
     /// Whether a rule still lasts, for a connection: a rule that lasts until an app quits is about the instance that
@@ -511,15 +613,18 @@ public final class FilterCore: @unchecked Sendable {
 
     public func addRules(_ new: [Rule]) throws {
         try lock.withLock {
-            for rule in new { try Self.check(rule) }
-            insert(new.map { rule -> Rule in
-                var rule = rule
-                if indexByID[rule.id] != nil { rule.id = UUID() }
-                rule.lifetime = completed(rule.lifetime)
-                return rule
-            })
+            for rule in new { try check(rule) }
+            insert(new.map(prepared))
             reconsiderAlerts(at: clock())
         }
+    }
+
+    /// A rule a client sent, as it's added: a new identifier if it's taken, its lifetime completed.
+    func prepared(_ rule: Rule) -> Rule {
+        var rule = rule
+        if indexByID[rule.id] != nil { rule.id = UUID() }
+        rule.lifetime = completed(rule.lifetime)
+        return rule
     }
 
     /// A client can't tell this boot or a person's login session: a rule it makes to last until a logout or a restart
@@ -538,46 +643,65 @@ public final class FilterCore: @unchecked Sendable {
 
     public func updateRules(_ changed: [Rule]) throws {
         try lock.withLock {
-            for rule in changed { try Self.check(rule) }
+            for rule in changed { try check(rule) }
             let now = clock()
-            for var rule in changed {
-                guard let index = indexByID[rule.id] else { continue }
-                if !rule.sameSettings(as: rules[index]) { rule.modified = now }
-                // How often it was used is the filter's to count.
-                rule.useCount = rules[index].useCount
-                rule.lastUsed = rules[index].lastUsed
-                rules[index] = rule
-            }
+            update(changed, at: now)
             rulesDidChange()
             reconsiderAlerts(at: now)
         }
     }
 
-    public func deleteRules(_ ids: [UUID]) {
-        lock.withLock {
+    /// Changes rules. A subscribed group's rule is only turned on or off: the group keeps which of its rules are off.
+    func update(_ changed: [Rule], at now: Date) {
+        for var rule in changed {
+            guard let index = indexByID[rule.id] else { continue }
+            if isSubscribed(rules[index]) {
+                guard rules[index].isEnabled != rule.isEnabled, let groupID = rules[index].groupID,
+                      let group = library.groups.firstIndex(where: { $0.id == groupID }) else { continue }
+                rules[index].isEnabled = rule.isEnabled
+                if rule.isEnabled { library.groups[group].disabledRules.remove(rule.id) } else { library.groups[group].disabledRules.insert(rule.id) }
+                libraryDidChange()
+                continue
+            }
+            if !rule.sameSettings(as: rules[index]) { rule.modified = now }
+            // How often it was used is the filter's to count.
+            rule.useCount = rules[index].useCount
+            rule.lastUsed = rules[index].lastUsed
+            rules[index] = rule
+        }
+    }
+
+    public func deleteRules(_ ids: [UUID]) throws {
+        try lock.withLock {
             let gone = Set(ids)
+            guard !rules.contains(where: { gone.contains($0.id) && isSubscribed($0) }) else { throw FilterCoreError.subscribedRule }
             rules.removeAll { gone.contains($0.id) }
             rulesDidChange()
         }
     }
 
+    /// Changes the settings. The profile that's on is changed by `activateProfile`, not here.
     public func setSettings(_ new: FilterSettings) {
         lock.withLock {
             let now = clock()
-            let old = settings
+            let mode = effectiveMode
+            var new = new
+            new.activeProfileID = settings.activeProfileID
+            if case let .activate(profile?) = new.unknownNetwork, library.profile(profile) == nil { new.unknownNetwork = .nothing }
             settings = new
             settingsDidChange()
-            if new.mode != .ask, old.mode == .ask {
-                // Alerts waiting when GuardDog stopped asking are decided as the new mode decides.
-                for id in Array(alerts.keys) {
-                    decideWithoutAnswer(id, action: new.mode == .allowSilently ? .allow : .deny, reason: .silentMode, at: now)
-                }
-            }
+            decideWaiting(ifModeWas: mode, at: now)
             reconsiderAlerts(at: now)
         }
     }
 
-    private static func check(_ rule: Rule) throws {
+    func check(_ rule: Rule) throws {
+        if let profile = rule.profileID, library.profile(profile) == nil { throw FilterCoreError.invalidRule("The rule’s profile isn’t there any more.") }
+        if let group = rule.groupID, library.group(group) == nil { throw FilterCoreError.invalidRule("The rule’s group isn’t there any more.") }
+        try Self.check(rule)
+    }
+
+    static func check(_ rule: Rule) throws {
         if case let .addresses(list) = rule.remote, let bad = list.first(where: { AddressPattern($0) == nil }) {
             throw FilterCoreError.invalidRule("“\(bad)” isn’t an address, a range or a network.")
         }
@@ -587,11 +711,11 @@ public final class FilterCore: @unchecked Sendable {
     }
 
     /// Adds rules without filing every rule again: a silent mode adds one for each new kind of connection.
-    private func insert(_ new: [Rule]) {
+    func insert(_ new: [Rule]) {
         guard !new.isEmpty else { return }
         let start = rules.count
         rules.append(contentsOf: new)
-        compiled.append(new)
+        compiled.append(new.filter(applies))
         for (offset, rule) in new.enumerated() {
             indexByID[rule.id] = start + offset
             if rule.isEnabled, case let .program(program) = rule.process, program.checksIdentity, !program.identity.path.isEmpty,
@@ -610,19 +734,30 @@ public final class FilterCore: @unchecked Sendable {
         rulesChanged = true
     }
 
-    private func rulesDidChange() {
-        compiled = CompiledRules(rules)
+    private func noteEntryUse(_ entry: String, at now: Date) {
+        entryUse[entry, default: BlocklistEntryUse(count: 0, last: now)].count += 1
+        entryUse[entry]?.last = now
+        entryUseChanged = true
+    }
+
+    func rulesDidChange() {
+        compiled = CompiledRules(rules.filter(applies))
         reindex()
         rulesChanged = true
         events.append(.rules(rules))
     }
 
-    private func settingsDidChange() {
+    func settingsDidChange() {
         settingsChanged = true
         events.append(.settings(settings))
     }
 
-    private func reindex() {
+    func libraryDidChange() {
+        libraryChanged = true
+        events.append(.library(library))
+    }
+
+    func reindex() {
         indexByID = Dictionary(rules.enumerated().map { ($1.id, $0) }, uniquingKeysWith: { first, _ in first })
         identitiesByPath = [:]
         for rule in rules where rule.isEnabled {
@@ -633,7 +768,7 @@ public final class FilterCore: @unchecked Sendable {
         }
     }
 
-    private func sortedAlerts() -> [PendingAlert] {
+    func sortedAlerts() -> [PendingAlert] {
         alerts.values.map(\.alert).sorted { $0.firstSeen == $1.firstSeen ? $0.id.uuidString < $1.id.uuidString : $0.firstSeen < $1.firstSeen }
     }
 }

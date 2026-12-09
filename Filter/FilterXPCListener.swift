@@ -111,7 +111,7 @@ final class FilterClientSession: NSObject, FilterServiceXPC, @unchecked Sendable
         case let .updateRules(rules):
             change(reply, "Changed \(rules.count) rules") { try core.updateRules(rules) }
         case let .deleteRules(ids):
-            change(reply, "Deleted \(ids.count) rules") { core.deleteRules(ids) }
+            change(reply, "Deleted \(ids.count) rules") { try core.deleteRules(ids) }
         case let .setSettings(settings):
             change(reply, "Settings changed: mode \(settings.mode.rawValue)") { core.setSettings(settings) }
         case let .history(query):
@@ -127,6 +127,53 @@ final class FilterClientSession: NSObject, FilterServiceXPC, @unchecked Sendable
             change(reply, "An alert was answered: \(answer.action.rawValue), \(answer.lifetime.rawValue)") {
                 try core.answer(answer, userID: hello.userID)
             }
+        case .library:
+            reply(XPCCodec.encode(FilterResponse.library(core.currentLibrary)))
+        case let .saveProfile(profile):
+            change(reply, "Profile saved") { try core.saveProfile(profile) }
+        case let .deleteProfile(id):
+            change(reply, "Profile deleted") { core.deleteProfile(id) }
+        case let .activateProfile(id):
+            change(reply, id == nil ? "Every profile turned off" : "A profile was turned on") { try core.activateProfile(id) }
+        case let .saveGroup(group):
+            change(reply, "Group saved (\(group.kind.rawValue))") { try core.saveGroup(group) }
+        case let .deleteGroup(id):
+            change(reply, "Group deleted") { try core.deleteGroup(id) }
+        case let .saveBlocklist(list):
+            change(reply, "Blocklist saved") { try core.saveBlocklist(list) }
+        case let .deleteBlocklist(id):
+            change(reply, "Blocklist deleted") { core.deleteBlocklist(id) }
+        case let .updateSubscriptions(ids):
+            FilterService.shared.updateNow(ids)
+            reply(XPCCodec.encode(FilterResponse.ok))
+        case let .blocklistEntries(query):
+            reply(XPCCodec.encode(FilterResponse.blocklistEntries(core.blocklistEntries(query))))
+        case let .setEntriesEnabled(entries, enabled):
+            change(reply, "\(entries.count) blocklist entries turned \(enabled ? "on" : "off")") { core.setEntries(entries, enabled: enabled) }
+        case let .saveNetwork(network):
+            change(reply, "Network saved") { try core.saveNetwork(network) }
+        case let .forgetNetworks(ids):
+            change(reply, "\(ids.count) networks forgotten") { core.forgetNetworks(ids) }
+        case let .noteWiFiName(name):
+            change(reply, "Wi-Fi name noted") { core.noteWiFiName(name) }
+        case let .changeRules(changes):
+            change(reply, "Rules changed: \(changes.add.count) added, \(changes.update.count) changed, \(changes.delete.count) deleted") {
+                try core.change(changes)
+            }
+        case .endedRules:
+            reply(XPCCodec.encode(FilterResponse.endedRules(core.currentEnded)))
+        case let .restoreEnded(ids):
+            change(reply, "\(ids.count) ended rules brought back") { try core.restoreEnded(ids) }
+        case let .forgetEnded(ids):
+            change(reply, "\(ids.count) ended rules forgotten") { core.forgetEnded(ids) }
+        case .backup:
+            reply(XPCCodec.encode(FilterResponse.backup(FilterService.shared.backup())))
+        case .backups:
+            reply(XPCCodec.encode(FilterResponse.backups(FilterService.shared.automaticBackups())))
+        case let .restore(backup, authorization):
+            reply(XPCCodec.encode(FilterService.shared.restore(backup, authorization: authorization)))
+        case let .restoreBackup(name, authorization):
+            reply(XPCCodec.encode(FilterService.shared.restoreAutomatic(name, authorization: authorization)))
         }
     }
 

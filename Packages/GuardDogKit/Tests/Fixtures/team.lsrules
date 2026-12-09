@@ -1,0 +1,19 @@
+{
+  "name": "Example Team Rules",
+  "description": "Rules the example team shares.",
+  "rules": [
+    { "process": "/Applications/Safari.app/Contents/MacOS/Safari", "remote-domains": ["example.com", "example.org"], "action": "allow" },
+    { "process": "/usr/bin/curl", "via": "/usr/bin/ssh", "remote-hosts": "a.example.net, b.example.net", "ports": "443", "protocol": "tcp", "action": "deny", "priority": "high", "notes": "No fetching." },
+    { "process": "/Applications/Mail.app/Contents/MacOS/Mail", "remote": "local-net", "direction": "incoming", "action": "ask", "disabled": true },
+    { "process": "any", "remote-addresses": "203.0.113.0/24, 198.51.100.1-198.51.100.9", "ports": 8000, "action": "deny" },
+    { "process": "/usr/bin/nc", "remote-hosts": "x.example.com", "remote-domains": "y.example.com", "action": "allow" },
+    { "process": "/usr/bin/nc", "remote": "dns-servers", "action": "allow" },
+    { "process": "/usr/bin/nc", "remote": "any", "action": "maybe" },
+    { "remote": "any", "action": "allow" },
+    { "process": "any", "remote-domains": "denied-by-rule.example.com", "action": "deny" }
+  ],
+  "denied-remote-domains": ["blocked.example.com", "Also-Blocked.Example.COM"],
+  "denied-remote-hosts": "www.blocked.example.net",
+  "denied-remote-addresses": ["192.0.2.50", "10.1.2.3", "nonsense"],
+  "denied-remote-notes": "Things the team blocks."
+}

@@ -185,14 +185,52 @@ final class SampleFilterLink: FilterLink {
     /// Connections a hide rule covers: decided, but not shown or kept.
     private var hidden: Set<UUID> = []
 
-    init(mode: FilterMode = .ask, presenter: ClientRole? = .app, hasChosenMode: Bool = true) {
+    /// The sample's own backups, as the filter would keep them.
+    private var sampleBackups: [BackupInfo: FilterBackup] = [:]
+
+    init(mode: FilterMode = .ask, presenter: ClientRole? = .app, hasChosenMode: Bool = true, rules: [Rule]? = nil) {
         self.presenter = presenter
         let user = getuid()
-        core = FilterCore(rules: SampleTraffic.rules(now: Date()), settings: FilterSettings(mode: mode, hasChosenMode: hasChosenMode),
+        let now = Date()
+        core = FilterCore(rules: rules ?? SampleTraffic.rules(now: now) + SampleTraffic.organizedRules(now: now),
+                          settings: FilterSettings(mode: mode, hasChosenMode: hasChosenMode, unknownNetwork: .ask),
+                          library: SampleTraffic.library(now: now), ended: SampleTraffic.endedRules(now: now),
                           environment: FixedEnvironment(bootSession: "sample", sessions: [user: LoginSession(userID: user, sessionID: "sample")]))
         let store = try? HistoryStore(file: nil)
-        if let store { try? SampleTraffic.seedHistory(store, now: Date(), days: 8) }
+        if let store { try? SampleTraffic.seedHistory(store, now: now, days: 8) }
         history = store
+        // The subscriptions, downloaded an hour ago.
+        downloadDue(at: now.addingTimeInterval(-3_600))
+        let backup = core.backup(appVersion: "1.0.0 (1)")
+        for day in 1...3 {
+            let date = now.addingTimeInterval(-Double(day) * 86_400)
+            sampleBackups[BackupInfo(name: "GuardDog \(Self.day(date)).guarddogbackup", created: date, size: 48_000 + day * 120)] = backup
+        }
+    }
+
+    private static func day(_ date: Date) -> String {
+        let formatter = DateFormatter()
+        formatter.locale = Locale(identifier: "en_US_POSIX")
+        formatter.dateFormat = "yyyy-MM-dd"
+        return formatter.string(from: date)
+    }
+
+    /// "Downloads" the subscriptions that are due from the sample, and files their entries.
+    private func downloadDue(at now: Date = Date()) {
+        for target in core.dueSubscriptions() {
+            if let data = SampleTraffic.download(target.url), let content = try? SubscriptionContent.read(data, for: target) {
+                core.subscriptionUpdated(target.id, content: content, at: now)
+            } else {
+                core.subscriptionFailed(target.id, reason: "A server with that name couldn’t be found.", at: now)
+            }
+        }
+        if core.needsBlocklistIndex { core.rebuildBlocklistIndex() }
+    }
+
+    /// The Mac joining a network, as the filter would tell it.
+    func joinNetwork(_ routerMAC: String?) {
+        core.noteNetwork(routerMAC.map { NetworkSighting(routerMAC: $0) })
+        flushSoon()
     }
 
     func connect(role: ClientRole) async throws -> FilterStatus {
@@ -306,7 +344,7 @@ final class SampleFilterLink: FilterLink {
             case .alerts: return .alerts(core.currentAlerts)
             case let .addRules(rules): try core.addRules(rules)
             case let .updateRules(rules): try core.updateRules(rules)
-            case let .deleteRules(ids): core.deleteRules(ids)
+            case let .deleteRules(ids): try core.deleteRules(ids)
             case let .setSettings(settings): core.setSettings(settings)
             case let .answer(answer): try core.answer(answer, userID: getuid())
             case let .history(query): return .history(try store().hosts(query))
@@ -318,7 +356,32 @@ final class SampleFilterLink: FilterLink {
                 writeHistory()
                 return .log(try store().log(query))
             case let .forgetHistory(scope): try store().forget(scope)
+            case .library: return .library(core.currentLibrary)
+            case let .saveProfile(profile): try core.saveProfile(profile)
+            case let .deleteProfile(id): core.deleteProfile(id)
+            case let .activateProfile(id): try core.activateProfile(id)
+            case let .saveGroup(group): try core.saveGroup(group)
+            case let .deleteGroup(id): try core.deleteGroup(id)
+            case let .saveBlocklist(list): try core.saveBlocklist(list)
+            case let .deleteBlocklist(id): core.deleteBlocklist(id)
+            case let .updateSubscriptions(ids): core.requestUpdate(ids)
+            case let .blocklistEntries(query): return .blocklistEntries(core.blocklistEntries(query))
+            case let .setEntriesEnabled(entries, enabled): core.setEntries(entries, enabled: enabled)
+            case let .saveNetwork(network): try core.saveNetwork(network)
+            case let .forgetNetworks(ids): core.forgetNetworks(ids)
+            case let .noteWiFiName(name): core.noteWiFiName(name)
+            case let .changeRules(changes): try core.change(changes)
+            case .endedRules: return .endedRules(core.currentEnded)
+            case let .restoreEnded(ids): try core.restoreEnded(ids)
+            case let .forgetEnded(ids): core.forgetEnded(ids)
+            case .backup: return .backup(core.backup(appVersion: "1.0.0 (1)"))
+            case .backups: return .backups(sampleBackups.keys.sorted { $0.name > $1.name })
+            case let .restore(backup, _): core.restore(backup)
+            case let .restoreBackup(name, _):
+                guard let backup = sampleBackups.first(where: { $0.key.name == name })?.value else { throw BackupError.noSuchBackup }
+                core.restore(backup)
             }
+            downloadDue()
             return .ok
         } catch {
             return .failure(error.localizedDescription)

@@ -213,6 +213,19 @@ public struct RuleRank: Comparable, Sendable {
     public var created: Date
     public var id: UUID
 
+    public init(priority: Int, remote: Int, portCount: Int, namesProtocol: Bool, process: Int, oneDirection: Bool, action: Int,
+                created: Date, id: UUID) {
+        self.priority = priority
+        self.remote = remote
+        self.portCount = portCount
+        self.namesProtocol = namesProtocol
+        self.process = process
+        self.oneDirection = oneDirection
+        self.action = action
+        self.created = created
+        self.id = id
+    }
+
     public init(rule: Rule, remoteScore: Int) {
         priority = rule.priority.rank
         remote = remoteScore

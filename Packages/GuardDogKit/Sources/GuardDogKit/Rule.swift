@@ -306,6 +306,10 @@ public enum RuleOrigin: String, Codable, Sendable, CaseIterable {
     case factory
     /// Made when a program's code changed and the person chose to deny it.
     case identityChange
+    /// Read from a rule file.
+    case imported
+    /// From a rule group subscribed to at an address.
+    case subscription
 }
 
 /// A rule.
@@ -331,12 +335,16 @@ public struct Rule: Codable, Hashable, Sendable, Identifiable {
     public var modified: Date
     public var lastUsed: Date?
     public var useCount: Int
+    /// The profile the rule belongs to: it applies only while that profile is on. Nil: it applies in every profile.
+    public var profileID: UUID?
+    /// The rule group it's filed in, if any: a group can be turned off as a whole.
+    public var groupID: UUID?
 
     public init(id: UUID = UUID(), process: ProcessMatch, direction: DirectionMatch = .outgoing, remote: RemoteMatch = .any,
                 ports: PortSet = .any, transport: TransportProtocol? = nil, action: RuleAction, priority: RulePriority = .normal,
                 lifetime: RuleLifetime = .forever, isEnabled: Bool = true, needsReview: Bool = false, notes: String = "",
                 origin: RuleOrigin = .user, name: String? = nil, created: Date = Date(), modified: Date? = nil,
-                lastUsed: Date? = nil, useCount: Int = 0) {
+                lastUsed: Date? = nil, useCount: Int = 0, profileID: UUID? = nil, groupID: UUID? = nil) {
         self.id = id
         self.process = process
         self.direction = direction
@@ -355,11 +363,13 @@ public struct Rule: Codable, Hashable, Sendable, Identifiable {
         self.modified = modified ?? created
         self.lastUsed = lastUsed
         self.useCount = useCount
+        self.profileID = profileID
+        self.groupID = groupID
     }
 
     private enum CodingKeys: String, CodingKey {
         case id, process, direction, remote, ports, transport, action, priority, lifetime, isEnabled, needsReview, notes, origin,
-             name, created, modified, lastUsed, useCount
+             name, created, modified, lastUsed, useCount, profileID, groupID
     }
 
     /// Reads a rule kept by an earlier version too: what it didn't keep takes its default.
@@ -383,6 +393,8 @@ public struct Rule: Codable, Hashable, Sendable, Identifiable {
         modified = try values.decodeIfPresent(Date.self, forKey: .modified) ?? created
         lastUsed = try values.decodeIfPresent(Date.self, forKey: .lastUsed)
         useCount = try values.decodeIfPresent(Int.self, forKey: .useCount) ?? 0
+        profileID = try values.decodeIfPresent(UUID.self, forKey: .profileID)
+        groupID = try values.decodeIfPresent(UUID.self, forKey: .groupID)
     }
 
     /// Whether two rules are the same rule, apart from when it was last used and how often.

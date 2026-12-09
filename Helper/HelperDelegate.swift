@@ -11,7 +11,8 @@ final class HelperDelegate: NSObject, NSApplicationDelegate {
     let model = HelperModel()
     let traffic = HelperTraffic()
     private(set) var preferences = HelperPreferences.load()
-    private lazy var notifier = HelperNotifier(records: Self.isSample)
+    private(set) lazy var notifier = HelperNotifier(records: Self.isSample)
+    private let wifi = WiFiNames()
     /// The icon shows red until then, after a connection is denied.
     private var flashUntil: Date?
     private(set) lazy var alerts = AlertPresenter(state: state, role: .helper) { destination in AppDestination.open(destination) }
@@ -42,9 +43,14 @@ final class HelperDelegate: NSObject, NSApplicationDelegate {
         popover.contentViewController = NSHostingController(rootView: HelperPanelView(state: state, model: model, traffic: traffic, helper: self))
         follow(self, read: { helper in
             _ = helper.state.settings
+            _ = helper.state.library.profiles
             _ = helper.state.alerts
             _ = helper.model.connection
         }, changed: { $0.updateIcon() })
+        // The filter's word on profiles, networks and subscriptions.
+        state.onNotice = { [weak self] notice in self?.handle(notice) }
+        wifi.onName = { [weak self] name in self?.noteWiFiName(name) }
+        follow(self, read: { _ = $0.state.library.currentNetworkID }, changed: { $0.wifi.report() })
         applyPreferences()
         // GuardDog's Settings changed how the helper shows itself.
         DistributedNotificationCenter.default().addObserver(forName: HelperPreferences.changedNotification, object: nil, queue: .main) { [weak self] _ in
@@ -109,6 +115,7 @@ final class HelperDelegate: NSObject, NSApplicationDelegate {
                 await state.attach(link)
                 guard self.link === link else { return }
                 model.connection = .connected
+                wifi.report()
                 retryDelay = 2
                 log.info("Connected to GuardDog’s network filter")
             } catch {
@@ -139,11 +146,35 @@ final class HelperDelegate: NSObject, NSApplicationDelegate {
         applyPreferences()
     }
 
-    /// The icon shown or hidden, a glyph or a glyph with a meter.
+    /// The icon shown or hidden, a glyph or a glyph with a meter; Wi-Fi names read or not.
     private func applyPreferences() {
+        wifi.setWanted(preferences.showsWiFiNames && !Self.isSample)
         statusItem?.isVisible = preferences.showsIcon
         statusItem?.length = preferences.iconStyle == .glyphAndMeter ? NSStatusItem.variableLength : NSStatusItem.squareLength
         updateIcon()
+    }
+
+    // MARK: Profiles, networks and subscriptions
+
+    /// What the filter tells about: a notification, as the preferences ask, or the New Network alert.
+    func handle(_ notice: FilterNotice) {
+        switch notice {
+        case let .newNetwork(network):
+            // The Wi-Fi name first, so the alert can say which network it is.
+            wifi.report()
+            DispatchQueue.main.asyncAfter(deadline: .now() + (wifi.isWanted ? 0.6 : 0)) { [weak self] in
+                guard let self else { return }
+                NewNetworkPanel.show(state.library.network(network.id) ?? network, state: state)
+            }
+        default:
+            notifier.notice(notice, preferences: preferences)
+        }
+    }
+
+    /// Tells the filter the Wi-Fi network's name, when it's new for the network the Mac is on.
+    private func noteWiFiName(_ name: String?) {
+        guard let name, !name.isEmpty, state.isLoaded, let network = state.library.currentNetwork, network.wifiName != name else { return }
+        Task { try? await state.noteWiFiName(name) }
     }
 
     /// A denied connection flashes the icon and, if asked for, makes a notification.
@@ -181,12 +212,12 @@ final class HelperDelegate: NSObject, NSApplicationDelegate {
         } else if !settings.filterSwitch.isOn(at: Date()) {
             symbol = "shield.slash"
             description = "GuardDog: the filter is off"
-        } else if settings.mode == .ask {
+        } else if state.mode == .ask {
             symbol = "shield.lefthalf.filled"
             description = "GuardDog: asking about new connections"
         } else {
             symbol = "shield"
-            description = "GuardDog: \(settings.mode.title.lowercased())"
+            description = "GuardDog: \(state.mode.title.lowercased())"
         }
         if preferences.iconStyle == .glyphAndMeter {
             button.image = MeterIcon.image(symbol: symbol, description: description, sent: traffic.rate.sent, received: traffic.rate.received)

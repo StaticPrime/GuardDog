@@ -4,7 +4,7 @@ import SwiftUI
 
 /// Where in GuardDog's app something is shown, for the helper to open it there (`guarddog://<destination>`).
 enum AppDestination: String, CaseIterable {
-    case monitor, rules, review, settings
+    case monitor, rules, review, settings, groups, blocklists, profiles, networks
 
     var url: URL { URL(string: "guarddog://\(rawValue)")! }
 
@@ -79,6 +79,8 @@ final class AlertModel {
     var remote: AlertRemoteScope = .any
     var onlyPort = false
     var lifetime: AlertLifetime = .forever
+    /// Whether the rule goes in the profile that's on (rather than every profile), when one is.
+    var inActiveProfile = true
     var notes = ""
     var section: Section?
     /// Keys and clicks are ignored for the first second, so typing ahead can't answer an alert that just appeared.
@@ -99,6 +101,7 @@ final class AlertModel {
         remote = alert.defaultRemote(settings.defaultRemote)
         onlyPort = false
         lifetime = settings.defaultLifetime
+        inActiveProfile = true
         notes = ""
         section = alert.warnings.isEmpty ? nil : .warnings
         problem = nil
@@ -116,7 +119,9 @@ final class AlertModel {
     /// Allow or Deny, as chosen.
     func answer(_ action: RuleAction) {
         guard let alert, isArmed, !isBusy else { return }
-        submit(AlertAnswer(alertID: alert.id, action: action, remote: remote, onlyPort: onlyPort, lifetime: lifetime, notes: notes))
+        let profile = inActiveProfile ? state.activeProfile?.id : nil
+        submit(AlertAnswer(alertID: alert.id, action: action, remote: remote, onlyPort: onlyPort, lifetime: lifetime, notes: notes,
+                           profileID: profile))
     }
 
     /// What to do about a program whose code changed.
@@ -442,6 +447,18 @@ private struct AlertContent: View {
                 }
                 .labelsHidden()
                 .fixedSize()
+            }
+            if let profile = model.state.activeProfile, model.lifetime != .once {
+                GridRow {
+                    Text("Where").font(.gd(12)).foregroundStyle(Theme.textSecondary)
+                    Picker("Where", selection: $model.inActiveProfile) {
+                        Text("In \(profile.name)").tag(true)
+                        Text("In every profile").tag(false)
+                    }
+                    .labelsHidden()
+                    .fixedSize()
+                    .help("A rule in a profile applies only while that profile is on")
+                }
             }
         }
     }

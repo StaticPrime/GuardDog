@@ -11,6 +11,8 @@ final class AppModel {
     let monitor: MonitorModel
     let state = FilterState()
     let helper: HelperRegistration
+    /// Whether GuardDog runs with sample data (no filter installed): nothing asks for an administrator then.
+    let isSample: Bool
     private(set) lazy var alerts = AlertPresenter(state: state, role: .app) { [weak self] destination in self?.show(destination) }
     private(set) lazy var actions = RuleActions(app: self)
     private(set) var mainWindow: MainWindowController?
@@ -21,6 +23,7 @@ final class AppModel {
     init(settings: AppSettings, setup: FilterSetup, isSample: Bool = false) {
         self.settings = settings
         self.setup = setup
+        self.isSample = isSample
         helper = HelperRegistration(isSample: isSample)
         // Domains are worked out with the Public Suffix List shipped inside GuardDog (example.co.uk, not co.uk).
         _ = PublicSuffixList.load(from: .main)
@@ -29,6 +32,11 @@ final class AppModel {
         monitor.grouping = settings.grouping
         monitor.showsLocalNetwork = settings.showsLocalNetwork
         monitor.needsReview = { [weak state] id in state?.rule(id)?.needsReview == true }
+        // GuardDog Helper shows the New Network alert; while it's turned off, the app does.
+        state.onNotice = { [weak self] notice in
+            guard let self, !settings.helperAtLogin, case let .newNetwork(network) = notice else { return }
+            NewNetworkPanel.show(network, state: state)
+        }
         setup.onConnected = { [weak self] link in self?.connected(link) }
         setup.onDisconnected = { [weak self] in
             self?.monitor.link = nil
@@ -72,6 +80,18 @@ final class AppModel {
             monitor.sidebar = .rules(.toReview)
         case .settings:
             SettingsWindowController.show(self)
+        case .groups:
+            showMainWindow()
+            monitor.sidebar = .groups
+        case .blocklists:
+            showMainWindow()
+            monitor.sidebar = .blocklists
+        case .profiles:
+            showMainWindow()
+            monitor.sidebar = .profiles
+        case .networks:
+            showMainWindow()
+            monitor.sidebar = .networks
         }
     }
 

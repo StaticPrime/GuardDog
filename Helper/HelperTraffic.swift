@@ -143,7 +143,30 @@ final class HelperNotifier: NSObject, UNUserNotificationCenterDelegate {
         }
     }
 
-    private func post(key: String, title: String, body: String) {
+    /// A profile switched, or a subscription updated or failed, told about as the preferences ask. Clicking one opens
+    /// the page it's about.
+    func notice(_ notice: FilterNotice, preferences: HelperPreferences) {
+        switch notice {
+        case let .profileSwitched(profile, network):
+            guard preferences.notifiesProfileSwitch else { return }
+            let joined = network.map { "The Mac joined \($0). " } ?? ""
+            post(key: "profile", title: profile.map { "Profile “\($0)” is on" } ?? "Profiles are off",
+                 body: joined + (profile == nil ? "The rules for every profile apply." : "Its rules apply now, with the rules for every profile."),
+                 destination: .profiles)
+        case let .subscriptionFailed(name, reason):
+            guard preferences.notifiesUpdateFailures else { return }
+            post(key: "update|" + name, title: "“\(name)” couldn’t be updated", body: reason + " GuardDog keeps using the copy it has.",
+                 destination: .blocklists)
+        case let .subscriptionUpdated(name, entries, rules):
+            guard preferences.notifiesUpdates else { return }
+            let what = rules > 0 ? "\(rules) \(rules == 1 ? "rule" : "rules")" : "\(entries.formatted()) entries"
+            post(key: "update|" + name, title: "“\(name)” was updated", body: "It has \(what) now.", destination: .blocklists)
+        case .newNetwork:
+            break
+        }
+    }
+
+    private func post(key: String, title: String, body: String, destination: AppDestination = .monitor) {
         let now = Date()
         if let previous = last[key], now.timeIntervalSince(previous) < 60 { return }
         last[key] = now
@@ -156,6 +179,7 @@ final class HelperNotifier: NSObject, UNUserNotificationCenterDelegate {
         content.title = title
         content.body = body
         content.threadIdentifier = key
+        content.userInfo = ["destination": destination.rawValue]
         let request = UNNotificationRequest(identifier: UUID().uuidString, content: content, trigger: nil)
         let center = UNUserNotificationCenter.current()
         let ask = !asked
@@ -174,8 +198,9 @@ final class HelperNotifier: NSObject, UNUserNotificationCenterDelegate {
 
     nonisolated func userNotificationCenter(_ center: UNUserNotificationCenter, didReceive response: UNNotificationResponse,
                                             withCompletionHandler completionHandler: @escaping () -> Void) {
+        let destination = (response.notification.request.content.userInfo["destination"] as? String).flatMap(AppDestination.init) ?? .monitor
         completionHandler()
-        Task { @MainActor in AppDestination.open(.monitor) }
+        Task { @MainActor in AppDestination.open(destination) }
     }
 }
 

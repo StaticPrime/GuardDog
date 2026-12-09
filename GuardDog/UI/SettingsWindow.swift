@@ -3,7 +3,7 @@ import GuardDogKit
 import SwiftUI
 
 /// GuardDog ▸ Settings: General (the network filter, the mode, GuardDog Helper and updates), Alerts, Monitor (the list,
-/// the history and the map) and Menu Bar (GuardDog Helper's icon and notifications).
+/// the history and the map), Profiles & Networks, and Menu Bar (GuardDog Helper's icon and notifications).
 final class SettingsWindowController: NSWindowController {
     private static var shared: SettingsWindowController?
 
@@ -11,6 +11,7 @@ final class SettingsWindowController: NSWindowController {
         case general
         case alerts
         case monitor
+        case profiles
         case menuBar
 
         var title: String {
@@ -18,6 +19,7 @@ final class SettingsWindowController: NSWindowController {
             case .general: "General"
             case .alerts: "Alerts"
             case .monitor: "Monitor"
+            case .profiles: "Profiles & Networks"
             case .menuBar: "Menu Bar"
             }
         }
@@ -27,6 +29,7 @@ final class SettingsWindowController: NSWindowController {
             case .general: "gearshape"
             case .alerts: "exclamationmark.bubble"
             case .monitor: "chart.xyaxis.line"
+            case .profiles: SidebarSymbols.profiles
             case .menuBar: "menubar.rectangle"
             }
         }
@@ -36,6 +39,7 @@ final class SettingsWindowController: NSWindowController {
             case .general: AnyView(GeneralSettings(app: app).settingsPane())
             case .alerts: AnyView(AlertSettings(app: app).settingsPane())
             case .monitor: AnyView(MonitorSettings(app: app).settingsPane())
+            case .profiles: AnyView(ProfileSettings(app: app).settingsPane())
             case .menuBar: AnyView(MenuBarSettings(app: app).settingsPane())
             }
         }
@@ -139,8 +143,14 @@ private struct GeneralSettings: View {
                 Picker("Mode", selection: settings[\.mode]) {
                     ForEach(FilterMode.allCases, id: \.self) { Text($0.title).tag($0) }
                 }
-                Text(app.state.settings.mode.explanation)
-                    .font(.gd(11.5)).foregroundStyle(.secondary)
+                .disabled(app.state.activeProfile?.mode != nil)
+                if let profile = app.state.activeProfile, let mode = profile.mode {
+                    Text("The profile “\(profile.name)” is on, and sets the mode to \(mode.title) while it is. \(mode.explanation)")
+                        .font(.gd(11.5)).foregroundStyle(Theme.accentText)
+                } else {
+                    Text(app.state.settings.mode.explanation)
+                        .font(.gd(11.5)).foregroundStyle(.secondary)
+                }
                 Toggle("Rules apply", isOn: Binding(get: { app.state.settings.filterSwitch.isOn(at: Date()) }, set: { on in
                     settings[\.filterSwitch].wrappedValue = on ? .on : .off
                 }))
@@ -376,10 +386,13 @@ private struct MenuBarSettings: View {
             Section {
                 Toggle("Denied connections", isOn: $settings.helper.notifiesDenied)
                 Toggle("Connections decided silently", isOn: $settings.helper.notifiesSilent)
+                Toggle("Profile switches", isOn: $settings.helper.notifiesProfileSwitch)
+                Toggle("Blocklists and groups that couldn’t be updated", isOn: $settings.helper.notifiesUpdateFailures)
+                Toggle("Blocklists and groups updated", isOn: $settings.helper.notifiesUpdates)
             } header: {
                 Text("Notifications")
             } footer: {
-                Text("GuardDog Helper tells you at most once a minute about each app. “Decided silently” are the connections a silent mode allowed or denied without asking, which wait for you under To Review. The first time, macOS asks whether GuardDog Helper may send notifications.")
+                Text("GuardDog Helper tells you at most once a minute about each app. “Decided silently” are the connections a silent mode allowed or denied without asking, which wait for you under To Review. Profile switches are the ones a network makes as the Mac joins it. The first time, macOS asks whether GuardDog Helper may send notifications.")
                     .font(.gd(11.5))
                     .foregroundStyle(.secondary)
             }
@@ -387,5 +400,60 @@ private struct MenuBarSettings: View {
         .formStyle(.grouped)
         .frame(width: 520)
         .disabled(!app.settings.helperAtLogin)
+    }
+}
+
+/// Settings ▸ Profiles & Networks: the profile that's on, what happens on a network GuardDog hasn't seen, and Wi-Fi names.
+private struct ProfileSettings: View {
+    let app: AppModel
+
+    private var state: FilterState { app.state }
+
+    var body: some View {
+        @Bindable var settings = app.settings
+        Form {
+            Section {
+                Picker("Profile", selection: Binding(get: { state.settings.activeProfileID }, set: { app.actions.activate($0) })) {
+                    Text("None").tag(UUID?.none)
+                    if !state.library.profiles.isEmpty { Divider() }
+                    ForEach(state.library.profiles) { Text($0.name).tag(UUID?.some($0.id)) }
+                }
+                HStack {
+                    Spacer()
+                    Button("Edit Profiles…") { open(.profiles) }
+                }
+            } header: {
+                Text("Profile")
+            } footer: {
+                Text("A profile is a set of rules for a situation, and can set the mode too. Its rules apply only while it’s on, along with the rules that apply in every profile.")
+                    .font(.gd(11.5)).foregroundStyle(.secondary)
+            }
+            Section {
+                LabeledContent("Now on", value: state.library.currentNetwork?.name ?? "A network GuardDog can’t tell apart")
+                NetworkChoicePicker(title: "On a network GuardDog hasn’t seen", choice: Binding(get: { NetworkChoice(state.settings.unknownNetwork) }, set: { choice in
+                    let state = state
+                    app.actions.run("The setting couldn’t be changed.") { try await state.change { $0.unknownNetwork = choice.unknownAction } }
+                }), profiles: state.library.profiles, offersAsk: true)
+                Toggle("Name networks by their Wi-Fi name", isOn: $settings.helper.showsWiFiNames)
+                    .disabled(!app.settings.helperAtLogin)
+                HStack {
+                    Spacer()
+                    Button("Show Networks…") { open(.networks) }
+                }
+            } header: {
+                Text("Networks")
+            } footer: {
+                Text("GuardDog’s network filter tells networks apart by their router’s hardware address, which needs no permission. A network can turn a profile on, or profiles off, as the Mac joins it. “Ask” shows an alert the first time the Mac joins a network. Wi-Fi names come from GuardDog Helper, which needs Location Services for them: macOS asks the first time.")
+                    .font(.gd(11.5)).foregroundStyle(.secondary)
+            }
+        }
+        .formStyle(.grouped)
+        .frame(width: 520)
+        .disabled(!state.isLoaded)
+    }
+
+    private func open(_ item: SidebarItem) {
+        app.showMainWindow()
+        app.monitor.sidebar = item
     }
 }

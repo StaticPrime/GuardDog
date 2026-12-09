@@ -1,0 +1,12 @@
+[Adblock Plus 2.0]
+! Title: Example filter
+||ads.example.net^
+||tracker.example.org^$important
+||cdn.example.com^$third-party
+||video.example.com^
+@@||video.example.com^
+||example.com/ads/*
+example.org##.banner
+/banner[0-9]+/
+||wild*.example.net^
+||pixel.example.org^|

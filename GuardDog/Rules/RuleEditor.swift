@@ -135,6 +135,20 @@ struct RuleEditorView: View {
                 }
                 Toggle("Rule is on", isOn: $draft.isEnabled)
                 Toggle("To review", isOn: $draft.needsReview)
+                if let fixed = draft.fixedGroup {
+                    LabeledContent("Group", value: fixed.name)
+                } else if !draft.groups.isEmpty {
+                    Picker("Group", selection: $draft.groupID) {
+                        Text("None").tag(UUID?.none)
+                        ForEach(draft.groups) { Text($0.name).tag(UUID?.some($0.id)) }
+                    }
+                }
+                if !draft.profiles.isEmpty {
+                    Picker("Applies", selection: $draft.profileID) {
+                        Text("In every profile").tag(UUID?.none)
+                        ForEach(draft.profiles) { Text("In \($0.name)").tag(UUID?.some($0.id)) }
+                    }
+                }
                 TextField("Notes", text: $draft.notes, prompt: Text("Why this rule is here"), axis: .vertical)
                     .lineLimit(2...5)
             } footer: {
@@ -212,6 +226,13 @@ struct ActionCapsule: View {
 
 /// How rules read in lists and cards.
 enum RuleText {
+    /// Whether a rule is about an app: made for it, or for a process connecting for it.
+    static func isAbout(_ rule: Rule, _ identity: ProcessIdentity) -> Bool {
+        guard case let .program(program) = rule.process else { return false }
+        let same: (ProcessIdentity) -> Bool = { program.checksIdentity ? $0.key == identity.key : $0.path == identity.path }
+        return same(program.identity) || program.via.map(same) == true
+    }
+
     static func lifetime(_ lifetime: RuleLifetime, now: Date = Date()) -> String {
         switch lifetime {
         case .forever: "Forever"
@@ -233,6 +254,8 @@ enum RuleText {
         case .autoAnswer: "Made when an alert went unanswered"
         case .factory: "Comes with GuardDog"
         case .identityChange: "Made when the app’s code changed"
+        case .imported: "Imported from a rule file"
+        case .subscription: "From a subscribed rule group"
         }
     }
 

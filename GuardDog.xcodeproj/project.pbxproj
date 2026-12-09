@@ -647,6 +647,8 @@
 				INFOPLIST_FILE = Helper/Info.plist;
 				INFOPLIST_KEY_CFBundleDisplayName = "GuardDog Helper";
 				INFOPLIST_KEY_NSHumanReadableCopyright = "Copyright © 2026 PuggleSoft. Released under the GNU General Public License v3.";
+				INFOPLIST_KEY_NSLocationUsageDescription = "GuardDog Helper reads the Wi-Fi network’s name, to name the networks GuardDog switches profiles by. macOS gives it only to apps Location Services allows. GuardDog never uses or keeps where you are.";
+				INFOPLIST_KEY_NSLocationWhenInUseUsageDescription = "GuardDog Helper reads the Wi-Fi network’s name, to name the networks GuardDog switches profiles by. macOS gives it only to apps Location Services allows. GuardDog never uses or keeps where you are.";
 				LD_RUNPATH_SEARCH_PATHS = (
 					"$(inherited)",
 					"@executable_path/../Frameworks",
@@ -673,6 +675,8 @@
 				INFOPLIST_FILE = Helper/Info.plist;
 				INFOPLIST_KEY_CFBundleDisplayName = "GuardDog Helper";
 				INFOPLIST_KEY_NSHumanReadableCopyright = "Copyright © 2026 PuggleSoft. Released under the GNU General Public License v3.";
+				INFOPLIST_KEY_NSLocationUsageDescription = "GuardDog Helper reads the Wi-Fi network’s name, to name the networks GuardDog switches profiles by. macOS gives it only to apps Location Services allows. GuardDog never uses or keeps where you are.";
+				INFOPLIST_KEY_NSLocationWhenInUseUsageDescription = "GuardDog Helper reads the Wi-Fi network’s name, to name the networks GuardDog switches profiles by. macOS gives it only to apps Location Services allows. GuardDog never uses or keeps where you are.";
 				LD_RUNPATH_SEARCH_PATHS = (
 					"$(inherited)",
 					"@executable_path/../Frameworks",

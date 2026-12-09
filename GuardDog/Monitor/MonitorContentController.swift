@@ -14,7 +14,7 @@ final class MonitorContentController: NSViewController, NSSplitViewDelegate {
     private let listSplit = NSSplitView()
     private var drawerHost: NSHostingView<MonitorDrawer>?
     private var setupHost: NSHostingView<SetupView>?
-    private(set) var rulesHost: NSHostingView<RulesView>?
+    private(set) var rulesHost: NSHostingView<RulesArea>?
     static let drawerAutosaveName = "GuardDogDrawerSplit"
 
     init(app: AppModel) {
@@ -82,7 +82,10 @@ final class MonitorContentController: NSViewController, NSSplitViewDelegate {
             setupHost = add(NSHostingView(rootView: SetupView(setup: app.setup)))
         }
         if rules, rulesHost == nil {
-            rulesHost = add(NSHostingView(rootView: RulesView(app: app)))
+            let host = NSHostingView(rootView: RulesArea(app: app))
+            // The pages fill what the window leaves them: a long page never makes the window grow.
+            host.sizingOptions = []
+            rulesHost = add(host)
         } else if !rules {
             rulesHost?.removeFromSuperview()
             rulesHost = nil
@@ -184,7 +187,7 @@ struct MonitorHeader: View {
         switch monitor.sidebar {
         case .allConnections: monitor.search.isEmpty ? "All Connections" : "Matching “\(monitor.search)”"
         case let .app(id): monitor.app(id)?.identity.displayName ?? monitor.identity(id)?.displayName ?? "All Connections"
-        case let .rules(scope): scope.title
+        default: "Rules"
         }
     }
 

@@ -1,0 +1,15 @@
+# A hosts file, as hosts-file blocklists are written.
+# Title: Example hosts
+127.0.0.1 localhost
+127.0.0.1 localhost.localdomain
+255.255.255.255 broadcasthost
+::1 localhost ip6-localhost ip6-loopback
+fe80::1%lo0 localhost
+0.0.0.0 0.0.0.0
+
+0.0.0.0 ads.example.net
+0.0.0.0 Tracker.Example.NET.   # trailing dot and capitals
+127.0.0.1 pixel.example.org metrics.example.org
+0.0.0.0 ads.example.net
+0.0.0.0 not a name!
+0.0.0.0 localhost

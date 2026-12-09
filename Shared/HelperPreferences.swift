@@ -27,6 +27,14 @@ struct HelperPreferences: Codable, Equatable {
     var notifiesDenied = false
     /// A notification when a connection is decided without asking, in a silent mode, and listed for review.
     var notifiesSilent = false
+    /// A notification when a network turns a profile on or off.
+    var notifiesProfileSwitch = true
+    /// A notification when a blocklist or a subscribed group couldn't be updated.
+    var notifiesUpdateFailures = true
+    /// A notification each time a blocklist or a subscribed group is updated.
+    var notifiesUpdates = false
+    /// Networks are named by their Wi-Fi name, which needs Location Services.
+    var showsWiFiNames = false
 
     init() {}
 
@@ -38,6 +46,10 @@ struct HelperPreferences: Codable, Equatable {
         flashesOnDeny = (try? values.decodeIfPresent(Bool.self, forKey: .flashesOnDeny)) ?? defaults.flashesOnDeny
         notifiesDenied = (try? values.decodeIfPresent(Bool.self, forKey: .notifiesDenied)) ?? defaults.notifiesDenied
         notifiesSilent = (try? values.decodeIfPresent(Bool.self, forKey: .notifiesSilent)) ?? defaults.notifiesSilent
+        notifiesProfileSwitch = (try? values.decodeIfPresent(Bool.self, forKey: .notifiesProfileSwitch)) ?? defaults.notifiesProfileSwitch
+        notifiesUpdateFailures = (try? values.decodeIfPresent(Bool.self, forKey: .notifiesUpdateFailures)) ?? defaults.notifiesUpdateFailures
+        notifiesUpdates = (try? values.decodeIfPresent(Bool.self, forKey: .notifiesUpdates)) ?? defaults.notifiesUpdates
+        showsWiFiNames = (try? values.decodeIfPresent(Bool.self, forKey: .showsWiFiNames)) ?? defaults.showsWiFiNames
     }
 
     private static let key = "HelperPreferences"

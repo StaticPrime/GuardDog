@@ -56,13 +56,28 @@ enum DebugLaunchOptions {
         return app
     }
 
-    /// `-GDSidebar rules|review|temporary` chooses a rules list.
-    private static func rulesScope(_ name: String) -> RulesScope? {
+    /// `-GDSidebar rules|review|temporary|cleanup|groups|blocklists|profiles|networks`, or `group:<name>`,
+    /// `blocklist:<name>`, `profile:<name>`, chooses a page of the rules part.
+    private static func rulesPage(_ name: String, library: RuleLibrary) -> SidebarItem? {
+        let parts = name.split(separator: ":", maxSplits: 1).map(String.init)
+        if parts.count == 2 {
+            switch parts[0].lowercased() {
+            case "group": return library.groups.first { $0.name == parts[1] }.map { .group($0.id) }
+            case "blocklist": return library.blocklists.first { $0.name == parts[1] }.map { .blocklist($0.id) }
+            case "profile": return library.profiles.first { $0.name == parts[1] }.map { .profile($0.id) }
+            default: return nil
+            }
+        }
         switch name.lowercased() {
-        case "rules": .all
-        case "review": .toReview
-        case "temporary": .temporary
-        default: nil
+        case "rules": return .rules(.all)
+        case "review": return .rules(.toReview)
+        case "temporary": return .rules(.temporary)
+        case "cleanup": return .cleanUp
+        case "groups": return .groups
+        case "blocklists": return .blocklists
+        case "profiles": return .profiles
+        case "networks": return .networks
+        default: return nil
         }
     }
 
@@ -90,8 +105,8 @@ enum DebugLaunchOptions {
         if let drawer = defaults.string(forKey: "GDDrawer") { app.settings.drawer = DrawerTab(rawValue: drawer) }
         if let grouping = defaults.string(forKey: "GDGroup").flatMap(TrafficGrouping.init) { monitor.grouping = grouping }
         if let name = defaults.string(forKey: "GDSidebar") {
-            if let scope = rulesScope(name) {
-                monitor.sidebar = .rules(scope)
+            if let page = rulesPage(name, library: app.state.library) {
+                monitor.sidebar = page
             } else if let summary = monitor.allApps.first(where: { $0.identity.displayName == name }) {
                 monitor.sidebar = .app(summary.id)
             }
@@ -120,6 +135,22 @@ enum DebugLaunchOptions {
         if defaults.bool(forKey: "GDNewRule") { app.actions.newRule() }
         if let text = defaults.string(forKey: "GDEditRule"), let rule = app.state.rules.first(where: { $0.sentence.localizedCaseInsensitiveContains(text) }) {
             app.actions.edit(rule)
+        }
+        // `-GDOpen catalog|subscribe|newGroup|newProfile|restore|import|multiEdit` opens that sheet.
+        switch defaults.string(forKey: "GDOpen") {
+        case "catalog": app.actions.addBlocklists()
+        case "subscribe": app.actions.subscribeToGroup()
+        case "newGroup": app.actions.newGroup()
+        case "newProfile": app.actions.newProfile()
+        case "restore": app.actions.restore()
+        case "multiEdit": app.actions.editSeveral(app.state.rules.filter { $0.origin != .factory }.prefix(3).map(\.id))
+        case "import":
+            if let url = URL(string: "https://rules.example.com/team.lsrules"), let data = SampleTraffic.download(url) {
+                let file = FileManager.default.temporaryDirectory.appendingPathComponent("Team Rules.lsrules")
+                try? data.write(to: file)
+                app.actions.importRules(from: file)
+            }
+        default: break
         }
     }
 

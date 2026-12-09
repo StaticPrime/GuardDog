@@ -82,11 +82,25 @@ final class RuleDraft {
     var isEnabled: Bool
     var needsReview: Bool
     var notes: String
+    /// The group the rule is filed in, and the profile it applies in (nil: every profile).
+    var groupID: UUID?
+    var profileID: UUID?
+    /// The groups a rule can be filed in (the person's own), and the profiles.
+    let groups: [RuleGroup]
+    let profiles: [Profile]
+    /// The group the rule came in, when it isn't one of the person's own: it stays there.
+    let fixedGroup: RuleGroup?
 
     /// A new rule (shaped like `template`, when one is given), or a change to `rule`.
-    init(rule: Rule?, template: Rule? = nil, programs known: [ProcessIdentity], vias: [String: [ProcessIdentity]]) {
+    init(rule: Rule?, template: Rule? = nil, programs known: [ProcessIdentity], vias: [String: [ProcessIdentity]],
+         library: RuleLibrary = RuleLibrary()) {
         original = rule
         let base = rule ?? template ?? Rule(process: .any, action: .allow, origin: .user)
+        groups = library.groups.filter { $0.kind == .local }
+        profiles = library.profiles
+        groupID = base.groupID
+        profileID = base.profileID
+        fixedGroup = library.group(base.groupID).flatMap { $0.kind == .local ? nil : $0 }
         var programs = known
         if case let .program(program) = base.process, !programs.contains(where: { $0.key == program.identity.key }) {
             programs.append(program.identity)
@@ -218,6 +232,8 @@ final class RuleDraft {
         rule.isEnabled = isEnabled
         rule.needsReview = needsReview
         rule.notes = notes.trimmingCharacters(in: .whitespacesAndNewlines)
+        rule.groupID = fixedGroup?.id ?? groupID
+        rule.profileID = profileID
         return rule
     }
 

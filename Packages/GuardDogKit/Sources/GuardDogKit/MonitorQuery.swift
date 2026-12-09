@@ -359,11 +359,13 @@ public enum TrafficTree {
                              _ hosts: [HostSummary]) -> TrafficNode {
         var verdicts = VerdictTally()
         var rules = Set<UUID>()
+        var entries = Set<String>()
         for host in hosts {
             verdicts.allowed += host.verdicts.allowed
             verdicts.denied += host.verdicts.denied
             verdicts.waiting += host.verdicts.waiting
             for rule in host.verdicts.ruleIDs where rules.insert(rule).inserted { verdicts.ruleIDs.append(rule) }
+            for entry in host.verdicts.entries where entries.insert(entry).inserted { verdicts.entries.append(entry) }
         }
         let countries = Set(hosts.map { $0.geo?.country ?? "" })
         return TrafficNode(id: id, kind: kind, scope: scope, children: children, hostCount: hosts.count, verdicts: verdicts,

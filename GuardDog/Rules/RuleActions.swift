@@ -11,8 +11,8 @@ final class RuleActions {
         self.app = app
     }
 
-    private var window: NSWindow? { app.mainWindow?.window }
-    private var state: FilterState { app.state }
+    var window: NSWindow? { app.mainWindow?.window }
+    var state: FilterState { app.state }
 
     /// Runs a change, and says what went wrong if it did.
     func run(_ failure: String, _ body: @escaping () async throws -> Void) {
@@ -48,12 +48,23 @@ final class RuleActions {
     func newDraft() -> RuleDraft {
         let known = known
         let template = app.monitor.sidebar.isRules ? nil : app.monitor.selection.flatMap { rule(for: $0, action: .allow, duration: nil) }
-        return RuleDraft(rule: nil, template: template, programs: known.programs, vias: known.vias)
+        var shaped = template
+        // A rule made while a group or a profile is shown goes in it.
+        switch app.monitor.sidebar {
+        case let .group(id) where state.library.group(id)?.kind == .local:
+            shaped = shaped ?? Rule(process: .any, action: .allow, origin: .user)
+            shaped?.groupID = id
+        case let .profile(id):
+            shaped = shaped ?? Rule(process: .any, action: .allow, origin: .user)
+            shaped?.profileID = id
+        default: break
+        }
+        return RuleDraft(rule: nil, template: shaped, programs: known.programs, vias: known.vias, library: state.library)
     }
 
     func draft(editing rule: Rule) -> RuleDraft {
         let known = known
-        return RuleDraft(rule: rule, programs: known.programs, vias: known.vias)
+        return RuleDraft(rule: rule, programs: known.programs, vias: known.vias, library: state.library)
     }
 
     /// File ▸ New Rule (⌘N).
@@ -61,7 +72,17 @@ final class RuleActions {
         RuleEditorSheet.show(newDraft(), over: window, actions: self)
     }
 
+    /// Edit on a rule. A rule from a subscribed group can only be turned on or off: it's said so instead.
     func edit(_ rule: Rule) {
+        if let group = state.library.group(rule.groupID), group.isRemote {
+            let alert = NSAlert()
+            alert.messageText = "This rule comes from “\(group.name)”"
+            alert.informativeText = "Rules in a subscribed group are kept as the group’s maintainer writes them, and come back when the group updates. "
+                + "You can turn the rule off, or copy it to a group of your own (drag it there with ⌥) and change the copy."
+            alert.addButton(withTitle: "OK")
+            if let window { alert.beginSheetModal(for: window) { _ in } } else { alert.runModal() }
+            return
+        }
         RuleEditorSheet.show(draft(editing: rule), over: window, actions: self)
     }
 
@@ -206,7 +227,7 @@ final class RuleActions {
         if let window = NSApp.keyWindow ?? window { alert.beginSheetModal(for: window, completionHandler: done) } else { done(alert.runModal()) }
     }
 
-    private func confirm(_ alert: NSAlert, _ action: @escaping () -> Void) {
+    func confirm(_ alert: NSAlert, _ action: @escaping () -> Void) {
         if let window {
             alert.beginSheetModal(for: window) { if $0 == .alertFirstButtonReturn { action() } }
         } else if alert.runModal() == .alertFirstButtonReturn {

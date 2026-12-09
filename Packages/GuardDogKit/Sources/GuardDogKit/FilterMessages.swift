@@ -157,6 +157,45 @@ public enum FilterRequest: Codable, Sendable, Equatable {
     case log(LogQuery)
     /// Deletes the history of some apps and hosts ("Remove from List").
     case forgetHistory(HistoryScope)
+
+    /// Profiles, networks, groups and blocklists.
+    case library
+    case saveProfile(Profile)
+    /// Deletes a profile and the rules in it.
+    case deleteProfile(UUID)
+    /// Turns a profile on (nil: every profile off).
+    case activateProfile(UUID?)
+    case saveGroup(RuleGroup)
+    /// Deletes a group and its rules.
+    case deleteGroup(UUID)
+    case saveBlocklist(Blocklist)
+    case deleteBlocklist(UUID)
+    /// Downloads these subscriptions (blocklists and remote groups) now; empty for every one.
+    case updateSubscriptions([UUID])
+    /// Blocklist entries, a page at a time.
+    case blocklistEntries(BlocklistEntryQuery)
+    /// Turns blocklist entries off (false) or on again, in every list that has them.
+    case setEntriesEnabled([String], Bool)
+    /// Renames a network, or changes what joining it does.
+    case saveNetwork(KnownNetwork)
+    case forgetNetworks([String])
+    /// The Wi-Fi network's name, read by GuardDog Helper.
+    case noteWiFiName(String?)
+    /// Several changes at once, or none.
+    case changeRules(RuleChanges)
+    /// Temporary rules that ended lately.
+    case endedRules
+    /// Brings ended rules back, to last forever.
+    case restoreEnded([UUID])
+    case forgetEnded([UUID])
+    /// Everything to back up.
+    case backup
+    /// The backups the filter made by itself.
+    case backups
+    /// Puts a backup in place, with an administrator's authorization (`AuthorizationExternalForm`).
+    case restore(FilterBackup, authorization: Data)
+    /// Puts one of the filter's own backups (by name) in place, with an administrator's authorization.
+    case restoreBackup(String, authorization: Data)
 }
 
 /// The filter's answer.
@@ -169,6 +208,11 @@ public enum FilterResponse: Codable, Sendable, Equatable {
     case history([HistoryHost])
     case chart([ChartBucket])
     case log([LoggedConnection])
+    case library(RuleLibrary)
+    case blocklistEntries(BlocklistEntryPage)
+    case endedRules([EndedRule])
+    case backup(FilterBackup)
+    case backups([BackupInfo])
     case ok
     case failure(String)
 }
@@ -188,6 +232,10 @@ public enum FilterEvent: Codable, Sendable, Equatable {
     case settings(FilterSettings)
     /// The connections waiting for an answer changed: all of them, as they are now.
     case alerts([PendingAlert])
+    /// Profiles, networks, groups or blocklists changed: all of them, as they are now.
+    case library(RuleLibrary)
+    /// Something to tell the person about.
+    case notice(FilterNotice)
 }
 
 /// Turns messages into Data and back: binary property lists, which are compact and quick to read.

@@ -127,10 +127,15 @@ public struct FilterSettings: Codable, Hashable, Sendable {
     public var hasChosenMode: Bool
     /// How long the history of connections is kept.
     public var historyRetention: HistoryRetention
+    /// The profile that's on; nil when none is.
+    public var activeProfileID: UUID?
+    /// What happens when the Mac joins a network GuardDog hasn't seen.
+    public var unknownNetwork: UnknownNetworkAction
 
     public init(mode: FilterMode = .allowSilently, filterSwitch: FilterSwitch = .on, fallback: FallbackAction = .allow,
                 defaultLifetime: AlertLifetime = .forever, defaultRemote: AlertRemoteDefault = .domain, autoAnswer: AutoAnswer? = nil,
-                hasChosenMode: Bool = false, historyRetention: HistoryRetention = .month) {
+                hasChosenMode: Bool = false, historyRetention: HistoryRetention = .month, activeProfileID: UUID? = nil,
+                unknownNetwork: UnknownNetworkAction = .nothing) {
         self.mode = mode
         self.filterSwitch = filterSwitch
         self.fallback = fallback
@@ -139,10 +144,13 @@ public struct FilterSettings: Codable, Hashable, Sendable {
         self.autoAnswer = autoAnswer
         self.hasChosenMode = hasChosenMode
         self.historyRetention = historyRetention
+        self.activeProfileID = activeProfileID
+        self.unknownNetwork = unknownNetwork
     }
 
     private enum CodingKeys: String, CodingKey {
-        case mode, filterSwitch, fallback, defaultLifetime, defaultRemote, autoAnswer, hasChosenMode, historyRetention
+        case mode, filterSwitch, fallback, defaultLifetime, defaultRemote, autoAnswer, hasChosenMode, historyRetention, activeProfileID,
+             unknownNetwork
     }
 
     /// Reads settings kept by an earlier version too: what it didn't keep takes its default.
@@ -157,5 +165,7 @@ public struct FilterSettings: Codable, Hashable, Sendable {
         autoAnswer = try? values.decodeIfPresent(AutoAnswer.self, forKey: .autoAnswer)
         hasChosenMode = (try? values.decodeIfPresent(Bool.self, forKey: .hasChosenMode)) ?? defaults.hasChosenMode
         historyRetention = (try? values.decodeIfPresent(HistoryRetention.self, forKey: .historyRetention)) ?? defaults.historyRetention
+        activeProfileID = try? values.decodeIfPresent(UUID.self, forKey: .activeProfileID)
+        unknownNetwork = (try? values.decodeIfPresent(UnknownNetworkAction.self, forKey: .unknownNetwork)) ?? defaults.unknownNetwork
     }
 }

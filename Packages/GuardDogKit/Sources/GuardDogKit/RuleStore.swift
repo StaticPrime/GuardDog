@@ -9,6 +9,9 @@ public struct RuleStore: Sendable {
     public struct Contents: Sendable {
         public var rules: [Rule]
         public var settings: FilterSettings
+        public var library: RuleLibrary
+        public var ended: [EndedRule]
+        public var entryUse: [String: BlocklistEntryUse]
         /// Whether there were no rules kept yet: the first time the filter runs.
         public var isNew: Bool
         /// What went wrong reading, for the log.
@@ -21,6 +24,13 @@ public struct RuleStore: Sendable {
 
     var rulesURL: URL { directory.appendingPathComponent("rules.json") }
     var settingsURL: URL { directory.appendingPathComponent("settings.json") }
+    var libraryURL: URL { directory.appendingPathComponent("library.json") }
+    var endedURL: URL { directory.appendingPathComponent("ended-rules.json") }
+    var entryUseURL: URL { directory.appendingPathComponent("blocklist-use.json") }
+    /// Subscriptions' downloads, by the blocklist's or group's identifier, read again when the filter starts.
+    public var subscriptionsDirectory: URL { directory.appendingPathComponent("subscriptions", isDirectory: true) }
+    /// The filter's own daily backups.
+    public var backupsDirectory: URL { directory.appendingPathComponent("backups", isDirectory: true) }
 
     private struct RulesFile: Codable {
         var version: Int
@@ -51,7 +61,19 @@ public struct RuleStore: Sendable {
                 setAside(settingsURL)
             }
         }
-        return Contents(rules: rules, settings: settings, isNew: isNew, problems: problems)
+        var library = RuleLibrary()
+        if manager.fileExists(atPath: libraryURL.path) {
+            do {
+                library = try Self.decoder.decode(RuleLibrary.self, from: Data(contentsOf: libraryURL))
+            } catch {
+                problems.append("The profiles, groups and blocklists couldn’t be read (\(error.localizedDescription)); they were kept aside.")
+                setAside(libraryURL)
+            }
+        }
+        // What's only worth keeping: lost, it starts again.
+        let ended = (try? Self.decoder.decode([EndedRule].self, from: Data(contentsOf: endedURL))) ?? []
+        let entryUse = (try? Self.decoder.decode([String: BlocklistEntryUse].self, from: Data(contentsOf: entryUseURL))) ?? [:]
+        return Contents(rules: rules, settings: settings, library: library, ended: ended, entryUse: entryUse, isNew: isNew, problems: problems)
     }
 
     public func save(rules: [Rule]) throws {
@@ -60,6 +82,36 @@ public struct RuleStore: Sendable {
 
     public func save(settings: FilterSettings) throws {
         try write(Self.encoder.encode(settings), to: settingsURL)
+    }
+
+    public func save(library: RuleLibrary) throws {
+        try write(Self.encoder.encode(library), to: libraryURL)
+    }
+
+    public func save(ended: [EndedRule]) throws {
+        try write(Self.encoder.encode(ended), to: endedURL)
+    }
+
+    public func save(entryUse: [String: BlocklistEntryUse]) throws {
+        try write(Self.encoder.encode(entryUse), to: entryUseURL)
+    }
+
+    /// Keeps a subscription's download, to read again when the filter starts.
+    public func saveSubscription(_ id: UUID, data: Data) throws {
+        try FileManager.default.createDirectory(at: subscriptionsDirectory, withIntermediateDirectories: true, attributes: [.posixPermissions: 0o700])
+        try data.write(to: subscriptionsDirectory.appendingPathComponent(id.uuidString), options: [.atomic])
+    }
+
+    public func subscriptionData(_ id: UUID) -> Data? {
+        try? Data(contentsOf: subscriptionsDirectory.appendingPathComponent(id.uuidString))
+    }
+
+    /// Deletes the downloads of subscriptions there are no more of.
+    public func removeSubscriptions(except kept: Set<UUID>) {
+        let files = (try? FileManager.default.contentsOfDirectory(at: subscriptionsDirectory, includingPropertiesForKeys: nil)) ?? []
+        for file in files where UUID(uuidString: file.lastPathComponent).map({ !kept.contains($0) }) ?? true {
+            try? FileManager.default.removeItem(at: file)
+        }
     }
 
     private func write(_ data: Data, to url: URL) throws {
@@ -106,9 +158,9 @@ public enum FactoryRules {
     public static func all(teamID: String?, now: Date = Date()) -> [Rule] {
         [
             Rule(id: macOSServicesID, process: .macOSServices, direction: .outgoing, action: .allow, origin: .factory,
-                 name: "macOS services", created: now),
+                 name: "macOS services", created: now, groupID: FactoryGroups.macOSServicesID),
             Rule(id: macOSLocalIncomingID, process: .macOSServices, direction: .incoming, remote: .localNetwork, action: .allow,
-                 origin: .factory, name: "macOS services on the local network", created: now),
+                 origin: .factory, name: "macOS services on the local network", created: now, groupID: FactoryGroups.macOSServicesID),
             Rule(id: updateCheckID, process: .program(ProgramMatch(identity: guardDog(teamID: teamID))), direction: .outgoing,
                  remote: .domains(["github.com", "githubusercontent.com"]), ports: .single(443), transport: .tcp, action: .allow,
                  origin: .factory, name: "GuardDog’s update check", created: now),

@@ -91,6 +91,8 @@ public struct SampleTraffic: Sendable {
         Pattern(app: guardDog, host: "github.com", address: "203.0.113.90", port: 443, receiveRate: 12_000, sendRate: 1_500, lifetime: 1...3),
         Pattern(app: puggleDocs, host: "github.com", address: "203.0.113.90", port: 443, receiveRate: 12_000, sendRate: 1_500, lifetime: 1...3),
         Pattern(app: syncTool, host: nil, address: "203.0.113.7", port: 8443, receiveRate: 80_000, sendRate: 300_000, lifetime: 10...60),
+        // On the sample's ad server list: denied.
+        Pattern(app: safari, via: webKitNetworking, host: "ads.example.net", address: "192.0.2.66", port: 443, receiveRate: 8_000, sendRate: 2_000, lifetime: 1...4),
     ]
 
     /// Where the sample's addresses are, as a location database would say: they're set aside for examples, so the real
@@ -106,6 +108,7 @@ public struct SampleTraffic: Sendable {
         "203.0.113.50": GeoInfo(country: "US", asn: 64506, organization: "Example Updates"),
         "203.0.113.90": GeoInfo(country: "US", asn: 64507, organization: "Example Code Hosting"),
         "203.0.113.7": GeoInfo(country: "SG", asn: 64508, organization: "Example Cloud Pte"),
+        "192.0.2.66": GeoInfo(country: "US", asn: 64509, organization: "Example Ad Network"),
     ]
 
     /// Fills a history with the sample's traffic over the `days` before `now`: busier by day than by night, with the
@@ -131,8 +134,11 @@ public struct SampleTraffic: Sendable {
                                           remote: NetworkEndpoint(address: pattern.address, port: pattern.direction == .incoming ? 50_000 : pattern.port),
                                           local: nil, remoteHostname: pattern.host, app: pattern.app, via: pattern.via, pid: 400)
                     let isDenied = pattern.app == terminal && pattern.host == "example.com"
-                    recorder.started(facts, verdict: isDenied ? FlowVerdict(.denied, .rule, rule: denied) : FlowVerdict(.allowed, .rule, rule: nil))
-                    guard !isDenied else { continue }
+                    let isListed = pattern.host == "ads.example.net"
+                    let verdict = isDenied ? FlowVerdict(.denied, .rule, rule: denied)
+                        : isListed ? FlowVerdict(.denied, .blocklist, entry: "ads.example.net") : FlowVerdict(.allowed, .rule, rule: nil)
+                    recorder.started(facts, verdict: verdict)
+                    guard !isDenied, !isListed else { continue }
                     let seconds = min(pattern.lifetime.upperBound, 120) * Double(random.next(in: 20...100)) / 100
                     let share = seconds * Double(random.next(in: 10...60)) / 100
                     recorder.traffic(id, received: UInt64(Double(pattern.receiveRate) * share), sent: UInt64(Double(pattern.sendRate) * share),

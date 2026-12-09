@@ -64,6 +64,8 @@ enum SelfTest {
         await checkSeeingMore(app, controller)
         await checkRules(app, controller)
         await checkAlert(app, controller)
+        // After the alert: a profile that denies silently decides the alerts waiting.
+        await checkOrganizing(app, controller)
         await checkModes(delegate, app, controller)
         await checkWindows(app, controller)
     }
@@ -73,9 +75,9 @@ enum SelfTest {
     private static func checkToolbar(_ controller: MainWindowController) {
         let identifiers = controller.window?.toolbar?.items.map(\.itemIdentifier.rawValue) ?? []
         typealias Item = MainWindowController.ToolbarItem
-        let expected = [NSToolbarItem.Identifier.toggleSidebar, .sidebarTrackingSeparator, Item.status, Item.mode, .flexibleSpace, Item.allow,
-                        Item.deny, Item.newRule, Item.search, .inspectorTrackingSeparator, Item.inspector].map(\.rawValue)
-        check("the toolbar has the sidebar button, the status, the mode, Allow, Deny, New Rule, search and the inspector button, in that order",
+        let expected = [NSToolbarItem.Identifier.toggleSidebar, .sidebarTrackingSeparator, Item.status, Item.mode, Item.profile, .flexibleSpace,
+                        Item.allow, Item.deny, Item.newRule, Item.search, .inspectorTrackingSeparator, Item.inspector].map(\.rawValue)
+        check("the toolbar has the sidebar button, the status, the mode, the profile, Allow, Deny, New Rule, search and the inspector button, in that order",
               identifiers == expected, identifiers.joined(separator: ", "))
         let labelled = controller.window?.toolbar?.items.filter { $0.view != nil || $0.action != nil }.allSatisfy { !$0.label.isEmpty } ?? false
         check("every toolbar item has a label", labelled)
@@ -171,7 +173,8 @@ enum SelfTest {
         let list = controller.content.list
         check("the list shows a row for each app", await waitFor { list.visibleRowCount == monitor.apps.count }, "\(list.visibleRowCount)")
         let sidebarRows = controller.sidebar.outlineView.numberOfRows
-        check("the sidebar lists All Connections, the three rules lists and each app, under their headings", sidebarRows == expectedApps + 7,
+        check("the sidebar lists All Connections, the three rules lists, Clean Up, the groups, blocklists, profiles and networks, and each app, under their headings",
+              sidebarRows == expectedApps + 12,
               "\(sidebarRows)")
 
         let before = (monitor.revision, monitor.totals.received)
@@ -237,7 +240,8 @@ enum SelfTest {
         let settings = NSApp.windows.first { $0.identifier?.rawValue == "GuardDogSettings" }
         check("Settings opens", settings?.isVisible == true)
         let tabs = (settings?.contentViewController as? NSTabViewController)?.tabViewItems.map(\.label) ?? []
-        check("Settings has General, Alerts, Monitor and Menu Bar", tabs == ["General", "Alerts", "Monitor", "Menu Bar"], tabs.joined(separator: ", "))
+        check("Settings has General, Alerts, Monitor, Profiles & Networks and Menu Bar",
+              tabs == ["General", "Alerts", "Monitor", "Profiles & Networks", "Menu Bar"], tabs.joined(separator: ", "))
         settings?.close()
 
         controller.showKeyboardShortcuts(nil)

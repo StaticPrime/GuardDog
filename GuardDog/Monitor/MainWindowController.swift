@@ -13,11 +13,12 @@ final class MainWindowController: NSWindowController, NSWindowDelegate, NSToolba
 
     static let frameAutosaveName = "GuardDogMainWindow"
     static let splitAutosaveName = "GuardDogMainSplit"
-    static let toolbarIdentifier = "GuardDogMainWindow"
+    /// Named anew when the toolbar's items change, so a toolbar saved before shows the new ones.
+    static let toolbarIdentifier = "GuardDogMainToolbar"
 
     init(app: AppModel) {
         self.app = app
-        sidebar = SidebarController(monitor: app.monitor, state: app.state)
+        sidebar = SidebarController(monitor: app.monitor, state: app.state, actions: app.actions)
         content = MonitorContentController(app: app)
         let inspectorHost = NSHostingController(rootView: InspectorView(app: app))
         inspectorHost.sizingOptions = []
@@ -69,6 +70,7 @@ final class MainWindowController: NSWindowController, NSWindowDelegate, NSToolba
             _ = controller.app.setup.state
             _ = controller.app.monitor.revision
             _ = controller.app.state.settings
+            _ = controller.app.state.library.profiles
             _ = controller.app.monitor.sidebar
         }, changed: { controller in controller.updateSubtitle() })
         // The map and Focus on This change the search: the field shows it.
@@ -101,7 +103,8 @@ final class MainWindowController: NSWindowController, NSWindowDelegate, NSToolba
         if app.setup.state.isRunning {
             let apps = app.monitor.allApps.count
             let open = app.monitor.totals.open
-            window.subtitle = "\(FilterStatusBadge.doing(app.state.settings)) · \(apps) \(apps == 1 ? "app" : "apps") · \(open) open"
+            let profile = app.state.activeProfile.map { " · \($0.name)" } ?? ""
+            window.subtitle = "\(FilterStatusBadge.doing(app.state.settings, mode: app.state.mode))\(profile) · \(apps) \(apps == 1 ? "app" : "apps") · \(open) open"
         } else {
             window.subtitle = app.setup.state.title
         }
@@ -124,6 +127,7 @@ final class MainWindowController: NSWindowController, NSWindowDelegate, NSToolba
     enum ToolbarItem {
         static let status = NSToolbarItem.Identifier("FilterStatus")
         static let mode = NSToolbarItem.Identifier("Mode")
+        static let profile = NSToolbarItem.Identifier("Profile")
         static let allow = NSToolbarItem.Identifier("Allow")
         static let deny = NSToolbarItem.Identifier("Deny")
         static let newRule = NSToolbarItem.Identifier("NewRule")
@@ -132,7 +136,7 @@ final class MainWindowController: NSWindowController, NSWindowDelegate, NSToolba
     }
 
     func toolbarDefaultItemIdentifiers(_ toolbar: NSToolbar) -> [NSToolbarItem.Identifier] {
-        [.toggleSidebar, .sidebarTrackingSeparator, ToolbarItem.status, ToolbarItem.mode, .flexibleSpace, ToolbarItem.allow,
+        [.toggleSidebar, .sidebarTrackingSeparator, ToolbarItem.status, ToolbarItem.mode, ToolbarItem.profile, .flexibleSpace, ToolbarItem.allow,
          ToolbarItem.deny, ToolbarItem.newRule, ToolbarItem.search, .inspectorTrackingSeparator, ToolbarItem.inspector]
     }
 
@@ -163,6 +167,18 @@ final class MainWindowController: NSWindowController, NSWindowDelegate, NSToolba
             item.menu = MenuBuilder.modeMenu()
             item.visibilityPriority = .high
             modeItem = item
+            updateModeItem()
+            return item
+        case ToolbarItem.profile:
+            let item = NSMenuToolbarItem(itemIdentifier: identifier)
+            item.label = "Profile"
+            item.paletteLabel = "Profile"
+            item.toolTip = "The profile that’s on: its rules apply, along with the rules for every profile"
+            item.image = NSImage(systemSymbolName: SidebarSymbols.profile, accessibilityDescription: "Profile")
+            item.showsIndicator = true
+            item.menu = MenuBuilder.profilesMenu()
+            item.visibilityPriority = .low
+            profileItem = item
             updateModeItem()
             return item
         case ToolbarItem.allow, ToolbarItem.deny:
@@ -216,16 +232,23 @@ final class MainWindowController: NSWindowController, NSWindowDelegate, NSToolba
         app.monitor.search = sender.stringValue
     }
 
-    private weak var modeItem: NSMenuToolbarItem?
+    private(set) weak var modeItem: NSMenuToolbarItem?
+    private(set) weak var profileItem: NSMenuToolbarItem?
 
-    /// The Mode item shows the mode, or that the filter is off.
+    /// The Mode item shows the mode (the profile's, when it sets one), or that the filter is off; the Profile item, the
+    /// profile that's on.
     private func updateModeItem() {
-        guard let modeItem else { return }
         let settings = app.state.settings
-        let on = settings.filterSwitch.isOn(at: Date())
-        modeItem.title = on ? settings.mode.title : "Filter Off"
-        modeItem.image = NSImage(systemSymbolName: on ? (settings.mode == .ask ? "shield.lefthalf.filled" : "shield") : "shield.slash",
-                                 accessibilityDescription: modeItem.title)
+        let mode = app.state.mode
+        if let modeItem {
+            let on = settings.filterSwitch.isOn(at: Date())
+            modeItem.title = on ? mode.title : "Filter Off"
+            modeItem.image = NSImage(systemSymbolName: on ? (mode == .ask ? "shield.lefthalf.filled" : "shield") : "shield.slash",
+                                     accessibilityDescription: modeItem.title)
+        }
+        if let profileItem {
+            profileItem.title = app.state.activeProfile?.name ?? "No Profile"
+        }
     }
 
     // MARK: Commands
@@ -247,11 +270,29 @@ final class MainWindowController: NSWindowController, NSWindowDelegate, NSToolba
     /// File ▸ New Rule (⌘N).
     @objc func newRule(_ sender: Any?) { actions.newRule() }
 
-    /// Connection ▸ Show Rules (⌘R): the rules, narrowed to the chosen app.
+    /// File ▸ Import Rules (⇧⌘I), Export Rules (⇧⌘E), Back Up and Restore.
+    @objc func importRules(_ sender: Any?) { actions.importRules() }
+    @objc func exportRules(_ sender: Any?) {
+        let chosen = app.monitor.sidebar.listsRules ? Array(app.monitor.ruleSelection) : []
+        actions.exportRules(chosen)
+    }
+    @objc func backUp(_ sender: Any?) { actions.backUp() }
+    @objc func restoreBackup(_ sender: Any?) { actions.restore() }
+
+    /// Filter ▸ Profiles ▸ a profile (or No Profile), and the toolbar's Profile menu.
+    @objc func activateProfileItem(_ sender: NSMenuItem) { actions.activate(sender.representedObject as? UUID) }
+    /// Filter ▸ Profiles ▸ Edit Profiles…
+    @objc func showProfiles(_ sender: Any?) { app.monitor.sidebar = .profiles }
+    /// View ▸ Blocklists (⌘4), Networks (⌘5), Clean Up (⌘6).
+    @objc func showBlocklists(_ sender: Any?) { app.monitor.sidebar = .blocklists }
+    @objc func showNetworks(_ sender: Any?) { app.monitor.sidebar = .networks }
+    @objc func showCleanUp(_ sender: Any?) { app.monitor.sidebar = .cleanUp }
+
+    /// Connection ▸ Show Rules (⌘R): the rules, narrowed to the chosen app's.
     @objc func showRulesForSelection(_ sender: Any?) {
-        let name = monitorSelection?.app.flatMap { app.monitor.identity($0)?.displayName }
+        guard let identity = monitorSelection?.app.flatMap({ app.monitor.identity($0) }) else { return }
+        actions.focus(on: identity)
         app.monitor.sidebar = .rules(.all)
-        if let name { setSearch(name) }
     }
 
     /// Connection ▸ Focus on This (⌥⌘F): the search, narrowed to what's chosen.
@@ -297,7 +338,10 @@ final class MainWindowController: NSWindowController, NSWindowDelegate, NSToolba
 
     /// View ▸ Monitor (⌘1), Rules (⌘2), To Review (⌘3).
     @objc func showMonitor(_ sender: Any?) { app.monitor.sidebar = .allConnections }
-    @objc func showRules(_ sender: Any?) { app.monitor.sidebar = .rules(.all) }
+    @objc func showRules(_ sender: Any?) {
+        app.monitor.ruleFocus = nil
+        app.monitor.sidebar = .rules(.all)
+    }
     @objc func showToReview(_ sender: Any?) { app.monitor.sidebar = .rules(.toReview) }
 
     private func setSearch(_ text: String) {
@@ -385,9 +429,16 @@ final class MainWindowController: NSWindowController, NSWindowDelegate, NSToolba
         case #selector(toggleMap(_:)), #selector(toggleLog(_:)), #selector(groupByApp(_:)), #selector(groupByDomain(_:)),
              #selector(groupByCountry(_:)), #selector(searchFor(_:)):
             return app.setup.state.isRunning
-        case #selector(newRule(_:)), #selector(setModeAsk(_:)), #selector(setModeAllowSilently(_:)), #selector(setModeDenySilently(_:)),
-             #selector(toggleFilter(_:)), #selector(filterOffForAWhile(_:)):
+        case #selector(setModeAsk(_:)), #selector(setModeAllowSilently(_:)), #selector(setModeDenySilently(_:)):
+            // While a profile sets the mode, it's the profile's to change.
+            return running && app.state.activeProfile?.mode == nil
+        case #selector(newRule(_:)), #selector(toggleFilter(_:)), #selector(filterOffForAWhile(_:)), #selector(importRules(_:)),
+             #selector(backUp(_:)), #selector(restoreBackup(_:)), #selector(activateProfileItem(_:)):
             return running
+        case #selector(exportRules(_:)):
+            return running && !app.state.rules.isEmpty
+        case #selector(showProfiles(_:)), #selector(showBlocklists(_:)), #selector(showNetworks(_:)), #selector(showCleanUp(_:)):
+            return app.setup.state.isRunning
         case #selector(showMonitor(_:)), #selector(showRules(_:)), #selector(showToReview(_:)):
             return app.setup.state.isRunning
         case #selector(toggleInspector(_:)), #selector(focusSearch(_:)), #selector(showKeyboardShortcuts(_:)), #selector(openExtensionSettings(_:)):
@@ -407,9 +458,17 @@ final class MainWindowController: NSWindowController, NSWindowDelegate, NSToolba
         switch menuItem.action {
         case #selector(toggleInspector(_:)):
             menuItem.title = inspectorItem.isCollapsed ? "Show Inspector" : "Hide Inspector"
-        case #selector(setModeAsk(_:)): menuItem.state = settings.mode == .ask ? .on : .off
-        case #selector(setModeAllowSilently(_:)): menuItem.state = settings.mode == .allowSilently ? .on : .off
-        case #selector(setModeDenySilently(_:)): menuItem.state = settings.mode == .denySilently ? .on : .off
+        case #selector(setModeAsk(_:)): menuItem.state = app.state.mode == .ask ? .on : .off
+        case #selector(setModeAllowSilently(_:)): menuItem.state = app.state.mode == .allowSilently ? .on : .off
+        case #selector(setModeDenySilently(_:)): menuItem.state = app.state.mode == .denySilently ? .on : .off
+        case #selector(activateProfileItem(_:)):
+            menuItem.state = (menuItem.representedObject as? UUID) == settings.activeProfileID ? .on : .off
+        case #selector(exportRules(_:)):
+            let chosen = app.monitor.sidebar.listsRules ? app.monitor.ruleSelection.count : 0
+            menuItem.title = chosen > 1 ? "Export \(chosen) Rules…" : (chosen == 1 ? "Export Rule…" : "Export Rules…")
+        case #selector(showBlocklists(_:)): menuItem.state = app.monitor.sidebar == .blocklists ? .on : .off
+        case #selector(showNetworks(_:)): menuItem.state = app.monitor.sidebar == .networks ? .on : .off
+        case #selector(showCleanUp(_:)): menuItem.state = app.monitor.sidebar == .cleanUp ? .on : .off
         case #selector(toggleFilter(_:)): menuItem.title = settings.filterSwitch.isOn(at: Date()) ? "Turn Filter Off" : "Turn Filter On"
         case #selector(showMonitor(_:)): menuItem.state = app.monitor.sidebar.isRules ? .off : .on
         case #selector(showRules(_:)): menuItem.state = app.monitor.sidebar == .rules(.all) ? .on : .off
@@ -440,15 +499,15 @@ struct FilterStatusBadge: View {
             .help(help)
     }
 
-    /// What the filter does, in a few words.
-    static func doing(_ settings: FilterSettings) -> String {
+    /// What the filter does, in a few words (in `mode`: a profile's, when it sets one).
+    static func doing(_ settings: FilterSettings, mode: FilterMode? = nil) -> String {
         guard settings.filterSwitch.isOn(at: Date()) else {
             if case let .offUntil(end) = settings.filterSwitch {
                 return "Filter off until " + end.formatted(date: .omitted, time: .shortened)
             }
             return "Filter off: every connection is allowed"
         }
-        return switch settings.mode {
+        return switch mode ?? settings.mode {
         case .ask: "Asking about new connections"
         case .allowSilently: "Allowing new connections silently"
         case .denySilently: "Denying new connections silently"
@@ -458,7 +517,7 @@ struct FilterStatusBadge: View {
     private var title: String {
         guard setup.state.isRunning, state.isLoaded else { return setup.state.title }
         guard state.settings.filterSwitch.isOn(at: Date()) else { return "Filter Off" }
-        return switch state.settings.mode {
+        return switch state.mode {
         case .ask: "Asking"
         case .allowSilently: "Allowing Silently"
         case .denySilently: "Denying Silently"
@@ -470,7 +529,7 @@ struct FilterStatusBadge: View {
         case .running:
             guard state.isLoaded else { return Theme.success }
             if !state.settings.filterSwitch.isOn(at: Date()) { return Theme.danger }
-            return state.settings.mode == .ask ? Theme.success : Theme.toReview
+            return state.mode == .ask ? Theme.success : Theme.toReview
         case .failed, .filterOff, .notInApplications: return Theme.danger
         case .awaitingApproval, .notInstalled, .needsRestart: return Theme.warning
         case .checking, .installing, .connecting: return Theme.textTertiary
@@ -479,7 +538,7 @@ struct FilterStatusBadge: View {
 
     private var help: String {
         if case let .running(status) = setup.state {
-            return "\(Self.doing(state.settings)). \(status.connectionsSeen) connections since the filter started, \(status.connectionsDenied) denied."
+            return "\(Self.doing(state.settings, mode: state.mode)). \(status.connectionsSeen) connections since the filter started, \(status.connectionsDenied) denied."
         }
         return setup.state.title
     }

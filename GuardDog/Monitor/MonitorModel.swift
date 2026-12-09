@@ -10,8 +10,35 @@ enum SidebarItem: Hashable {
     case app(String)
     /// The rules, or some of them.
     case rules(RulesScope)
+    /// Rules to tidy up: redundant, unused, ended, for code that changed, or without an identity check.
+    case cleanUp
+    /// The rule groups, and one group's rules.
+    case groups
+    case group(UUID)
+    /// The blocklists, and one list's entries.
+    case blocklists
+    case blocklist(UUID)
+    /// The profiles, and one profile's rules.
+    case profiles
+    case profile(UUID)
+    /// The networks GuardDog knows.
+    case networks
 
-    var isRules: Bool { if case .rules = self { true } else { false } }
+    /// Whether it's about rules (anything but the connections).
+    var isRules: Bool {
+        switch self {
+        case .allConnections, .app: false
+        default: true
+        }
+    }
+
+    /// Whether it shows a list of rules (with their cards in the inspector).
+    var listsRules: Bool {
+        switch self {
+        case .rules, .group, .profile, .cleanUp: true
+        default: false
+        }
+    }
 }
 
 /// Which rules the Rules list shows.
@@ -139,6 +166,8 @@ final class MonitorModel {
     var selection: MonitorSelection? { didSet { if selection != oldValue { selectionChanged() } } }
     /// The rules chosen in the Rules list.
     var ruleSelection: Set<UUID> = []
+    /// The app whose rules the Rules list shows alone (its key), when it's focused on one.
+    var ruleFocus: ProcessIdentity?
 
     /// The chart's page, where it ends (nil: now), and the range dragged across it.
     var page: ChartPage = .fiveMinutes { didSet { if page != oldValue { timeChanged() } } }

@@ -56,7 +56,7 @@ struct HelperPanelView: View {
     private var statusTitle: String {
         guard model.connection == .connected else { return model.connection == .connecting ? "Connecting" : "Not Reachable" }
         guard state.settings.filterSwitch.isOn(at: Date()) else { return "Filter Off" }
-        return switch state.settings.mode {
+        return switch state.mode {
         case .ask: "Asking"
         case .allowSilently: "Allowing Silently"
         case .denySilently: "Denying Silently"
@@ -66,7 +66,7 @@ struct HelperPanelView: View {
     private var statusColor: Color {
         guard model.connection == .connected else { return Theme.textTertiary }
         guard state.settings.filterSwitch.isOn(at: Date()) else { return Theme.danger }
-        return state.settings.mode == .ask ? Theme.success : Theme.toReview
+        return state.mode == .ask ? Theme.success : Theme.toReview
     }
 
     private var controls: some View {
@@ -88,19 +88,43 @@ struct HelperPanelView: View {
                         .controlSize(.small)
                 }
             }
-            Picker("Mode", selection: Binding(get: { state.settings.mode }, set: { mode in
+            Picker("Mode", selection: Binding(get: { state.mode }, set: { mode in
                 helper.run("The mode couldn’t be changed.") { try await state.change { $0.mode = mode; $0.hasChosenMode = true } }
             })) {
                 ForEach(FilterMode.allCases, id: \.self) { Text($0.title).tag($0) }
             }
             .pickerStyle(.segmented)
             .labelsHidden()
-            .disabled(!state.settings.filterSwitch.isOn(at: Date()))
-            Text(state.settings.filterSwitch.isOn(at: Date()) ? state.settings.mode.explanation : "Every connection is allowed while the filter is off.")
+            .disabled(!state.settings.filterSwitch.isOn(at: Date()) || state.activeProfile?.mode != nil)
+            Text(modeExplanation)
                 .font(.gd(11))
                 .foregroundStyle(Theme.textSecondary)
                 .fixedSize(horizontal: false, vertical: true)
+            if !state.library.profiles.isEmpty {
+                HStack(spacing: 8) {
+                    Text("Profile").font(.gd(12.5, .medium))
+                    Spacer()
+                    Picker("Profile", selection: Binding(get: { state.settings.activeProfileID }, set: { id in
+                        helper.run("The profile couldn’t be switched.") { try await state.activateProfile(id) }
+                    })) {
+                        Text("None").tag(UUID?.none)
+                        Divider()
+                        ForEach(state.library.profiles) { Text($0.name).tag(UUID?.some($0.id)) }
+                    }
+                    .labelsHidden()
+                    .fixedSize()
+                    .controlSize(.small)
+                }
+            }
         }
+    }
+
+    private var modeExplanation: String {
+        guard state.settings.filterSwitch.isOn(at: Date()) else { return "Every connection is allowed while the filter is off." }
+        if let profile = state.activeProfile, profile.mode != nil {
+            return "Set by the profile “\(profile.name)”. " + state.mode.explanation
+        }
+        return state.mode.explanation
     }
 
     /// The last five minutes: sent above the line, received below, and the busiest apps.

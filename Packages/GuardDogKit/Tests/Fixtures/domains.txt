@@ -1,0 +1,7 @@
+# A domain list: each domain with every name under it.
+ads.example.net
+*.tracker.example.org
+telemetry.example.com
+192.0.2.99
+singlelabel
+bad_name!.example.com

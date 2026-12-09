@@ -32,12 +32,15 @@ public struct VerdictTally: Sendable, Equatable {
     public var waiting = 0
     /// The rules that decided the connections, each once.
     public var ruleIDs: [UUID] = []
+    /// The blocklist entries that denied connections, each once.
+    public var entries: [String] = []
 
     public init() {}
 
     init(_ flows: [LiveFlow]) {
         var rules = Set<UUID>()
         for flow in flows {
+            if let entry = flow.verdict.entry, !entries.contains(entry) { entries.append(entry) }
             switch flow.verdict.action {
             case .allowed: allowed += 1
             case .denied: denied += 1
@@ -153,11 +156,13 @@ public struct AppSummary: Sendable, Equatable, Identifiable {
             guard let identity = identities[key] else { return nil }
             var verdicts = VerdictTally()
             var rules = Set<UUID>()
+            var entries = Set<String>()
             for host in hosts {
                 verdicts.allowed += host.verdicts.allowed
                 verdicts.denied += host.verdicts.denied
                 verdicts.waiting += host.verdicts.waiting
                 for rule in host.verdicts.ruleIDs where rules.insert(rule).inserted { verdicts.ruleIDs.append(rule) }
+                for entry in host.verdicts.entries where entries.insert(entry).inserted { verdicts.entries.append(entry) }
             }
             return AppSummary(id: key, identity: identity, hosts: TrafficLedger.sorted(hosts, order), verdicts: verdicts,
                               openConnections: hosts.reduce(0) { $0 + $1.openConnections },
@@ -212,7 +217,7 @@ public struct TrafficLedger: Sendable {
             update(traffic, closing: false)
         case let .closed(traffic):
             update(traffic, closing: true)
-        case .status, .rules, .settings, .alerts:
+        case .status, .rules, .settings, .alerts, .library, .notice:
             break
         }
     }

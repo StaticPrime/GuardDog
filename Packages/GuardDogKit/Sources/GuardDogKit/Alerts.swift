@@ -9,6 +9,8 @@ public struct FlowVerdict: Codable, Hashable, Sendable {
     public enum Reason: String, Codable, Sendable {
         /// A rule decided (`ruleID`).
         case rule
+        /// A blocklist's entry denied it (`entry`).
+        case blocklist
         /// GuardDog was set to allow or deny silently: a rule was made for review (`ruleID`).
         case silentMode
         /// No one could answer: a rule was made for review (`ruleID`).
@@ -32,11 +34,14 @@ public struct FlowVerdict: Codable, Hashable, Sendable {
     public var action: Action
     public var reason: Reason
     public var ruleID: UUID?
+    /// The blocklist entry that denied it ("ads.example.net", "203.0.113.0/24").
+    public var entry: String?
 
-    public init(_ action: Action, _ reason: Reason, rule: UUID? = nil) {
+    public init(_ action: Action, _ reason: Reason, rule: UUID? = nil, entry: String? = nil) {
         self.action = action
         self.reason = reason
         ruleID = rule
+        self.entry = entry
     }
 
     public static let waiting = FlowVerdict(.waiting, .waiting)
@@ -215,9 +220,11 @@ public struct AlertAnswer: Codable, Hashable, Sendable {
     public var notes: String
     /// For a program whose code changed: what to do about the change instead.
     public var identity: IdentityChoice?
+    /// The profile the rule goes in: nil for every profile.
+    public var profileID: UUID?
 
     public init(alertID: UUID, action: RuleAction, remote: AlertRemoteScope, onlyPort: Bool = false, lifetime: AlertLifetime = .forever,
-                notes: String = "", identity: IdentityChoice? = nil) {
+                notes: String = "", identity: IdentityChoice? = nil, profileID: UUID? = nil) {
         self.alertID = alertID
         self.action = action
         self.remote = remote
@@ -225,5 +232,6 @@ public struct AlertAnswer: Codable, Hashable, Sendable {
         self.lifetime = lifetime
         self.notes = notes
         self.identity = identity
+        self.profileID = profileID
     }
 }

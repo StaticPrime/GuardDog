@@ -10,8 +10,10 @@ struct InspectorView: View {
     var body: some View {
         ScrollView {
             VStack(alignment: .leading, spacing: 12) {
-                if monitor.sidebar.isRules {
+                if monitor.sidebar.listsRules {
                     RulesInspector(app: app)
+                } else if monitor.sidebar.isRules {
+                    OrganizeInspector(app: app)
                 } else if let selection = monitor.selection, let node = monitor.node(for: selection) {
                     SelectionCards(app: app, node: node)
                 } else {
@@ -131,6 +133,9 @@ private struct SelectionCards: View {
             GroupCards(node: node, monitor: monitor)
         }
         TrafficCard(node: node, chart: monitor.chart, live: !monitor.showsHistory)
+        if !node.verdicts.entries.isEmpty {
+            BlocklistCard(app: app, entries: node.verdicts.entries, identity: node.scope.app.flatMap { monitor.identity($0) })
+        }
         rules
     }
 
@@ -549,6 +554,86 @@ private struct RuleDetails: View {
             InspectorCard(title: "Notes") {
                 Text(rule.notes).font(.gd(11.5)).foregroundStyle(Theme.textPrimary).textSelection(.enabled).fixedSize(horizontal: false, vertical: true)
             }
+        }
+    }
+}
+
+/// The blocklist entries that denied what's chosen: each can be turned off, or allowed for the app alone.
+private struct BlocklistCard: View {
+    let app: AppModel
+    let entries: [String]
+    let identity: ProcessIdentity?
+
+    var body: some View {
+        InspectorCard(title: "Denied by blocklists") {
+            ForEach(entries.prefix(5), id: \.self) { entry in
+                VStack(alignment: .leading, spacing: 5) {
+                    HStack(spacing: 6) {
+                        Image(systemName: SidebarSymbols.blocklist).foregroundStyle(Theme.denied)
+                        Text(entry).font(.code(12)).foregroundStyle(Theme.textPrimary).lineLimit(1).truncationMode(.middle).textSelection(.enabled)
+                    }
+                    HStack(spacing: 6) {
+                        if let identity, !identity.isUnknown {
+                            BarButton(title: "Allow for \(identity.displayName) Only", help: "A high-priority rule lets this app through; the list still denies the rest") {
+                                app.actions.allowListed(entry, for: identity)
+                            }
+                        }
+                        BarButton(title: "Turn Off Entry", help: "The entry stops denying anything, in every list") {
+                            app.actions.turnOffListed(entry)
+                        }
+                    }
+                }
+            }
+            if entries.count > 5 {
+                Text("and \(entries.count - 5) more").font(.gd(11.5)).foregroundStyle(Theme.textSecondary)
+            }
+            Button("Show Blocklists") { app.monitor.sidebar = .blocklists }
+                .buttonStyle(.link)
+                .font(.gd(11.5))
+        }
+    }
+}
+
+/// Beside the groups, blocklists, profiles and networks: how things stand.
+private struct OrganizeInspector: View {
+    let app: AppModel
+
+    var body: some View {
+        let state = app.state
+        let library = state.library
+        InspectorCard(title: "Profile") {
+            PropertyRow(label: "On", value: state.activeProfile?.name ?? "None")
+            PropertyRow(label: "Mode", value: state.mode.title)
+            PropertyRow(label: "Network", value: library.currentNetwork?.name ?? "Not known")
+            PropertyRow(label: "New networks", value: NetworkText.unknown(state.settings.unknownNetwork, library: library))
+        }
+        InspectorCard(title: "Blocklists") {
+            let on = library.blocklists.filter(\.isEnabled)
+            PropertyRow(label: "Lists on", value: "\(on.count) of \(library.blocklists.count)")
+            PropertyRow(label: "Entries", value: on.reduce(0) { $0 + $1.entryCount }.formatted())
+            PropertyRow(label: "Turned off", value: library.disabledEntries.count.formatted())
+            let failing = library.blocklists.filter { $0.subscription.lastError != nil }.count
+            if failing > 0 { PropertyRow(label: "Failing", value: "\(failing)", tint: Theme.danger) }
+        }
+        InspectorCard(title: "Rule groups") {
+            PropertyRow(label: "Groups", value: "\(library.groups.count)")
+            PropertyRow(label: "Subscribed", value: "\(library.groups.filter(\.isRemote).count)")
+            PropertyRow(label: "Off", value: "\(library.groups.filter { !$0.isEnabled }.count)")
+        }
+        InspectorCard(title: "Which rule decides") {
+            Text("A blocklist entry counts as a deny rule for every app, of normal priority. A rule for an exact host, a high-priority rule, or an app’s own rule for the domain still decides before it. Rules in a profile apply only while it’s on; rules in a group, only while the group is on.")
+                .font(.gd(11.5)).foregroundStyle(Theme.textSecondary).fixedSize(horizontal: false, vertical: true)
+        }
+    }
+}
+
+/// Words about networks.
+enum NetworkText {
+    static func unknown(_ action: UnknownNetworkAction, library: RuleLibrary) -> String {
+        switch action {
+        case .nothing: "Do nothing"
+        case .ask: "Ask"
+        case let .activate(id): id.flatMap { library.profile($0)?.name }.map { "Turn on \($0)" } ?? "Turn profiles off"
         }
     }
 }

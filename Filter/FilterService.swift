@@ -32,6 +32,20 @@ final class FilterService: @unchecked Sendable {
     let environment = SystemEnvironment()
     let core: FilterCore
     private let store: RuleStore
+    private let backups: BackupStore
+    private let subscriptionsLog = Logger(subsystem: "com.pugglesoft.GuardDog.Filter", category: "Subscriptions")
+    /// Subscriptions are downloaded and read here, and the blocklists filed, away from the connections' queue.
+    private let workQueue = DispatchQueue(label: "com.pugglesoft.GuardDog.Filter.subscriptions", qos: .utility)
+    private lazy var downloads: URLSession = {
+        let configuration = URLSessionConfiguration.ephemeral
+        configuration.timeoutIntervalForRequest = 60
+        configuration.timeoutIntervalForResource = 300
+        configuration.httpAdditionalHeaders = ["User-Agent": "GuardDog"]
+        return URLSession(configuration: configuration, delegate: HTTPSOnly(), delegateQueue: nil)
+    }()
+    private var networks: NetworkWatcher?
+    /// The most a subscription's download may be.
+    private static let downloadLimit = 64 * 1024 * 1024
 
     /// How many closed connections a snapshot lists, at most.
     private static let closedKept = 2_000
@@ -67,7 +81,12 @@ final class FilterService: @unchecked Sendable {
     private var ticks = 0
     private var consoleUser: UInt32?
     private var unsavedRules: [Rule]?
+    private var unsavedUse: [String: BlocklistEntryUse]?
     private var lastRulesSave = Date.distantPast
+    /// Subscriptions being downloaded now.
+    private var downloading: Set<UUID> = []
+    private var filing = false
+    private var lastBackupCheck = Date.distantPast
 
     let startedAt = Date()
 
@@ -82,7 +101,9 @@ final class FilterService: @unchecked Sendable {
             contents.rules = FactoryRules.all(teamID: CodeIdentityResolver.ownTeamID)
             try? store.save(rules: contents.rules)
         }
-        core = FilterCore(rules: contents.rules, settings: contents.settings, environment: environment)
+        core = FilterCore(rules: contents.rules, settings: contents.settings, library: contents.library, ended: contents.ended,
+                          entryUse: contents.entryUse, environment: environment)
+        backups = BackupStore(directory: store.backupsDirectory)
         consoleUser = environment.consoleUser()
         rulesLog.info("\(contents.rules.count) rules, mode \(contents.settings.mode.rawValue, privacy: .public), kept in \(self.store.directory.path, privacy: .public)")
         if !PublicSuffixList.load(from: .main) { rulesLog.info("No Public Suffix List: domains come from the built-in list") }
@@ -99,14 +120,163 @@ final class FilterService: @unchecked Sendable {
     // MARK: The filter's side
 
     func filterStarted() {
-        lock.withLock {
-            guard flushTimer == nil else { return }
+        let started = lock.withLock { () -> Bool in
+            guard flushTimer == nil else { return false }
             let timer = DispatchSource.makeTimerSource(queue: flushQueue)
             timer.schedule(deadline: .now() + 0.5, repeating: 0.5, leeway: .milliseconds(100))
             timer.setEventHandler { [weak self] in self?.flush(timer: true) }
             timer.resume()
             flushTimer = timer
+            return true
         }
+        guard started else { return }
+        loadSubscriptions()
+        let watcher = NetworkWatcher { [weak self] sighting in
+            self?.core.noteNetwork(sighting)
+            self?.decisionsChanged()
+        }
+        lock.withLock { networks = watcher }
+        watcher.start()
+    }
+
+    // MARK: Subscriptions
+
+    /// Reads the subscriptions' downloads kept from before, and files their entries.
+    private func loadSubscriptions() {
+        workQueue.async { [self] in
+            let library = core.currentLibrary
+            var targets = library.blocklists.map { SubscriptionTarget(id: $0.id, name: $0.name, url: $0.subscription.url, format: $0.format) }
+            for group in library.groups where group.isRemote {
+                guard let subscription = group.subscription else { continue }
+                targets.append(SubscriptionTarget(id: group.id, name: group.name, url: subscription.url, format: nil))
+            }
+            for target in targets {
+                guard let data = store.subscriptionData(target.id) else { continue }
+                do {
+                    core.subscriptionLoaded(target.id, content: try SubscriptionContent.read(data, for: target))
+                } catch {
+                    subscriptionsLog.error("\(target.name, privacy: .public) couldn’t be read again: \(error.localizedDescription, privacy: .public)")
+                }
+            }
+            core.rebuildBlocklistIndex()
+            subscriptionsLog.info("Read \(targets.count) subscriptions")
+            decisionsChanged()
+        }
+    }
+
+    /// Downloads the subscriptions that are due, one request each, and reads them on the work queue.
+    private func downloadDue() {
+        let due = core.dueSubscriptions()
+        let wanted: [SubscriptionTarget] = lock.withLock {
+            let fresh = due.filter { !downloading.contains($0.id) }
+            downloading.formUnion(fresh.map(\.id))
+            return fresh
+        }
+        for target in wanted {
+            subscriptionsLog.info("Downloading \(target.name, privacy: .public)")
+            downloads.dataTask(with: URLRequest(url: target.url, cachePolicy: .reloadIgnoringLocalCacheData)) { [weak self] data, response, error in
+                guard let service = self else { return }
+                service.workQueue.async { service.downloaded(target, data: data, response: response, error: error) }
+            }.resume()
+        }
+    }
+
+    private func downloaded(_ target: SubscriptionTarget, data: Data?, response: URLResponse?, error: Error?) {
+        defer {
+            lock.withLock { _ = downloading.remove(target.id) }
+            decisionsChanged()
+        }
+        let now = Date()
+        let status = (response as? HTTPURLResponse)?.statusCode ?? 0
+        let failure: String? = if let error {
+            error.localizedDescription
+        } else if status != 200 {
+            "The server answered \(status) (\(HTTPURLResponse.localizedString(forStatusCode: status)))."
+        } else if (data?.count ?? 0) > Self.downloadLimit {
+            "The list is larger than GuardDog reads (64 MB)."
+        } else {
+            nil
+        }
+        if let failure {
+            subscriptionsLog.error("\(target.name, privacy: .public) couldn’t be downloaded: \(failure, privacy: .public)")
+            core.subscriptionFailed(target.id, reason: failure, at: now)
+            return
+        }
+        do {
+            let data = data ?? Data()
+            let content = try SubscriptionContent.read(data, for: target)
+            try? store.saveSubscription(target.id, data: data)
+            core.subscriptionUpdated(target.id, content: content, at: now)
+            core.rebuildBlocklistIndex()
+        } catch {
+            subscriptionsLog.error("\(target.name, privacy: .public) couldn’t be read: \(error.localizedDescription, privacy: .public)")
+            core.subscriptionFailed(target.id, reason: error.localizedDescription, at: now)
+        }
+    }
+
+    /// Update Now: these subscriptions (empty: all) are downloaded at once.
+    func updateNow(_ ids: [UUID]) {
+        core.requestUpdate(ids)
+        flushQueue.async { self.downloadDue() }
+    }
+
+    /// Files the blocklists' entries again when they changed, without holding the connections up.
+    private func fileBlocklistsIfNeeded() {
+        guard core.needsBlocklistIndex else { return }
+        let start = lock.withLock { () -> Bool in
+            guard !filing else { return false }
+            filing = true
+            return true
+        }
+        guard start else { return }
+        workQueue.async { [self] in
+            core.rebuildBlocklistIndex()
+            lock.withLock { filing = false }
+            decisionsChanged()
+        }
+    }
+
+    // MARK: Backups
+
+    /// Everything to back up, as the app saves it.
+    func backup() -> FilterBackup {
+        core.backup(appVersion: Self.versionText)
+    }
+
+    func automaticBackups() -> [BackupInfo] { backups.list() }
+
+    /// Puts a backup in place, when an administrator allowed it.
+    func restore(_ backup: FilterBackup, authorization: Data) -> FilterResponse {
+        guard AdminCheck.verify(authorization) else { return .failure(BackupError.needsAdministrator.localizedDescription) }
+        core.restore(backup)
+        rulesLog.info("A backup from \(backup.created, privacy: .public) was restored")
+        decisionsChanged()
+        return .ok
+    }
+
+    func restoreAutomatic(_ name: String, authorization: Data) -> FilterResponse {
+        do {
+            return restore(try backups.read(name), authorization: authorization)
+        } catch {
+            return .failure(error.localizedDescription)
+        }
+    }
+
+    /// Once a day, a backup of its own; the last seven are kept.
+    private func backUpIfDue() {
+        let now = Date()
+        guard !backups.hasBackup(on: now) else { return }
+        do {
+            try backups.write(backup(), now: now)
+            rulesLog.info("Backed up the rules")
+        } catch {
+            rulesLog.error("The daily backup couldn’t be written: \(error.localizedDescription, privacy: .public)")
+        }
+    }
+
+    private static var versionText: String {
+        let info = Bundle.main.infoDictionary ?? [:]
+        return "\(info["CFBundleShortVersionString"] as? String ?? "") (\(info["CFBundleVersion"] as? String ?? ""))"
     }
 
     /// The filter is stopping: what's held is let go by the fallback, and the rules are written down.
@@ -440,6 +610,10 @@ final class FilterService: @unchecked Sendable {
             ticks += 1
             if ticks % 2 == 0 { core.tick() }
             if ticks % 4 == 0 { historyQueue.async { self.writeHistory() } }
+            // Subscriptions: a minute after starting (the network comes up), then every half minute.
+            if ticks >= 120, ticks % 60 == 0 { downloadDue() }
+            // The daily backup: checked five minutes after starting, then every ten.
+            if ticks == 600 || ticks % 1_200 == 0 { workQueue.async { self.backUpIfDue() } }
             if ticks % 10 == 0 {
                 let console = environment.consoleUser()
                 let changed = lock.withLock { () -> Bool in
@@ -455,8 +629,18 @@ final class FilterService: @unchecked Sendable {
         if let settings = changes.settings {
             do { try store.save(settings: settings) } catch { rulesLog.error("The settings couldn’t be saved: \(error.localizedDescription, privacy: .public)") }
         }
+        if let library = changes.library {
+            do { try store.save(library: library) } catch { rulesLog.error("The library couldn’t be saved: \(error.localizedDescription, privacy: .public)") }
+            let kept = Set(library.blocklists.map(\.id) + library.groups.filter(\.isRemote).map(\.id))
+            workQueue.async { self.store.removeSubscriptions(except: kept) }
+            // A list added or changed is downloaded at once (once the filter has been up a moment).
+            if ticks >= 20 { downloadDue() }
+        }
+        if let ended = changes.ended { try? store.save(ended: ended) }
         if let rules = changes.rules { lock.withLock { unsavedRules = rules } }
+        if let use = changes.entryUse { lock.withLock { unsavedUse = use } }
         saveRules(force: false)
+        fileBlocklistsIfNeeded()
 
         let (events, receivers): ([FilterEvent], [FilterClientSession]) = lock.withLock {
             var events = pendingEvents + pendingTraffic.values.sorted { $0.at < $1.at }.map(FilterEvent.traffic) + coreEvents
@@ -474,13 +658,26 @@ final class FilterService: @unchecked Sendable {
     }
 
     private func saveRules(force: Bool) {
-        let rules: [Rule]? = lock.withLock {
-            guard let unsaved = unsavedRules, force || Date().timeIntervalSince(lastRulesSave) >= Self.rulesSaveInterval else { return nil }
-            unsavedRules = nil
-            lastRulesSave = Date()
-            return unsaved
+        let (rules, use): ([Rule]?, [String: BlocklistEntryUse]?) = lock.withLock {
+            guard unsavedRules != nil || unsavedUse != nil, force || Date().timeIntervalSince(lastRulesSave) >= Self.rulesSaveInterval else { return (nil, nil) }
+            defer {
+                unsavedRules = nil
+                unsavedUse = nil
+                lastRulesSave = Date()
+            }
+            return (unsavedRules, unsavedUse)
         }
-        guard let rules else { return }
-        do { try store.save(rules: rules) } catch { rulesLog.error("The rules couldn’t be saved: \(error.localizedDescription, privacy: .public)") }
+        if let rules {
+            do { try store.save(rules: rules) } catch { rulesLog.error("The rules couldn’t be saved: \(error.localizedDescription, privacy: .public)") }
+        }
+        if let use { try? store.save(entryUse: use) }
+    }
+}
+
+/// Follows redirects only to https addresses: a subscription never falls back to an unencrypted download.
+private final class HTTPSOnly: NSObject, URLSessionTaskDelegate, @unchecked Sendable {
+    func urlSession(_ session: URLSession, task: URLSessionTask, willPerformHTTPRedirection response: HTTPURLResponse,
+                    newRequest request: URLRequest, completionHandler: @escaping @Sendable (URLRequest?) -> Void) {
+        completionHandler(request.url?.scheme?.lowercased() == "https" ? request : nil)
     }
 }

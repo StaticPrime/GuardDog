@@ -1,0 +1,11 @@
+; Example address list, with comments after entries.
+203.0.113.0/24 ; SBL0001
+198.51.100.7
+192.0.2.10-192.0.2.20
+2001:db8:bad::/48
+# Reserved space is left out:
+10.0.0.0/8
+192.168.0.0/16
+224.0.0.0/4
+0.0.0.0/8
+not-an-address/99
