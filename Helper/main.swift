@@ -1,4 +1,5 @@
 import AppKit
+import GuardDogKit
 
 // GuardDog Helper: GuardDog's shield in the menu bar, its panel, and the connection alerts, started at login. It has no
 // Dock icon and never opens GuardDog's window by itself.

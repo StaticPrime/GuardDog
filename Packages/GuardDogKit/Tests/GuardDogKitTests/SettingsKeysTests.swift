@@ -37,7 +37,7 @@ struct SettingsKeysTests {
         #expect(entries.contains { $0.line == "advanced.extraLocalNetworks = []" })
         #expect(entries.contains { $0.line == "filterSwitch = {\"on\":{}}" })
         #expect(entries.contains { $0.line == "dns.isOn = false" } && entries.contains { $0.line == "fallback = allow" })
-        #expect(CommandLineTool.settingsText(Array(entries.prefix(2))) == "mode = allowSilently\nfilterSwitch = {\"on\":{}}")
+        #expect(entries.prefix(2).map(\.line) == ["mode = allowSilently", "filterSwitch = {\"on\":{}}"])
     }
 
     @Test("a key names one setting or every one under it, apart from capitals: catches keys that must be typed exactly")
@@ -116,16 +116,9 @@ struct SettingsKeysTests {
         #expect(mode.mode == Self.defaults.mode && mode.dns.isOn)
         let dns = try SettingsKeys.resetting("dns", in: settings)
         #expect(dns.dns == Self.defaults.dns && dns.mode == .ask && dns.alertPreselectsPort)
-        let both = try CommandLineTool.settings(settings, resetting: ["dns", "alertPreselectsPort"])
+        let both = try SettingsKeys.resetting("alertPreselectsPort", in: SettingsKeys.resetting("dns", in: settings))
         #expect(both.dns == Self.defaults.dns && !both.alertPreselectsPort && both.mode == .ask)
-        #expect(Self.refusal { try CommandLineTool.settings(settings, resetting: ["mode", "nope"]) } != nil)
-    }
-
-    @Test("settings set mode marks the mode chosen, as guarddog mode does; nothing else does: catches the setup asking again")
-    func choosingTheMode() throws {
-        #expect(try CommandLineTool.settings(Self.defaults, setting: "mode", to: "ask").hasChosenMode)
-        #expect(try !CommandLineTool.settings(Self.defaults, setting: "dns.isOn", to: "true").hasChosenMode)
-        #expect(try !CommandLineTool.settings(Self.defaults, setting: "mode", to: "allowSilently").hasChosenMode)
+        #expect(Self.refusal { try SettingsKeys.resetting("nope", in: settings) } != nil)
     }
 
     @Test("JSON values: read, written with sorted keys, strings plainly: catches values shown with quotes")

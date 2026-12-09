@@ -6,8 +6,6 @@ struct GeneralSettings: View {
     let app: AppModel
     private var setup: FilterSetup { app.setup }
     private var settings: FilterSettingsBindings { FilterSettingsBindings(app: app) }
-    /// Kept where the update check reads it: GuardDog's own settings, or the sample data's in sample runs.
-    @AppStorage(UpdateController.automaticUpdatesKey, store: UpdateController.shared.defaults) private var automaticUpdates = true
 
     var body: some View {
         Form {
@@ -120,7 +118,8 @@ struct GeneralSettings: View {
     }
 
     @ViewBuilder private var automaticToggle: some View {
-        Toggle("Automatic Updates", isOn: $automaticUpdates)
+        // Kept where the update check reads it, and `guarddog settings` too.
+        Toggle("Automatic Updates", isOn: Binding(get: { app.settings.automaticUpdates }, set: { app.settings.automaticUpdates = $0 }))
         Text("When GuardDog opens, it checks for a new version. With Automatic Updates on, it downloads the new version and installs it, then opens again. With it off, a banner at the top of the window says when a new version is available.")
             .font(.gd(11.5)).foregroundStyle(.secondary)
     }

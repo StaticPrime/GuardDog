@@ -2,140 +2,10 @@ import Foundation
 import Testing
 @testable import GuardDogKit
 
-/// What `guarddog` makes of its arguments.
-struct CommandLineToolParsingTests {
+/// What `guarddog` reads and how it ends.
+struct CommandLineToolBasicsTests {
     static let utc = TimeZone(identifier: "UTC")!
     static let berlin = TimeZone(identifier: "Europe/Berlin")!
-    static let now = Date(timeIntervalSince1970: 1_765_000_000)
-
-    static func parse(_ line: String) throws -> GuardDogCommand {
-        try CommandLineTool.parse(line.split(separator: " ").map(String.init), now: now, timeZone: utc)
-    }
-
-    /// The error parsing `arguments` throws, or nil when it doesn't.
-    static func error(_ arguments: [String]) -> CommandLineError? {
-        do {
-            _ = try CommandLineTool.parse(arguments, now: now, timeZone: utc)
-            return nil
-        } catch {
-            return error as? CommandLineError
-        }
-    }
-
-    static func error(_ line: String) -> CommandLineError? { error(line.split(separator: " ").map(String.init)) }
-
-    @Test("help, in every way it's asked for, and the version")
-    func helpAndVersion() throws {
-        for line in ["help", "--help", "-h", "mode --help", "rules import -h", "help status"] {
-            #expect(try Self.parse(line) == .help, "\(line)")
-        }
-        #expect(try Self.parse("--version") == .version)
-        #expect(try Self.parse("version") == .version)
-        #expect(Self.error("--version now")?.kind == .misuse)
-    }
-
-    @Test("no command, or one that isn't, is misuse: exit status 2")
-    func misuse() throws {
-        let none = try #require(Self.error([]))
-        #expect(none.kind == .misuse)
-        #expect(none.showsUsage)
-        #expect(none.exitCode == 2)
-        let unknown = try #require(Self.error("frobnicate"))
-        #expect(unknown.kind == .misuse)
-        #expect(unknown.message.contains("“frobnicate” isn’t a guarddog command"))
-        #expect(unknown.exitCode == 2)
-        #expect(Self.error("status now")?.message == "“status” doesn’t take “now”.")
-    }
-
-    @Test("status and mode")
-    func statusAndMode() throws {
-        #expect(try Self.parse("status") == .status)
-        #expect(try Self.parse("mode") == .mode(nil))
-        #expect(try Self.parse("mode ask") == .mode(.ask))
-        #expect(try Self.parse("mode allow") == .mode(.allowSilently))
-        #expect(try Self.parse("mode DENY") == .mode(.denySilently))
-        #expect(Self.error("mode silent")?.message == "The mode is ask, allow or deny, not “silent”.")
-        #expect(Self.error("mode ask deny")?.kind == .misuse)
-    }
-
-    @Test("filter on, off and off for a while")
-    func filterSwitch() throws {
-        #expect(try Self.parse("filter") == .filter(nil))
-        #expect(try Self.parse("filter on") == .filter(.on))
-        #expect(try Self.parse("filter off") == .filter(.off))
-        #expect(try Self.parse("filter off-for 30") == .filter(.offFor(minutes: 30)))
-        #expect(try Self.parse("filter off-for 10080") == .filter(.offFor(minutes: 10_080)))
-        for bad in ["filter off-for", "filter off-for 0", "filter off-for -5", "filter off-for soon", "filter off-for 10081",
-                    "filter off-for 5 extra", "filter maybe", "filter on now"] {
-            #expect(Self.error(bad)?.kind == .misuse, "\(bad)")
-        }
-        let change = CommandLineTool.filterSwitch(.offFor(minutes: 15), now: Self.now)
-        #expect(change == .offUntil(Self.now.addingTimeInterval(900)))
-        #expect(CommandLineTool.filterSwitch(.on) == .on)
-        #expect(CommandLineTool.filterSwitch(.off) == .off)
-    }
-
-    @Test("profiles: shown, listed, turned on by name, all turned off")
-    func profile() throws {
-        #expect(try Self.parse("profile") == .profile(.show))
-        #expect(try Self.parse("profile list") == .profile(.list))
-        #expect(try Self.parse("profile none") == .profile(.allOff))
-        #expect(try Self.parse("profile Home") == .profile(.activate("Home")))
-        #expect(try Self.parse("profile At the Office") == .profile(.activate("At the Office")))
-        #expect(try CommandLineTool.parse(["profile", "At the Office"]) == .profile(.activate("At the Office")))
-        #expect(Self.error(["profile", "  "])?.kind == .misuse)
-    }
-
-    @Test("rules: listed, exported to a file or the output, imported from a file")
-    func rules() throws {
-        #expect(try Self.parse("rules") == .rules(.list))
-        #expect(try Self.parse("rules list") == .rules(.list))
-        #expect(try Self.parse("rules export") == .rules(.export(nil)))
-        #expect(try Self.parse("rules export -") == .rules(.export(nil)))
-        #expect(try Self.parse("rules export mine.guarddogrules") == .rules(.export("mine.guarddogrules")))
-        #expect(try Self.parse("rules import shared.lsrules") == .rules(.import("shared.lsrules")))
-        #expect(Self.error("rules import")?.message == "Name the rule file: guarddog rules import <file>.")
-        #expect(Self.error("rules export a b")?.kind == .misuse)
-        #expect(Self.error("rules list all")?.kind == .misuse)
-        #expect(Self.error("rules delete")?.kind == .misuse)
-    }
-
-    @Test("rules update-app-groups: both groups there are, or the kinds named, in either spelling")
-    func updateAppGroups() throws {
-        #expect(try Self.parse("rules update-app-groups") == .rules(.updateAppGroups([])))
-        #expect(try Self.parse("rules update-app-groups --apple-apps") == .rules(.updateAppGroups([.apple])))
-        #expect(try Self.parse("rules update-app-groups -t") == .rules(.updateAppGroups([.thirdParty])))
-        #expect(try Self.parse("rules update-app-groups -t --apple-apps") == .rules(.updateAppGroups([.thirdParty, .apple])))
-        #expect(try Self.parse("rules update-app-groups -a --apple-apps") == .rules(.updateAppGroups([.apple])))
-        let unknown = try #require(Self.error("rules update-app-groups --all"))
-        #expect(unknown.kind == .misuse)
-        #expect(unknown.message == "“rules update-app-groups” takes --apple-apps (-a) and --third-party-apps (-t), not “--all”.")
-        #expect(Self.error("rules update")?.message.contains("rules update-app-groups") == true)
-    }
-
-    @Test("log, and log --follow")
-    func log() throws {
-        #expect(try Self.parse("log") == .log(follow: false))
-        #expect(try Self.parse("log --follow") == .log(follow: true))
-        #expect(try Self.parse("log -f") == .log(follow: true))
-        #expect(Self.error("log --tail")?.kind == .misuse)
-    }
-
-    @Test("traffic needs --csv, and covers the last day unless dates are given")
-    func traffic() throws {
-        #expect(Self.error("traffic")?.message == "guarddog traffic writes CSV: add --csv.")
-        #expect(try Self.parse("traffic --csv") == .traffic(DateInterval(start: Self.now.addingTimeInterval(-86_400), end: Self.now)))
-        let from = try #require(CommandLineTool.parseDate("2025-12-01T00:00:00Z"))
-        let to = try #require(CommandLineTool.parseDate("2025-12-02T12:00:00Z"))
-        #expect(try Self.parse("traffic --csv --from 2025-12-01 --to 2025-12-02T12:00:00Z") == .traffic(DateInterval(start: from, end: to)))
-        #expect(try Self.parse("traffic --from 2025-12-01 --csv") == .traffic(DateInterval(start: from, end: Self.now)))
-        // Only an end: the day before it.
-        #expect(try Self.parse("traffic --csv --to 2025-12-02T12:00:00Z") == .traffic(DateInterval(start: to.addingTimeInterval(-86_400), end: to)))
-        #expect(Self.error("traffic --csv --from")?.kind == .misuse)
-        #expect(Self.error("traffic --csv --from yesterday")?.message.contains("“yesterday” isn’t a date") == true)
-        #expect(Self.error("traffic --csv --from 2025-12-02 --to 2025-12-01")?.message == "The start (--from) has to be before the end (--to).")
-        #expect(Self.error("traffic --csv --json")?.kind == .misuse)
-    }
 
     @Test("dates in ISO 8601, with a time zone or in the Mac's")
     func dates() throws {
@@ -151,36 +21,6 @@ struct CommandLineToolParsingTests {
         for bad in ["", "2025-13-01", "2025-12-32", "12/01/2025", "tomorrow", "2025-12-01T25:00"] {
             #expect(CommandLineTool.parseDate(bad, timeZone: Self.utc) == nil, "\(bad)")
         }
-    }
-
-    @Test("backup, restore and dns")
-    func backupRestoreDNS() throws {
-        #expect(try Self.parse("backup rules.guarddogbackup") == .backup("rules.guarddogbackup"))
-        #expect(try Self.parse("restore rules.guarddogbackup") == .restore("rules.guarddogbackup"))
-        #expect(Self.error("backup")?.message == "Name the file: guarddog backup <file>.")
-        #expect(Self.error("restore")?.kind == .misuse)
-        #expect(Self.error("restore a b")?.kind == .misuse)
-        #expect(try Self.parse("dns") == .dns(log: false))
-        #expect(try Self.parse("dns status") == .dns(log: false))
-        #expect(try Self.parse("dns log") == .dns(log: true))
-        #expect(Self.error("dns flush")?.kind == .misuse)
-        #expect(Self.error("dns log all")?.kind == .misuse)
-    }
-
-    @Test("the usage names every command")
-    func usage() {
-        for command in ["status", "mode [ask|allow|deny]", "filter [on|off|off-for <minutes>]", "profile [list|<name>|none]", "rules list",
-                        "rules export [<file>|-]", "rules import <file>", "log [--follow]", "traffic --csv", "backup <file>", "restore <file>",
-                        "dns [log]", "help", "--version",
-                        "rules update-app-groups [--apple-apps|-a] [--third-party-apps|-t]", "groups [list]",
-                        "groups enable|disable <name>", "blocklists [list]", "blocklists enable|disable <name>",
-                        "blocklists update [<name>…]", "settings get <key>…", "settings set <key> <value>",
-                        "settings reset <key>…", "alerts", "answer <number> allow|deny", "--for 1m|5m|1h|24h",
-                        "traffic --follow", "capture <app> [--via <process>] [--for <time>] [--all-users] <file.pcap>",
-                        "syslog [--last <time>] [--stream]"] {
-            #expect(CommandLineTool.usage.contains(command), "\(command)")
-        }
-        #expect(!CommandLineTool.usage.split(separator: "\n").contains { $0.count > 120 })
     }
 
     @Test("exit statuses: 1 for a failure, 2 for something not allowed or given wrongly")
@@ -207,24 +47,6 @@ struct CommandLineToolChangeTests {
         #expect(AdminLock.changes(from: before, to: after) == [.switching])
     }
 
-    @Test("a profile is found by its name, exactly or apart from capitals")
-    func profileByName() throws {
-        let home = Profile(name: "Home")
-        let office = Profile(name: "Office")
-        let library = RuleLibrary(profiles: [home, office])
-        #expect(try CommandLineTool.profile(named: "Home", in: library) == home)
-        #expect(try CommandLineTool.profile(named: "office", in: library) == office)
-        #expect(throws: CommandLineError(.failure, "There’s no profile named “Café”. The profiles are “Home” and “Office”.")) {
-            try CommandLineTool.profile(named: "Café", in: library)
-        }
-        #expect(throws: CommandLineError(.failure, "There’s no profile named “Home”: there are no profiles.")) {
-            try CommandLineTool.profile(named: "Home", in: RuleLibrary())
-        }
-        let twins = RuleLibrary(profiles: [Profile(name: "Lab"), Profile(name: "LAB")])
-        #expect(try CommandLineTool.profile(named: "LAB", in: twins).name == "LAB")
-        #expect(throws: CommandLineError.self) { try CommandLineTool.profile(named: "lab", in: twins) }
-    }
-
     @Test("export leaves out the rules that come with GuardDog and those of subscribed groups")
     func exportable() {
         let remote = RuleGroup(name: "Shared", kind: .remote)
@@ -237,12 +59,11 @@ struct CommandLineToolChangeTests {
         #expect(CommandLineTool.exportableRules([own, filed, factory, subscribed], library: library) == [own, filed])
     }
 
-    @Test("import puts a file's rules in a new group named after the file, with deny rules for what it lists")
-    func importChanges() throws {
+    @Test("an import's new group is named after the file, and it says what it added and what it couldn't read")
+    func importNaming() throws {
         let json = """
             {"name": "Blocked Trackers", "description": "Trackers to keep out",
              "rules": [{"process": "/Applications/Safari.app/Contents/MacOS/Safari", "remote-hosts": ["example.com"], "action": "allow"},
-                       {"process": "/Applications/Safari.app/Contents/MacOS/Safari", "remote-hosts": "example.com", "action": "allow"},
                        {"process": "any", "action": "maybe"}],
              "denied-remote-domains": ["tracker.example"]}
             """
@@ -250,26 +71,15 @@ struct CommandLineToolChangeTests {
         #expect(CommandLineTool.importGroupName(file, path: "/tmp/list.lsrules") == "Blocked Trackers")
         #expect(CommandLineTool.importGroupName(RuleFile(), path: "/tmp/Work Rules.guarddogrules") == "Work Rules")
 
-        let changes = CommandLineTool.importChanges(file, groupName: "Blocked Trackers", now: Self.now)
-        let group = try #require(changes.groups.first)
-        #expect(changes.groups.count == 1)
-        #expect(group.name == "Blocked Trackers")
-        #expect(group.kind == .local)
-        #expect(group.notes == "Trackers to keep out")
-        // The same rule twice is added once; the listed domain becomes a deny rule for any process.
-        #expect(changes.add.count == 2)
-        #expect(changes.add.allSatisfy { $0.groupID == group.id && $0.profileID == nil && $0.origin == .imported })
-        #expect(changes.add.contains { $0.process == .any && $0.remote == .domains(["tracker.example"]) && $0.action == .deny })
-        #expect(changes.update.isEmpty)
-        #expect(changes.delete.isEmpty)
-
+        let denied = Rule(process: .any, direction: .outgoing, remote: .domains(["tracker.example"]), action: .deny, origin: .imported, created: Self.now)
+        let changes = RuleChanges(groups: [RuleGroup(name: "Blocked Trackers")], add: [try #require(file.rules.first), denied])
         let summary = CommandLineTool.importSummary(changes, file: file)
         #expect(summary == """
             Added 2 rules to the new group “Blocked Trackers”:
               Allow Safari to connect to example.com
               Deny any process to connect to tracker.example
             Left out 1 that couldn’t be read:
-              Rule 3: its action isn’t allow, deny or ask.
+              Rule 2: its action isn’t allow, deny or ask.
             """)
     }
 }
@@ -279,36 +89,6 @@ struct CommandLineToolFormattingTests {
     static let utc = TimeZone(identifier: "UTC")!
     /// 2025-12-06 05:46:40 UTC.
     static let now = Date(timeIntervalSince1970: 1_765_000_000)
-
-    @Test("status: the filter, what it has seen, and how it's set")
-    func status() {
-        let home = Profile(name: "Home")
-        let status = FilterStatus(version: "1.2.0", build: "7", startedAt: Self.now.addingTimeInterval(-(2 * 3_600 + 5 * 60)), connectionsSeen: 1_234_567,
-                                  connectionsOpen: 12, connectionsDenied: 56, identity: .working, isSandboxed: false, dns: .active)
-        let settings = FilterSettings(mode: .ask, filterSwitch: .offUntil(Self.now.addingTimeInterval(25 * 60)), hasChosenMode: true,
-                                      activeProfileID: home.id)
-        let text = CommandLineTool.statusText(status, settings: settings, library: RuleLibrary(profiles: [home]), now: Self.now, timeZone: Self.utc)
-        #expect(text == """
-            Version        1.2.0 (7)
-            Running since  2025-12-06 03:41 (2 hours 5 minutes)
-            Connections    1,234,567 seen, 56 denied
-            Mode           Ask
-            Filter         Off until 2025-12-06 06:11 (25 minutes from now)
-            Profile        Home
-            DNS proxy      Active
-            """)
-
-        // A filter that doesn't say how its DNS proxy is doing: the settings do. A pause that has ended is on.
-        var older = status
-        older.dns = nil
-        let plain = FilterSettings(mode: .denySilently, filterSwitch: .offUntil(Self.now.addingTimeInterval(-1)))
-        let lines = CommandLineTool.statusText(older, settings: plain, library: RuleLibrary(), now: Self.now, timeZone: Self.utc)
-            .split(separator: "\n")
-        #expect(lines.contains("Mode           Deny Silently"))
-        #expect(lines.contains("Filter         On"))
-        #expect(lines.contains("Profile        None"))
-        #expect(lines.contains("DNS proxy      Off"))
-    }
 
     @Test("the mode and the filter switch, in words")
     func modeAndSwitch() {
@@ -320,34 +100,14 @@ struct CommandLineToolFormattingTests {
         #expect(CommandLineTool.switchText(.offUntil(Self.now.addingTimeInterval(-60)), now: Self.now) == "The filter is on: the rules apply.")
     }
 
-    @Test("profiles, the one that's on starred")
+    @Test("the profile that's on, in words")
     func profiles() {
         let home = Profile(name: "Home")
         let office = Profile(name: "Office", mode: .denySilently)
         let library = RuleLibrary(profiles: [home, office])
-        #expect(CommandLineTool.profileList(library, active: home.id) == "* Home\n  Office  (mode: Deny Silently)")
-        #expect(CommandLineTool.profileList(RuleLibrary(), active: nil) == "There are no profiles.")
         #expect(CommandLineTool.activeProfileText(library, active: office.id) == "Office is on.")
         #expect(CommandLineTool.activeProfileText(library, active: nil) == "No profile is on.")
         #expect(CommandLineTool.activeProfileText(library, active: UUID()) == "No profile is on.")
-    }
-
-    @Test("rules, with their group, profile, lifetime and state")
-    func rules() {
-        let group = RuleGroup(name: "Work")
-        let home = Profile(name: "Home")
-        let library = RuleLibrary(profiles: [home], groups: [group])
-        let plain = Rule(process: .program(ProgramMatch(identity: SampleTraffic.safari)), remote: .hosts(["example.com"]), ports: .single(443),
-                         transport: .tcp, action: .allow)
-        #expect(CommandLineTool.ruleLine(plain, library: library) == "Allow Safari to connect to example.com on TCP port 443")
-        let busy = Rule(process: .any, remote: .domains(["ads.example"]), action: .deny, lifetime: .until(Self.now), isEnabled: false, needsReview: true,
-                        profileID: home.id, groupID: group.id)
-        #expect(CommandLineTool.ruleLine(busy, library: library, timeZone: Self.utc)
-            == "Deny any process to connect to ads.example  [group Work, in Home, until 2025-12-06 05:46, off, to review]")
-        let restart = Rule(process: .any, action: .allow, lifetime: .untilRestart(bootSession: "b"))
-        #expect(CommandLineTool.ruleLine(restart, library: library).hasSuffix("[until restart]"))
-        #expect(CommandLineTool.rulesText([], library: library) == "There are no rules.")
-        #expect(CommandLineTool.rulesText([plain, restart], library: library).split(separator: "\n").count == 2)
     }
 
     @Test("log lines: time, app, direction, host or address and port, protocol, verdict")
@@ -410,26 +170,9 @@ struct CommandLineToolFormattingTests {
         #expect(CommandLineTool.csvField("") == "")
     }
 
-    @Test("the DNS proxy's status and its lookups")
+    @Test("DNS lookups, as the log writes them")
     func dns() {
-        #expect(CommandLineTool.dnsStatusText(.off, now: Self.now) == "DNS proxy  Off")
-        var health = DNSServerHealth()
-        health.successes = 1_200
-        health.failures = 3
-        health.averageMilliseconds = 23.4
         let server = DNSServer(name: "Example DNS", transport: .https, url: URL(string: "https://dns.example/dns-query"))
-        let report = DNSStatusReport(state: .active, isRunning: true, startedAt: Self.now.addingTimeInterval(-3 * 86_400 - 4 * 3_600),
-                                     servers: [.init(server: server, health: health)], lookups: 1_234, blocked: 56, failed: 7, fellBack: 3,
-                                     recentLookups: 200, recentFailures: 4, averageMilliseconds: 8.31, networkServers: ["192.168.1.1"])
-        #expect(CommandLineTool.dnsStatusText(report, now: Self.now, timeZone: Self.utc) == """
-            DNS proxy          Active
-            Running since      2025-12-03 01:46 (3 days 4 hours)
-            Servers            \(server.title): 1,200 answers, 3 failures, 23 ms on average
-            Lookups            1,234 since it started: 56 blocked, 7 failed, 3 sent to the network’s servers
-            Last 5 minutes     200 lookups, 98% answered, 8.3 ms on average
-            Network’s servers  192.168.1.1
-            """)
-
         let answered = DNSLogEntry(date: Self.now, app: SampleTraffic.safari, name: "example.com", type: "A", outcome: .answered(["203.0.113.7", "203.0.113.8"]),
                                    answeredBy: server.title, encrypted: true, milliseconds: 12)
         #expect(CommandLineTool.dnsLogLine(answered, timeZone: Self.utc)
@@ -441,7 +184,6 @@ struct CommandLineToolFormattingTests {
                                 answeredBy: "The network’s servers", encrypted: false, milliseconds: 3.5)
         #expect(CommandLineTool.dnsLogLine(plain, timeZone: Self.utc)
             == "2025-12-06 05:46:35  curl  example.org  A  no such name  The network’s servers (unencrypted)  3.5 ms")
-        #expect(CommandLineTool.dnsLogText([answered, plain], timeZone: Self.utc).hasPrefix("2025-12-06 05:46:35"))
     }
 
     @Test("verdicts say why when no rule decided")
@@ -461,7 +203,7 @@ struct CommandLineToolFormattingTests {
         #expect(CommandLineTool.backupSummary(backup) == "1 rule, 1 group, 0 blocklists and 2 profiles")
     }
 
-    @Test("numbers, durations and the version")
+    @Test("numbers and durations")
     func pieces() {
         #expect(CommandLineTool.number(0) == "0")
         #expect(CommandLineTool.number(999) == "999")
@@ -472,8 +214,6 @@ struct CommandLineToolFormattingTests {
         #expect(CommandLineTool.duration(3_600) == "1 hour")
         #expect(CommandLineTool.duration(2 * 86_400 + 59) == "2 days")
         #expect(CommandLineTool.duration(-5) == "less than a minute")
-        #expect(CommandLineTool.versionText(["CFBundleShortVersionString": "1.0.0", "CFBundleVersion": "3"]) == "guarddog 1.0.0 (3)")
-        #expect(CommandLineTool.versionText(nil) == "guarddog (unknown version)")
     }
 
     @Test("the tool finds the app it's inside of")

@@ -53,7 +53,7 @@ extension SelfTest {
     /// What the next launch starts with: the place, and nothing of the address.
     private static func checkKept(_ place: PublicPlace, address: String) {
         let defaults = DebugLaunchOptions.sampleDefaults
-        let next = AppSettings(defaults: defaults, helperDefaults: defaults)
+        let next = AppSettings(defaults: defaults, sharedDefaults: defaults)
         let kept = (defaults.persistentDomain(forName: "com.pugglesoft.GuardDog.sample") ?? [:]).values.map { value in
             (value as? Data).map { String(decoding: $0, as: UTF8.self) } ?? String(describing: value)
         }

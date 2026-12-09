@@ -123,24 +123,6 @@ struct MapPlace: Identifiable, Equatable {
     }
 }
 
-/// How the map is drawn (the map's right-click menu and Settings ▸ Monitor choose it).
-enum MapStyle: String, CaseIterable {
-    /// Apple Maps' standard, colorful look, with the land's relief.
-    case standard
-    /// The same, quieter, so the lines stand out more.
-    case muted
-    /// Pictures from above, with the names of places on them.
-    case satellite
-
-    var title: String {
-        switch self {
-        case .standard: "Standard"
-        case .muted: "Muted"
-        case .satellite: "Satellite"
-        }
-    }
-}
-
 /// What the person points at on the map.
 enum MapHit: Equatable {
     case place(String)

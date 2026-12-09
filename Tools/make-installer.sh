@@ -198,9 +198,12 @@ if [ -n "${DEVELOPER_ID_APPLICATION:-}" ]; then
     entitlements_for "$INSTALLER_SERVICE" "$WORK/service.entitlements"
     entitlements_for "$WIDGETS" "$WORK/widgets.entitlements"
     entitlements_for "$APP" "$WORK/app.entitlements" "$IDENTIFIER" app
-    # The command-line tool asks for nothing: it isn't sandboxed, and a lone executable can't carry a provisioning
-    # profile to back the identifier entitlement the build gives it. It's signed with none, under its own identifier.
+    # The command-line tool asks only for the app group, to read and change the preferences the app and the helper
+    # share: it isn't sandboxed, and a lone executable can't carry a provisioning profile to back the identifier
+    # entitlement the build gives it. It's signed under its own identifier.
     plutil -create xml1 "$WORK/tool.entitlements"
+    /usr/libexec/PlistBuddy -c "Add :com.apple.security.application-groups array" \
+        -c "Add :com.apple.security.application-groups:0 string $PROFILE_TEAM.com.pugglesoft.GuardDog" "$WORK/tool.entitlements" > /dev/null
     echo "Signing the network filter, the helper, the update installer service, the command-line tool and the widgets with the Developer ID…"
     sign "$FILTER" "$WORK/filter.entitlements"
     sign "$HELPER" "$WORK/helper.entitlements"

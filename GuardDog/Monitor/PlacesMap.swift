@@ -15,7 +15,7 @@ final class PlacesMapController: NSObject, MKMapViewDelegate {
         var places: [MapPlace] = []
         var home: CLLocationCoordinate2D?
         var chosen: Set<String> = []
-        var style = MapStyle.standard
+        var style = MonitorMapStyle.standard
         /// What VoiceOver says about the map as a whole.
         var summary = ""
     }
@@ -29,7 +29,7 @@ final class PlacesMapController: NSObject, MKMapViewDelegate {
         /// Find My Location Automatically (by this Mac's public address), when there's something else to go back from.
         var useRegion: (() -> Void)?
         /// A map style chosen.
-        var setStyle: (MapStyle) -> Void = { _ in }
+        var setStyle: (MonitorMapStyle) -> Void = { _ in }
     }
 
     /// Made when it's first shown: SwiftUI makes a controller each time it makes the view that holds one, and keeps the
@@ -45,7 +45,7 @@ final class PlacesMapController: NSObject, MKMapViewDelegate {
     private var homeAnnotation: HomeAnnotation?
     private var lines: [String: MKGeodesicPolyline] = [:]
     private var lineLooks: [ObjectIdentifier: LineLook] = [:]
-    private var style: MapStyle?
+    private var style: MonitorMapStyle?
     /// Whether the person has moved or zoomed the map: then it isn't fitted to the places again by itself.
     private(set) var userMoved = false
     private var hasFitted = false
@@ -132,7 +132,7 @@ final class PlacesMapController: NSObject, MKMapViewDelegate {
     var container: MapContainerView? { mapView.superview as? MapContainerView }
 
     /// Apple Maps' configuration for a style: the land's relief, and no shops, restaurants or other points of interest.
-    static func configuration(_ style: MapStyle) -> MKMapConfiguration {
+    static func configuration(_ style: MonitorMapStyle) -> MKMapConfiguration {
         switch style {
         case .standard, .muted:
             let configuration = MKStandardMapConfiguration(elevationStyle: .realistic, emphasisStyle: style == .muted ? .muted : .default)
@@ -605,7 +605,7 @@ final class PlacesMapController: NSObject, MKMapViewDelegate {
         menu.addItem(.separator())
         let styles = NSMenuItem(title: "Map Style", action: nil, keyEquivalent: "")
         let submenu = NSMenu(title: "Map Style")
-        for style in MapStyle.allCases {
+        for style in MonitorMapStyle.allCases {
             let item = closureMenuItem(style.title) { [weak self] in self?.actions.setStyle(style) }
             item.state = content.style == style ? .on : .off
             submenu.addItem(item)

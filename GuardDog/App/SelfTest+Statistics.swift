@@ -33,11 +33,11 @@ extension SelfTest {
         // A range chosen is remembered; the last 24 hours until one is.
         let suite = "GuardDog Statistics \(UUID().uuidString)"
         if let defaults = UserDefaults(suiteName: suite) {
-            let fresh = AppSettings(defaults: defaults, helperDefaults: defaults)
+            let fresh = AppSettings(defaults: defaults, sharedDefaults: defaults)
             let first = fresh.statisticsRange
             fresh.statisticsRange = .week
             check("the statistics show the last 24 hours until another range is chosen, which is remembered",
-                  first == .day && AppSettings(defaults: defaults, helperDefaults: defaults).statisticsRange == .week)
+                  first == .day && AppSettings(defaults: defaults, sharedDefaults: defaults).statisticsRange == .week)
             defaults.removePersistentDomain(forName: suite)
         }
 

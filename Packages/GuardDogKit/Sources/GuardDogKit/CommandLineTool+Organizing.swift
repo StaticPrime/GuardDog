@@ -1,107 +1,9 @@
 import Foundation
 
-// `guarddog settings`, `groups`, `blocklists`, `alerts` and `answer`: what they're asked, and what they say.
+// What `guarddog`'s commands for blocklists, the app groups and alerts share.
 
 extension CommandLineTool {
-    // MARK: Reading the arguments
-
-    static func settingsAction(_ rest: [String]) throws -> GuardDogCommand.SettingsAction {
-        switch rest.first ?? "list" {
-        case "list":
-            try noMore(rest.dropFirst(), after: "settings list")
-            return .list
-        case "get":
-            let keys = Array(rest.dropFirst())
-            guard !keys.isEmpty else { throw misuse("Name the setting: guarddog settings get <key>. Run “guarddog settings” to see them.") }
-            return .get(keys)
-        case "set":
-            guard rest.count >= 3 else { throw misuse("Give the setting and its value: guarddog settings set <key> <value>.") }
-            // A value with spaces can be given in quotes or not.
-            return .set(rest[1], rest.dropFirst(2).joined(separator: " "))
-        case "reset":
-            let keys = Array(rest.dropFirst())
-            guard !keys.isEmpty else { throw misuse("Name the setting to put back: guarddog settings reset <key>.") }
-            return .reset(keys)
-        case let other:
-            throw misuse("Settings are listed, read, set or reset (settings, settings get, settings set, settings reset), not “\(other)”.")
-        }
-    }
-
-    static func libraryCommand(_ command: String, _ rest: [String]) throws -> GuardDogCommand {
-        let wrap: (GuardDogCommand.LibraryAction) -> GuardDogCommand = command == "groups" ? { .groups($0) } : { .blocklists($0) }
-        let what = command == "groups" ? "rule group" : "blocklist"
-        switch rest.first ?? "list" {
-        case "list":
-            try noMore(rest.dropFirst(), after: "\(command) list")
-            return wrap(.list)
-        case "enable", "disable":
-            // A name with spaces can be given in quotes or not.
-            let name = rest.dropFirst().joined(separator: " ").trimmingCharacters(in: .whitespaces)
-            guard !name.isEmpty else { throw misuse("Name the \(what): guarddog \(command) \(rest[0]) <name>.") }
-            return wrap(.setEnabled(name, rest[0] == "enable"))
-        case "update" where command == "blocklists":
-            return wrap(.update(Array(rest.dropFirst())))
-        case let other:
-            let verbs = command == "groups" ? "listed, enabled or disabled" : "listed, enabled, disabled or updated"
-            throw misuse("\(what.prefix(1).uppercased() + what.dropFirst())s are \(verbs), not “\(other)”.")
-        }
-    }
-
-    static func alertChoice(_ rest: [String]) throws -> GuardDogCommand.AlertChoice {
-        guard rest.count >= 2 else { throw misuse("Give the alert’s number and the answer: guarddog answer <number> allow|deny.") }
-        guard let number = Int(rest[0]), number >= 1 else {
-            throw misuse("An alert is answered by its number, as “guarddog alerts” lists it, not “\(rest[0])”.")
-        }
-        let action: RuleAction
-        switch rest[1].lowercased() {
-        case "allow": action = .allow
-        case "deny": action = .deny
-        default: throw misuse("An alert is answered allow or deny, not “\(rest[1])”.")
-        }
-        var choice = GuardDogCommand.AlertChoice(number: number, action: action)
-        var index = 2
-        func setLifetime(_ lifetime: AlertLifetime, _ flag: String) throws {
-            guard choice.lifetime == nil else { throw misuse("Say how long the answer lasts once (\(flag) and another).") }
-            choice.lifetime = lifetime
-        }
-        func setScope(_ scope: GuardDogCommand.AlertChoice.Scope) throws {
-            guard choice.scope == nil else { throw misuse("Say what the answer covers once: --any, --domain or --host.") }
-            choice.scope = scope
-        }
-        while index < rest.count {
-            let flag = rest[index]
-            switch flag {
-            case "--once": try setLifetime(.once, flag)
-            case "--forever": try setLifetime(.forever, flag)
-            case "--until-quit": try setLifetime(.untilQuit, flag)
-            case "--until-logout": try setLifetime(.untilLogout, flag)
-            case "--until-restart": try setLifetime(.untilRestart, flag)
-            case "--for":
-                guard index + 1 < rest.count else { throw misuse("Say for how long: --for \(answerDurations).") }
-                let text = rest[index + 1]
-                guard let seconds = parseDuration(text), let lifetime = AlertLifetime.allCases.first(where: { $0.duration == seconds }) else {
-                    throw misuse("An answer lasts --for \(answerDurations), not “\(text)”.")
-                }
-                try setLifetime(lifetime, flag)
-                index += 1
-            case "--any": try setScope(.any)
-            case "--domain": try setScope(.domain)
-            case "--host": try setScope(.host)
-            case "--port": choice.onlyPort = true
-            default:
-                throw misuse("“answer” doesn’t take “\(flag)”.")
-            }
-            index += 1
-        }
-        return choice
-    }
-
-    /// The times an answer can last, as `--for` takes them: "1m|5m|1h|24h".
-    public static var answerDurations: String {
-        AlertLifetime.allCases.compactMap(\.duration).map(durationWord).joined(separator: "|")
-    }
-
-    /// "30s", "10m", "1h", "24h": how long, the way `--for` and `--last` take it.
+    /// "30s", "10m", "1h", "24h": how long, the way the commands take it.
     static func durationWord(_ seconds: TimeInterval) -> String {
         let whole = Int(seconds)
         if whole % 3_600 == 0 { return "\(whole / 3_600)h" }
@@ -109,43 +11,7 @@ extension CommandLineTool {
         return "\(whole)s"
     }
 
-    /// Reads "30s", "10m", "1h", "1d" (or a number of seconds) as seconds. Nil for anything else, or for none.
-    public static func parseDuration(_ text: String) -> TimeInterval? {
-        let text = text.trimmingCharacters(in: .whitespaces).lowercased()
-        let units: [Character: TimeInterval] = ["s": 1, "m": 60, "h": 3_600, "d": 86_400]
-        let unit = text.last.flatMap { units[$0] }
-        let digits = unit == nil ? text : String(text.dropLast())
-        guard !digits.isEmpty, digits.allSatisfy(\.isASCII), let value = Int(digits), value > 0 else { return nil }
-        return TimeInterval(value) * (unit ?? 1)
-    }
-
-    // MARK: Settings
-
-    /// What `settings` and `settings get` print: a line for each, "key = value".
-    public static func settingsText(_ entries: [SettingsKeys.Entry]) -> String {
-        entries.map(\.line).joined(separator: "\n")
-    }
-
-    /// The settings `settings set` sends: one changed, and the mode marked chosen when it's the mode, as `mode` does.
-    public static func settings(_ settings: FilterSettings, setting key: String, to value: String) throws -> FilterSettings {
-        markingMode(try SettingsKeys.setting(key, to: value, in: settings), from: settings)
-    }
-
-    /// The settings `settings reset` sends: these back as they start.
-    public static func settings(_ settings: FilterSettings, resetting keys: [String]) throws -> FilterSettings {
-        var changed = settings
-        for key in keys { changed = try SettingsKeys.resetting(key, in: changed) }
-        return changed
-    }
-
-    private static func markingMode(_ changed: FilterSettings, from settings: FilterSettings) -> FilterSettings {
-        guard changed.mode != settings.mode else { return changed }
-        var changed = changed
-        changed.hasChosenMode = true
-        return changed
-    }
-
-    // MARK: Groups and blocklists
+    // MARK: Blocklists and subscribed groups
 
     /// The one named so: exactly, else apart from capitals and accents when that leaves one.
     static func named<Item>(_ name: String, in items: [Item], what: String, name itemName: (Item) -> String) throws -> Item {
@@ -155,53 +21,6 @@ extension CommandLineTool {
         if close.count > 1 { throw CommandLineError(.failure, "More than one \(what) is named “\(name)”. Give its name exactly.") }
         guard !items.isEmpty else { throw CommandLineError(.failure, "There’s no \(what) named “\(name)”: there are none.") }
         throw CommandLineError(.failure, "There’s no \(what) named “\(name)”. They’re named \(list(items.map { "“\(itemName($0))”" })).")
-    }
-
-    public static func group(named name: String, in library: RuleLibrary) throws -> RuleGroup {
-        try named(name, in: library.groups, what: "rule group") { $0.name }
-    }
-
-    public static func blocklist(named name: String, in library: RuleLibrary) throws -> Blocklist {
-        try named(name, in: library.blocklists, what: "blocklist") { $0.name }
-    }
-
-    /// What `groups` prints: each group, on or off, with how many rules it has and where it comes from.
-    public static func groupsText(_ library: RuleLibrary, rules: [Rule], timeZone: TimeZone = .current) -> String {
-        guard !library.groups.isEmpty else { return "There are no rule groups." }
-        return columns(library.groups.map { group in
-            var notes: [String] = []
-            switch group.kind {
-            case .factory: notes.append("comes with GuardDog")
-            case .remote:
-                if let subscription = group.subscription {
-                    notes.append("subscribed, \(subscription.interval.title.lowercased()): \(subscription.url.absoluteString)")
-                    notes.append(subscriptionText(subscription, timeZone: timeZone))
-                }
-            case .local:
-                break
-            }
-            if !group.notes.isEmpty, group.kind == .local { notes.append(group.notes.replacingOccurrences(of: "\n", with: " ")) }
-            return [group.isEnabled ? "on" : "off", group.name, count(rules.count { $0.groupID == group.id }, "rule"), notes.joined(separator: "; ")]
-        })
-    }
-
-    /// What `blocklists` prints: each list, on or off, with its entries, when it was downloaded, and its address.
-    public static func blocklistsText(_ library: RuleLibrary, timeZone: TimeZone = .current) -> String {
-        guard !library.blocklists.isEmpty else { return "There are no blocklists." }
-        return columns(library.blocklists.map { list in
-            [list.isEnabled ? "on" : "off", list.name, count(list.entryCount, "entry", "entries"),
-             "\(list.subscription.interval.title.lowercased()), \(subscriptionText(list.subscription, timeZone: timeZone))",
-             list.subscription.url.absoluteString]
-        })
-    }
-
-    /// "updated 2026-12-09 10:00", "failed 2026-12-09 10:00: The server answered 404 (not found).", "not downloaded yet".
-    static func subscriptionText(_ subscription: Subscription, timeZone: TimeZone) -> String {
-        if let error = subscription.lastError {
-            return "failed" + (subscription.lastChecked.map { " " + timestamp($0, seconds: false, timeZone: timeZone) } ?? "") + ": " + error
-        }
-        guard let updated = subscription.lastUpdated else { return "not downloaded yet" }
-        return "updated " + timestamp(updated, seconds: false, timeZone: timeZone)
     }
 
     /// A blocklist or a subscribed rule group, for `blocklists update`.
@@ -302,25 +121,6 @@ extension CommandLineTool {
         alerts.sorted { ($0.firstSeen, $0.id.uuidString) < ($1.firstSeen, $1.id.uuidString) }
     }
 
-    /// What `alerts` prints: each alert numbered, with when it came, the app, where it goes and what to know about it.
-    public static func alertsText(_ alerts: [PendingAlert], timeZone: TimeZone = .current) -> String {
-        guard !alerts.isEmpty else { return "No connections are waiting for an answer." }
-        return numbered(alerts).enumerated().map { index, alert in alertLine(alert, number: index + 1, timeZone: timeZone) }
-            .joined(separator: "\n")
-    }
-
-    /// "1  2026-12-09 14:05:09  Safari  →  www.example.com:443  TCP  (3 connections; Unsigned)".
-    public static func alertLine(_ alert: PendingAlert, number: Int, timeZone: TimeZone = .current) -> String {
-        let facts = alert.facts
-        var notes: [String] = []
-        if let via = facts.via { notes.append("via \(appName(via))") }
-        if alert.connectionCount > 1 { notes.append(count(alert.connectionCount, "connection")) }
-        notes += alert.warnings.map(\.title)
-        let fields = [String(number), timestamp(alert.firstSeen, timeZone: timeZone), appName(facts.app), facts.direction == .outgoing ? "→" : "←",
-                      remoteText(name: facts.remoteHostname, endpoint: facts.remote, transport: facts.transport), facts.transport.title]
-        return fields.joined(separator: "  ") + (notes.isEmpty ? "" : "  (\(notes.joined(separator: "; ")))")
-    }
-
     /// The alerts `alerts` listed last, kept so `answer` answers the one the person saw under its number even when
     /// others came or went since.
     public struct AlertListing: Codable, Equatable, Sendable {
@@ -357,27 +157,6 @@ extension CommandLineTool {
         return ordered[number - 1]
     }
 
-    /// The answer `answer` sends: what isn't given is chosen as Settings ▸ Alerts has an alert start.
-    public static func answer(_ choice: GuardDogCommand.AlertChoice, to alert: PendingAlert, settings: FilterSettings) throws -> AlertAnswer {
-        let remote: AlertRemoteScope
-        switch choice.scope {
-        case nil:
-            remote = alert.defaultRemote(settings.defaultRemote)
-        case .any:
-            remote = .any
-        case .domain:
-            guard let domain = alert.remoteChoices.first(where: { if case .domain = $0 { true } else { false } }) else {
-                throw CommandLineError(.failure, "There’s no domain to choose for \(alert.facts.remoteName): use --host or --any.")
-            }
-            remote = domain
-        case .host:
-            remote = alert.remoteChoices.last ?? .any
-        }
-        return AlertAnswer(alertID: alert.id, action: choice.action, remote: remote, onlyPort: choice.onlyPort ?? settings.alertPreselectsPort,
-                           lifetime: choice.lifetime ?? settings.defaultLifetime,
-                           profileID: settings.alertPreselectsActiveProfile ? settings.activeProfileID : nil)
-    }
-
     /// What `answer` prints: "Allowed Safari to connect to example.com (the domain), forever."
     public static func answerText(_ answer: AlertAnswer, alert: PendingAlert, library: RuleLibrary) -> String {
         let facts = alert.facts
@@ -408,21 +187,5 @@ extension CommandLineTool {
         case .forever: return "forever"
         default: return lifetime.duration.map { "for " + duration($0) } ?? lifetime.rawValue
         }
-    }
-
-    // MARK: Pieces
-
-    /// Rows in columns: each column as wide as its widest field, the last left as it is.
-    static func columns(_ rows: [[String]]) -> String {
-        let width = rows.map(\.count).max() ?? 0
-        var widths = [Int](repeating: 0, count: width)
-        for row in rows {
-            for (index, field) in row.enumerated() where index < width - 1 { widths[index] = max(widths[index], field.count) }
-        }
-        return rows.map { row in
-            row.enumerated().map { index, field in
-                index < row.count - 1 ? field + String(repeating: " ", count: widths[index] - field.count) : field
-            }.joined(separator: "  ").trimmingCharacters(in: .whitespaces)
-        }.joined(separator: "\n")
     }
 }

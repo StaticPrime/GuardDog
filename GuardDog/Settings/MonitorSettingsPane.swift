@@ -61,7 +61,7 @@ struct MonitorSettings: View {
                 }
                 .disabled(app.settings.helper.usesLocationServices)
                 Picker("Map style", selection: $appSettings.mapStyle) {
-                    ForEach(MapStyle.allCases, id: \.self) { Text($0.title).tag($0) }
+                    ForEach(MonitorMapStyle.allCases, id: \.self) { Text($0.title).tag($0) }
                 }
             } header: {
                 Text("Map")

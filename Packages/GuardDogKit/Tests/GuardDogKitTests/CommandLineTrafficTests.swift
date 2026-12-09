@@ -2,69 +2,22 @@ import Foundation
 import Testing
 @testable import GuardDogKit
 
-/// `guarddog syslog`, `traffic --follow`, `capture` and `rules update-app-groups`.
+/// What `guarddog syslog`, `traffic --follow`, `capture` and `rules update-app-groups` share.
 struct CommandLineTrafficTests {
     typealias F = RuleFixtures
-    typealias P = CommandLineToolParsingTests
     static let utc = TimeZone(identifier: "UTC")!
 
     // MARK: syslog
 
-    @Test("syslog: the last 10 minutes unless told, or new messages as they come: catches --last and --stream together")
-    func systemLog() throws {
-        #expect(try P.parse("syslog") == .syslog(.init()))
-        #expect(try P.parse("syslog --last 1h") == .syslog(.init(last: "1h")))
-        #expect(try P.parse("syslog --last 30S") == .syslog(.init(last: "30s")))
-        #expect(try P.parse("syslog --stream") == .syslog(.init(stream: true)))
-        #expect(try P.parse("syslog -f") == .syslog(.init(stream: true)))
-        #expect(P.error("syslog --stream --last 1h")?.message == "“syslog --stream” shows new messages as they come: it doesn’t take --last.")
-        #expect(P.error("syslog --last")?.kind == .misuse)
-        #expect(P.error("syslog --last 5x")?.message == "--last takes a time such as 30s, 10m, 1h or 1d, not “5x”.")
-        #expect(P.error("syslog --last 0m")?.kind == .misuse)
-        #expect(P.error("syslog --all")?.kind == .misuse)
-    }
-
     @Test("syslog asks macOS's log for GuardDog's subsystems only: catches a predicate that shows every process's messages")
-    func systemLogArguments() {
-        let predicate = "subsystem BEGINSWITH \"com.pugglesoft.GuardDog\""
-        #expect(CommandLineTool.systemLogPredicate == predicate)
-        #expect(CommandLineTool.systemLogArguments(.init()) == ["show", "--last", "10m", "--info", "--debug", "--style", "compact", "--predicate", predicate])
-        #expect(CommandLineTool.systemLogArguments(.init(stream: true)) == ["stream", "--level", "debug", "--style", "compact", "--predicate", predicate])
+    func systemLog() {
+        #expect(CommandLineTool.systemLogPredicate == "subsystem BEGINSWITH \"com.pugglesoft.GuardDog\"")
+        #expect(CommandLineTool.systemLogSpan == "10m")
+        for span in ["30s", "10m", "1h", "7d"] { #expect(CommandLineTool.isLogSpan(span), "\(span)") }
+        for span in ["", "0m", "5x", "1.5h", "m", "٣m"] { #expect(!CommandLineTool.isLogSpan(span), "\(span)") }
     }
 
     // MARK: traffic --follow
-
-    @Test("traffic --follow, with or without --csv, and nothing else: catches dates taken that would be ignored")
-    func followArguments() throws {
-        #expect(try P.parse("traffic --follow") == .trafficFollow)
-        #expect(try P.parse("traffic -f --csv") == .trafficFollow)
-        #expect(P.error("traffic --follow --from 2025-12-01")?.kind == .misuse)
-    }
-
-    @Test("a line of CSV for each connection as it closes, or as it's denied: catches connections written twice or never")
-    func following() {
-        var follower = CommandLineTool.TrafficFollower()
-        let open = F.flow()
-        follower.seed([FlowRecord(facts: open, traffic: FlowTraffic(id: open.id, received: 0, sent: 0, at: F.t0), closed: nil,
-                                  verdict: FlowVerdict(.allowed, .rule))])
-        let mail = F.flow(app: F.mail, host: "imap.mail.example.net", port: 993)
-        let denied = F.flow(app: F.curl, host: "ads.example.net")
-        let later = F.flow(app: F.terminal, via: F.curl, host: "example.com")
-        var lines = follower.lines(for: [.opened(mail, .watching), .opened(denied, FlowVerdict(.denied, .blocklist)),
-                                         .opened(later, .waiting)], now: F.t0, timeZone: Self.utc)
-        #expect(lines == ["2023-11-14 22:13:20,2023-11-14 22:13:20,curl,ads.example.net,192.0.2.10,443,TCP,outgoing,denied,0,0"])
-        lines = follower.lines(for: [.closed(FlowTraffic(id: open.id, received: 2_000, sent: 300, at: F.t0.addingTimeInterval(5))),
-                                     .closed(FlowTraffic(id: mail.id, received: 10, sent: 20, at: F.t0.addingTimeInterval(6))),
-                                     .verdict(later.id, FlowVerdict(.denied, .answered)),
-                                     .closed(FlowTraffic(id: UUID(), received: 1, sent: 1, at: F.t0))],
-                                 now: F.t0.addingTimeInterval(7), timeZone: Self.utc)
-        #expect(lines == ["2023-11-14 22:13:20,2023-11-14 22:13:25,Safari,www.example.com,192.0.2.10,443,TCP,outgoing,allowed,300,2000",
-                          "2023-11-14 22:13:20,2023-11-14 22:13:26,Mail,imap.mail.example.net,192.0.2.10,993,TCP,outgoing,allowed,20,10",
-                          "2023-11-14 22:13:20,2023-11-14 22:13:27,Terminal,example.com,192.0.2.10,443,TCP,outgoing,denied,0,0"])
-        // Each once.
-        #expect(follower.lines(for: [.closed(FlowTraffic(id: open.id, received: 1, sent: 1, at: F.t0))], timeZone: Self.utc).isEmpty)
-        #expect(CommandLineTool.followColumns.joined(separator: ",") == "started,closed,app,host,address,port,protocol,direction,verdict,sent,received")
-    }
 
     @Test("CSV fields are quoted when they need it; no port for ICMP: catches a comma in a name breaking the columns")
     func followQuoting() {
@@ -75,28 +28,10 @@ struct CommandLineTrafficTests {
         let line = CommandLineTool.followLine(facts, verdict: .watching, closed: F.t0, sent: 0, received: 64, timeZone: Self.utc)
         #expect(line.contains(",192.0.2.1,,ICMP,"))
         #expect(line.split(separator: ",", omittingEmptySubsequences: false).count >= 11)
+        #expect(CommandLineTool.followColumns.joined(separator: ",") == "started,closed,app,host,address,port,protocol,direction,verdict,sent,received")
     }
 
     // MARK: capture
-
-    @Test("capture <app> <file>, with --via, --for and --all-users anywhere: catches the file taken for the app")
-    func captureArguments() throws {
-        #expect(try P.parse("capture Safari safari.pcap") == .capture(.init(program: "Safari", file: "safari.pcap")))
-        #expect(try P.parse("capture --for 10m Terminal --via curl --all-users t.pcap")
-            == .capture(.init(program: "Terminal", via: "curl", duration: 600, allUsers: true, file: "t.pcap")))
-        let output = try P.parse("capture /usr/bin/curl -")
-        #expect(output == .capture(.init(program: "/usr/bin/curl", file: "-")))
-        if case let .capture(command) = output { #expect(command.writesToOutput) }
-        #expect(try CommandLineTool.parse(["capture", "Activity Monitor", "am.pcap"]) == .capture(.init(program: "Activity Monitor", file: "am.pcap")))
-        #expect(P.error("capture")?.message == "Name the app and the file: guarddog capture <app> <file.pcap>.")
-        #expect(P.error("capture Safari")?.message == "Name the file to write: guarddog capture Safari <file.pcap> (or - for the output).")
-        #expect(P.error("capture Activity Monitor am.pcap")?.message
-            == "“capture” takes an app and a file. Put a name with spaces in quotes: guarddog capture \"Activity Monitor\" am.pcap.")
-        #expect(P.error("capture Safari s.pcap --for 2d")?.kind == .misuse)
-        #expect(P.error("capture Safari s.pcap --for")?.kind == .misuse)
-        #expect(P.error("capture Safari s.pcap --via")?.kind == .misuse)
-        #expect(P.error("capture Safari s.pcap --promiscuous")?.message == "“capture” doesn’t take “--promiscuous”.")
-    }
 
     @Test("the program named, among those seen: by any of its names, and never a guess between two: catches the wrong app captured")
     func capturePrograms() throws {

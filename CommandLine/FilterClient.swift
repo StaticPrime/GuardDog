@@ -3,16 +3,16 @@ import GuardDogKit
 
 /// The connection to GuardDog's network filter, made as the app makes its own (Shared/FilterLink.swift): over XPC, to
 /// the filter that came with the GuardDog.app this tool is inside of, which must be signed by the team that signed the
-/// tool. A change the filter says needs an administrator is asked of one, then sent again.
-final class FilterClient {
-    /// What the filter sends once subscribed, batch by batch. It ends when the connection does.
+/// tool. The kit's `FilterConnection` checks its answers and asks an administrator when a change needs one.
+nonisolated final class FilterClient: FilterChannel, @unchecked Sendable {
+    /// What the filter sends once subscribed, batch by batch, none dropped (a capture's bytes must all be written). It
+    /// ends when the connection does.
     let events: AsyncStream<[FilterEvent]>
     private let connection: NSXPCConnection
 
-    /// Finds the filter, connects to it and says hello. `keepsEveryEvent`: no batch is dropped however far behind the
-    /// command falls (a capture's bytes); otherwise only the latest thousand wait.
-    static func connect(keepsEveryEvent: Bool = false) async throws -> FilterClient {
-        let client = try FilterClient(machServiceName: try locateFilter(), keepsEveryEvent: keepsEveryEvent)
+    /// Finds the filter, connects to it and says hello.
+    static func connect() async throws -> FilterClient {
+        let client = try FilterClient(machServiceName: try locateFilter())
         try await client.hello()
         return client
     }
@@ -44,8 +44,8 @@ final class FilterClient {
         return String(cString: resolved)
     }
 
-    private init(machServiceName: String, keepsEveryEvent: Bool) throws {
-        let (events, sink) = AsyncStream.makeStream(of: [FilterEvent].self, bufferingPolicy: keepsEveryEvent ? .unbounded : .bufferingNewest(1_000))
+    private init(machServiceName: String) throws {
+        let (events, sink) = AsyncStream.makeStream(of: [FilterEvent].self, bufferingPolicy: .unbounded)
         self.events = events
         connection = NSXPCConnection(machServiceName: machServiceName, options: .privileged)
         connection.remoteObjectInterface = FilterXPC.serviceInterface
@@ -61,57 +61,30 @@ final class FilterClient {
     }
 
     private func hello() async throws {
-        let info = Bundle.main.infoDictionary ?? [:]
-        let version = "\(info["CFBundleShortVersionString"] as? String ?? "") (\(info["CFBundleVersion"] as? String ?? ""))"
-        let hello = ClientHello(role: .commandLine, version: version, userID: getuid())
+        let hello = ClientHello(role: .commandLine, version: Terminal.version, userID: getuid())
         let reply = try await exchange(timeout: FilterXPC.helloTimeout) { proxy, done in proxy.hello(XPCCodec.encode(hello), reply: done) }
-        guard case .status = try checked(try decode(reply)) else { throw CommandLineError.unexpectedAnswer }
+        switch try decode(reply) {
+        case .status: break
+        case .commandLineOff: throw CommandLineError.commandLineOff
+        case let .failure(message): throw CommandLineError(.failure, message)
+        default: throw CommandLineError.unexpectedAnswer
+        }
     }
 
     // MARK: Requests
 
-    /// Sends a request and returns the answer. A change that needs an administrator is asked of one, and sent again
-    /// once. The command being turned off, and the filter's own failures, are thrown.
-    func send(_ request: FilterRequest) async throws -> FilterResponse {
-        let response = try await call(request)
-        guard case let .locked(prompt) = response else { return try checked(response) }
-        let retried = try await asAdministrator(right: AdminLock.right, prompt: prompt) { authorization in
-            switch try await call(.unlock(authorization)) {
-            case .access: break
-            case .commandLineOff: throw CommandLineError.commandLineOff
-            case let .failure(message): throw CommandLineError(.notAllowed, message)
-            default: throw CommandLineError.unexpectedAnswer
-            }
-            return try await call(request)
-        }
-        if case .locked = retried { throw CommandLineError(.notAllowed, "The change still needs an administrator, so nothing changed.") }
-        return try checked(retried)
-    }
-
-    /// Sends a request that answers with `ok`.
-    func perform(_ request: FilterRequest) async throws {
-        guard case .ok = try await send(request) else { throw CommandLineError.unexpectedAnswer }
-    }
-
-    func settings() async throws -> FilterSettings {
-        guard case let .settings(settings) = try await send(.settings) else { throw CommandLineError.unexpectedAnswer }
-        return settings
-    }
-
-    func library() async throws -> RuleLibrary {
-        guard case let .library(library) = try await send(.library) else { throw CommandLineError.unexpectedAnswer }
-        return library
-    }
-
-    func rules() async throws -> [Rule] {
-        guard case let .rules(rules) = try await send(.rules) else { throw CommandLineError.unexpectedAnswer }
-        return rules
+    /// Sends a request and returns the filter's answer as it is.
+    func call(_ request: FilterRequest) async throws -> FilterResponse {
+        let data = XPCCodec.encode(request)
+        let reply = try await exchange(timeout: 30) { proxy, done in proxy.call(data, reply: done) }
+        return try decode(reply)
     }
 
     /// Asks for an administrator's authorization for `right` with macOS's dialog, and runs `body` with it. Run as root
     /// (with sudo), the tool needs none for the changes Settings ▸ Security locks: the filter takes root as an
     /// administrator.
-    func asAdministrator<Result>(right: String, prompt: String, _ body: (Data) async throws -> Result) async throws -> Result {
+    func asAdministrator<Result: Sendable>(right: String, prompt: String,
+                                           _ body: @concurrent @Sendable (Data) async throws -> Result) async throws -> Result {
         do {
             return try await AdminAuthorization.run(right: right, prompt: prompt, body)
         } catch is AdminAuthorization.Canceled {
@@ -119,21 +92,6 @@ final class FilterClient {
         } catch let error as AdminAuthorization.Failure {
             throw CommandLineError(.notAllowed, "\(error.localizedDescription) Nothing changed. Run the command with sudo to make the change as an administrator.")
         }
-    }
-
-    /// Turns the command being turned off, and the filter's failures, into errors.
-    private func checked(_ response: FilterResponse) throws -> FilterResponse {
-        switch response {
-        case .commandLineOff: throw CommandLineError.commandLineOff
-        case let .failure(message): throw CommandLineError(.failure, message)
-        default: return response
-        }
-    }
-
-    private func call(_ request: FilterRequest) async throws -> FilterResponse {
-        let data = XPCCodec.encode(request)
-        let reply = try await exchange(timeout: 30) { proxy, done in proxy.call(data, reply: done) }
-        return try decode(reply)
     }
 
     private func decode(_ reply: Data) throws -> FilterResponse {

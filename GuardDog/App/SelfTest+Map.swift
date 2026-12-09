@@ -315,8 +315,8 @@ extension SelfTest {
               await waitFor { (map.mapView.preferredConfiguration as? MKStandardMapConfiguration)?.emphasisStyle == .muted })
         let name = "GuardDog Map Style \(UUID().uuidString)"
         if let defaults = UserDefaults(suiteName: name) {
-            AppSettings(defaults: defaults, helperDefaults: defaults).mapStyle = .satellite
-            check("…the style chosen is remembered", AppSettings(defaults: defaults, helperDefaults: defaults).mapStyle == .satellite)
+            AppSettings(defaults: defaults, sharedDefaults: defaults).mapStyle = .satellite
+            check("…the style chosen is remembered", AppSettings(defaults: defaults, sharedDefaults: defaults).mapStyle == .satellite)
             defaults.removePersistentDomain(forName: name)
         }
         settings.mapStyle = saved

@@ -12,7 +12,7 @@ extension SelfTest {
         let outline = sidebar.outlineView
         let width = { sidebar.view.frame.width }
         let rail = SidebarController.railWidth
-        let nextLaunch = { AppSettings(defaults: DebugLaunchOptions.sampleDefaults, helperDefaults: DebugLaunchOptions.sampleDefaults) }
+        let nextLaunch = { AppSettings(defaults: DebugLaunchOptions.sampleDefaults, sharedDefaults: DebugLaunchOptions.sampleDefaults) }
         let cells = { (0..<outline.numberOfRows).compactMap { outline.view(atColumn: 0, row: $0, makeIfNecessary: true) as? SidebarCell } }
         let row = { (kind: SidebarController.Node.Kind) in
             (0..<outline.numberOfRows).first { (outline.item(atRow: $0) as? SidebarController.Node)?.kind == kind }
@@ -86,7 +86,7 @@ extension SelfTest {
     static func checkInspector(_ app: AppModel, _ controller: MainWindowController) async {
         let item = controller.inspectorItem
         let width = { item.viewController.view.frame.width }
-        let nextLaunch = { AppSettings(defaults: DebugLaunchOptions.sampleDefaults, helperDefaults: DebugLaunchOptions.sampleDefaults) }
+        let nextLaunch = { AppSettings(defaults: DebugLaunchOptions.sampleDefaults, sharedDefaults: DebugLaunchOptions.sampleDefaults) }
         check("the inspector starts closed", item.isCollapsed && !app.settings.inspectorShown)
         controller.toggleInspector(nil)
         let opened = await waitFor { !item.isCollapsed && app.settings.inspectorShown && abs(width() - 300) < 1 }

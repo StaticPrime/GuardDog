@@ -1,5 +1,6 @@
 import AppKit
 import CryptoKit
+import GuardDogKit
 import os
 import PuggleUpdate
 
@@ -17,8 +18,6 @@ import PuggleUpdate
 final class UpdateController {
     static let shared = UpdateController()
 
-    /// The setting, on by default.
-    static let automaticUpdatesKey = "AutomaticUpdates"
     /// A version whose installation the person stopped, or that failed to install: it isn't installed again by itself.
     private static let declinedKey = "UpdateDeclinedVersion"
     /// What the old copy asked the new one to open after restarting to finish updating.
@@ -39,9 +38,12 @@ final class UpdateController {
     let capability: Capability
     /// The banner the main window shows when there's a newer version.
     let banner = UpdateBanner()
-    /// Where the setting and what updating remembers between launches are kept: GuardDog's own settings, or in sample runs
-    /// the sample data's (a debug build shares the installed copy's settings, which a sample run must never change).
+    /// Where what updating remembers between launches is kept: GuardDog's own settings, or in sample runs the sample
+    /// data's (a debug build shares the installed copy's settings, which a sample run must never change).
     let defaults: UserDefaults
+    /// Where Automatic Updates is kept: the defaults GuardDog shares with GuardDog Helper and `guarddog`, so `guarddog
+    /// settings` reaches it; in sample runs, the sample data's.
+    let sharedDefaults: UserDefaults
 
     /// What opening GuardDog does once the splash screen is gone: its window and the Connection Manager. It runs before
     /// anything that waited for GuardDog to open. Set by the app.
@@ -52,10 +54,8 @@ final class UpdateController {
     /// app.
     var settleBeforeRestart: ((@escaping @MainActor (Bool) -> Void) -> Void)?
 
-    var automaticUpdates: Bool {
-        get { defaults.bool(forKey: Self.automaticUpdatesKey) }
-        set { defaults.set(newValue, forKey: Self.automaticUpdatesKey) }
-    }
+    /// Settings ▸ General ▸ Automatic Updates: on unless turned off.
+    var automaticUpdates: Bool { AppPreferences.automaticUpdates(in: sharedDefaults) }
 
     /// True while macOS's installer may be changing the app: the app mustn't quit then.
     private(set) var isInstalling = false
@@ -82,8 +82,10 @@ final class UpdateController {
         capability = Self.findCapability()
         #if DEBUG
         defaults = DebugLaunchOptions.usesSampleData ? DebugLaunchOptions.sampleDefaults : .standard
+        sharedDefaults = DebugLaunchOptions.usesSampleData ? DebugLaunchOptions.sampleDefaults : SharedDefaults.own ?? .standard
         #else
         defaults = .standard
+        sharedDefaults = SharedDefaults.own ?? .standard
         #endif
     }
 
@@ -91,7 +93,8 @@ final class UpdateController {
 
     /// Called once GuardDog has finished launching, before it opens any windows.
     func start() {
-        defaults.register(defaults: [Self.automaticUpdatesKey: true])
+        // Kept in GuardDog's own settings before: read over once.
+        AppPreferences.moveAutomaticUpdates(to: sharedDefaults, from: defaults)
         startedAt = Date()
         removeOldDownloads()
         if let handoffs = defaults.stringArray(forKey: Self.handoffsKey) {

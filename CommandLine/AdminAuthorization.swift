@@ -4,7 +4,7 @@ import Security
 /// An administrator's say-so, for the changes GuardDog's network filter makes only with one: asked for with macOS's own
 /// dialog, and handed to the filter in the form it checks. The same as the app and helper's
 /// (Shared/AdminAuthorization.swift), which this target doesn't compile, except that it returns what the body gives.
-enum AdminAuthorization {
+nonisolated enum AdminAuthorization {
     struct Canceled: Error {}
 
     enum Failure: Error, LocalizedError {
@@ -19,7 +19,8 @@ enum AdminAuthorization {
 
     /// Asks for an administrator's name and password, then runs `body` with the authorization, which lasts until
     /// `body` is done. Throws `Canceled` when the person cancels.
-    static func run<Result>(right: String, prompt: String, _ body: (Data) async throws -> Result) async throws -> Result {
+    static func run<Result: Sendable>(right: String, prompt: String,
+                                      _ body: @concurrent @Sendable (Data) async throws -> Result) async throws -> Result {
         let holder = try await Task.detached { try Holder(right: right, prompt: prompt) }.value
         defer { holder.free() }
         return try await body(holder.externalForm)

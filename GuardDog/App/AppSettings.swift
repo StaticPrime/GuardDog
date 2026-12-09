@@ -2,12 +2,20 @@ import Foundation
 import GuardDogKit
 import Observation
 
-/// GuardDog's own settings, kept in its defaults.
+/// GuardDog's own settings: the choices made in its Settings window, kept where GuardDog Helper and the `guarddog`
+/// command reach them too, and what its windows remember, kept in its own defaults.
 @Observable
 @MainActor
 final class AppSettings {
+    /// GuardDog's own defaults: what its windows remember.
     @ObservationIgnored private let defaults: UserDefaults
-    @ObservationIgnored private let helperDefaults: UserDefaults
+    /// The defaults GuardDog shares with GuardDog Helper and `guarddog`: the choices made in Settings.
+    @ObservationIgnored private let sharedDefaults: UserDefaults
+    /// While a change made elsewhere (`guarddog settings`) is read: it's kept already.
+    @ObservationIgnored private var readingChange = false
+    /// Called when `guarddog settings` (or another copy of GuardDog) changed the choices made in Settings, with what they
+    /// were and what they are now.
+    @ObservationIgnored var preferencesChangedElsewhere: ((AppPreferences, AppPreferences) -> Void)?
 
     /// How the Monitor orders apps and hosts.
     var order: TrafficOrder {
@@ -19,31 +27,51 @@ final class AppSettings {
         didSet { defaults.set(grouping.rawValue, forKey: Keys.grouping) }
     }
 
+    /// The choices made in Settings that are GuardDog's own (not the filter's, nor GuardDog Helper's).
+    var preferences: AppPreferences {
+        didSet { if !readingChange, preferences != oldValue { preferences.save(to: sharedDefaults) } }
+    }
+
+    /// Whether GuardDog downloads and installs new versions as it opens (Settings ▸ General ▸ Automatic Updates).
+    var automaticUpdates: Bool {
+        didSet {
+            guard !readingChange, automaticUpdates != oldValue else { return }
+            sharedDefaults.set(automaticUpdates, forKey: AppPreferences.automaticUpdatesKey)
+            DistributedNotificationCenter.default().postNotificationName(AppPreferences.changedNotification, object: nil, userInfo: nil,
+                                                                         deliverImmediately: true)
+        }
+    }
+
     /// Whether GuardDog Helper opens at login, for the menu bar and the alerts.
     var helperAtLogin: Bool {
-        didSet { defaults.set(helperAtLogin, forKey: Keys.helperAtLogin) }
+        get { preferences.helperAtLogin }
+        set { preferences.helperAtLogin = newValue }
     }
 
     /// Whether the Monitor lists connections to the local network (the filter bar's switch starts from this).
     var showsLocalNetwork: Bool {
-        didSet { defaults.set(showsLocalNetwork, forKey: Keys.showsLocalNetwork) }
+        get { preferences.showsLocalNetwork }
+        set { preferences.showsLocalNetwork = newValue }
     }
 
     /// What the list's traffic meters show.
     var meterStyle: MeterStyle {
-        didSet { defaults.set(meterStyle.rawValue, forKey: Keys.meterStyle) }
+        get { preferences.meterStyle }
+        set { preferences.meterStyle = newValue }
     }
 
     /// Rates in bytes or bits a second.
     var rateUnit: RateUnit {
-        didSet { defaults.set(rateUnit.rawValue, forKey: Keys.rateUnit) }
+        get { preferences.rateUnit }
+        set { preferences.rateUnit = newValue }
     }
 
     /// Where the map's lines start: a place chosen on the map, or a country's middle chosen in Settings (longitude,
     /// latitude); nil finds this Mac by its public address (Automatic). Choosing a place turns Use Location Services off.
     var myLocation: [Double]? {
-        didSet {
-            defaults.set(myLocation, forKey: Keys.myLocation)
+        get { preferences.myLocation }
+        set {
+            preferences.myLocation = newValue.flatMap(AppPreferences.place)
             if helper.usesLocationServices { helper.usesLocationServices = false }
         }
     }
@@ -95,8 +123,9 @@ final class AppSettings {
     private static let closedDrawer = "closed"
 
     /// How the map is drawn: Apple Maps' standard look, a muted one, or satellite pictures with the names on them.
-    var mapStyle: MapStyle {
-        didSet { defaults.set(mapStyle.rawValue, forKey: Keys.mapStyle) }
+    var mapStyle: MonitorMapStyle {
+        get { preferences.mapStyle }
+        set { preferences.mapStyle = newValue }
     }
 
     /// How far back the Monitor's Statistics look: the last 24 hours until someone chooses otherwise.
@@ -134,24 +163,20 @@ final class AppSettings {
     /// How GuardDog Helper shows itself and what it tells people about: kept where the helper reads it.
     var helper: HelperPreferences {
         didSet {
-            if helper != oldValue { helper.save(to: helperDefaults) }
+            if helper != oldValue { helper.save(to: sharedDefaults) }
             // Turned off, where the Mac is is forgotten at once (GuardDog Helper forgets it too, if it's running).
-            if oldValue.usesLocationServices, !helper.usesLocationServices { ServicesLocation.save(.waiting, to: helperDefaults) }
+            if oldValue.usesLocationServices, !helper.usesLocationServices { ServicesLocation.save(.waiting, to: sharedDefaults) }
         }
     }
 
+    /// What GuardDog's windows remember, in its own defaults. (The choices made in Settings were kept here too, before
+    /// `AppPreferences`: see `AppPreferences.earlierKeys`.)
     private enum Keys {
         static let order = "MonitorOrder"
         static let grouping = "MonitorGrouping"
-        static let helperAtLogin = "HelperAtLogin"
-        static let showsLocalNetwork = "MonitorShowsLocalNetwork"
-        static let meterStyle = "MonitorMeterStyle"
-        static let rateUnit = "MonitorRateUnit"
-        static let myLocation = "MonitorMyLocation"
         static let publicPlace = "MonitorPublicPlace"
         static let drawer = "MonitorDrawer"
         static let monitorLayout = "MonitorLayout"
-        static let mapStyle = "MonitorMapStyle"
         static let statisticsRange = "MonitorStatisticsRange"
         static let floatsOnTop = "MainWindowFloatsOnTop"
         static let sidebarStyle = "MainWindowSidebarStyle"
@@ -160,92 +185,63 @@ final class AppSettings {
         static let inspectorShown = "MainWindowInspectorShown"
     }
 
-    /// `helperDefaults`: where GuardDog Helper's preferences are kept, if not the defaults the app and the helper share.
-    init(defaults: UserDefaults, helperDefaults: UserDefaults? = nil) {
+    /// `sharedDefaults`: where the choices made in Settings are kept, GuardDog Helper's included, if not the defaults the
+    /// app, the helper and `guarddog` share. The choices an earlier GuardDog kept in `defaults` are read over once.
+    init(defaults: UserDefaults, sharedDefaults: UserDefaults? = nil) {
+        let shared = sharedDefaults ?? HelperPreferences.sharedDefaults
         self.defaults = defaults
-        self.helperDefaults = helperDefaults ?? HelperPreferences.sharedDefaults
-        helper = HelperPreferences.load(from: helperDefaults ?? HelperPreferences.sharedDefaults)
+        self.sharedDefaults = shared
+        helper = HelperPreferences.load(from: shared)
+        preferences = AppPreferences.load(from: shared, earlier: defaults)
+        AppPreferences.moveAutomaticUpdates(to: shared, from: defaults)
+        automaticUpdates = AppPreferences.automaticUpdates(in: shared)
         order = defaults.string(forKey: Keys.order).flatMap(TrafficOrder.init) ?? .name
         grouping = defaults.string(forKey: Keys.grouping).flatMap(TrafficGrouping.init) ?? .app
-        helperAtLogin = defaults.object(forKey: Keys.helperAtLogin) as? Bool ?? true
-        showsLocalNetwork = defaults.object(forKey: Keys.showsLocalNetwork) as? Bool ?? true
-        meterStyle = defaults.string(forKey: Keys.meterStyle).flatMap(MeterStyle.init) ?? .rate
-        rateUnit = defaults.string(forKey: Keys.rateUnit).flatMap(RateUnit.init) ?? .bytes
-        myLocation = (defaults.array(forKey: Keys.myLocation) as? [Double]).flatMap { $0.count == 2 ? $0 : nil }
         publicPlace = defaults.data(forKey: Keys.publicPlace).flatMap { try? JSONDecoder().decode(PublicPlace.self, from: $0) }
             .map { .found($0) } ?? .notLooked
         // Never set: open. Closed: "closed", which isn't a tab. A drawer left at the map (before the map had a view of its
         // own) opens at the log.
         drawer = defaults.string(forKey: Keys.drawer) == Self.closedDrawer ? nil : DrawerTab.log
         monitorLayout = defaults.string(forKey: Keys.monitorLayout).flatMap(MonitorLayout.init) ?? MonitorLayout.map
-        mapStyle = defaults.string(forKey: Keys.mapStyle).flatMap(MapStyle.init) ?? MapStyle.standard
         statisticsRange = defaults.string(forKey: Keys.statisticsRange).flatMap(StatisticsRange.init) ?? StatisticsRange.day
         floatsOnTop = defaults.bool(forKey: Keys.floatsOnTop)
         sidebarStyle = defaults.string(forKey: Keys.sidebarStyle).flatMap(SidebarStyle.init) ?? SidebarStyle.minimized
         sidebarWidth = defaults.object(forKey: Keys.sidebarWidth) as? Double ?? Double(SidebarController.initialWidth)
         sidebarHidden = defaults.bool(forKey: Keys.sidebarHidden)
         inspectorShown = defaults.bool(forKey: Keys.inspectorShown)
-        servicesLocation = ServicesLocation.load(from: self.helperDefaults)
+        servicesLocation = ServicesLocation.load(from: shared)
         DistributedNotificationCenter.default().addObserver(forName: ServicesLocation.changedNotification, object: nil, queue: .main) { [weak self] _ in
             MainActor.assumeIsolated {
                 guard let self else { return }
-                let stored = ServicesLocation.load(from: self.helperDefaults)
+                let stored = ServicesLocation.load(from: self.sharedDefaults)
                 if stored != self.servicesLocation { self.servicesLocation = stored }
             }
         }
-        // GuardDog Helper changes them too (its panel's sound switch).
+        // GuardDog Helper changes them too (its panel's sound switch), and so does `guarddog settings`.
         DistributedNotificationCenter.default().addObserver(forName: HelperPreferences.changedNotification, object: nil, queue: .main) { [weak self] _ in
             MainActor.assumeIsolated {
                 guard let self else { return }
-                let stored = HelperPreferences.load(from: self.helperDefaults)
+                let stored = HelperPreferences.load(from: self.sharedDefaults)
                 if stored != self.helper { self.helper = stored }
             }
         }
-    }
-}
-
-/// What a row's traffic meter shows.
-enum MeterStyle: String, CaseIterable {
-    /// Data coming and going now.
-    case rate
-    /// All the data of the time shown.
-    case total
-
-    var title: String {
-        switch self {
-        case .rate: "Current Rate"
-        case .total: "Total"
-        }
-    }
-}
-
-enum RateUnit: String, CaseIterable {
-    case bytes, bits
-
-    var title: String {
-        switch self {
-        case .bytes: "Bytes per Second"
-        case .bits: "Bits per Second"
+        DistributedNotificationCenter.default().addObserver(forName: AppPreferences.changedNotification, object: nil, queue: .main) { [weak self] _ in
+            MainActor.assumeIsolated { self?.readPreferences() }
         }
     }
 
-    /// "1.2 MB/s" or "9.6 Mbit/s".
-    func string(_ bytesPerSecond: Double) -> String {
-        guard bytesPerSecond >= 1 else { return "–" }
-        switch self {
-        case .bytes:
-            return ByteCountFormatter.string(fromByteCount: Int64(bytesPerSecond), countStyle: .file) + "/s"
-        case .bits:
-            let bits = bytesPerSecond * 8
-            let units = ["bit/s", "kbit/s", "Mbit/s", "Gbit/s"]
-            var value = bits
-            var unit = 0
-            while value >= 1000, unit < units.count - 1 {
-                value /= 1000
-                unit += 1
-            }
-            return (value < 10 && unit > 0 ? String(format: "%.1f", value) : String(Int(value.rounded()))) + " " + units[unit]
-        }
+    /// Reads the choices made in Settings again, after `guarddog settings` changed them: they're kept already, so they
+    /// aren't written again.
+    func readPreferences() {
+        let stored = AppPreferences.load(from: sharedDefaults)
+        let updates = AppPreferences.automaticUpdates(in: sharedDefaults)
+        guard stored != preferences || updates != automaticUpdates else { return }
+        let old = preferences
+        readingChange = true
+        if stored != preferences { preferences = stored }
+        if updates != automaticUpdates { automaticUpdates = updates }
+        readingChange = false
+        if stored != old { preferencesChangedElsewhere?(old, stored) }
     }
 }
 

@@ -20,11 +20,11 @@ extension SelfTest {
         check("a run starts in the \(first.title) layout", settings.monitorLayout == first, settings.monitorLayout.rawValue)
         let name = "GuardDog Layouts \(UUID().uuidString)"
         if let defaults = UserDefaults(suiteName: name) {
-            let fresh = AppSettings(defaults: defaults, helperDefaults: defaults)
+            let fresh = AppSettings(defaults: defaults, sharedDefaults: defaults)
             check("with nothing chosen yet, the Monitor shows the Map layout, and the Details layout’s drawer the log",
                   fresh.monitorLayout == .map && fresh.drawer == .log, "\(fresh.monitorLayout), \(String(describing: fresh.drawer))")
             fresh.monitorLayout = .statistics
-            check("a layout chosen is remembered for next time", AppSettings(defaults: defaults, helperDefaults: defaults).monitorLayout == .statistics)
+            check("a layout chosen is remembered for next time", AppSettings(defaults: defaults, sharedDefaults: defaults).monitorLayout == .statistics)
             defaults.removePersistentDomain(forName: name)
         }
         guard await waitFor(10, { app.setup.state.isRunning && monitor.allApps.contains { $0.identity == SampleTraffic.safari } }),
@@ -105,7 +105,7 @@ extension SelfTest {
               header()?.title == .shown("All Connections") && header()?.showsFigures == false,
               "\(String(describing: header()?.title)), figures \(header()?.showsFigures == true ? "shown" : "not shown")")
         let stored = DebugLaunchOptions.sampleDefaults.string(forKey: "MonitorLayout")
-        let reread = AppSettings(defaults: DebugLaunchOptions.sampleDefaults, helperDefaults: DebugLaunchOptions.sampleDefaults).monitorLayout
+        let reread = AppSettings(defaults: DebugLaunchOptions.sampleDefaults, sharedDefaults: DebugLaunchOptions.sampleDefaults).monitorLayout
         check("…remembered in the app’s settings at once", reread == .statistics,
               "read \(reread.rawValue), stored \(stored ?? "nothing"), shown \(settings.monitorLayout.rawValue)")
 

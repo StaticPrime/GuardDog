@@ -55,7 +55,7 @@ enum DebugLaunchOptions {
             failing ? FailingFilterLink() as any FilterLink : SampleFilterLink(hasChosenMode: !modeChoice)
         }
         HelperPreferences.sampleDefaults = sampleDefaults
-        let app = AppModel(settings: AppSettings(defaults: sampleDefaults, helperDefaults: sampleDefaults), setup: setup, isSample: true)
+        let app = AppModel(settings: AppSettings(defaults: sampleDefaults, sharedDefaults: sampleDefaults), setup: setup, isSample: true)
         // The sample's alert shows in every sample run, except snapshots that are about something else.
         if defaults.object(forKey: "GDAlerts") != nil, !defaults.bool(forKey: "GDAlerts") { app.alerts.isEnabled = false }
         if let layout = monitorLayout { app.settings.monitorLayout = layout }

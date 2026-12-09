@@ -1,156 +1,8 @@
 import Foundation
 
-// `guarddog`, GuardDog's command-line tool: what it's asked (its arguments, read here into a `GuardDogCommand`) and what
-// it says (the filter's answers, written out here as text and CSV). Nothing here talks to the filter, so all of it can
-// be tested; the tool itself (CommandLine/ in the Xcode project) sends the requests and prints what these make of the
-// answers.
-
-/// What `guarddog` is asked to do.
-public enum GuardDogCommand: Equatable, Sendable {
-    case help
-    case version
-    /// The filter's version, how long it has run, what it has seen, and how it's set.
-    case status
-    /// Shows the mode (nil) or sets it.
-    case mode(FilterMode?)
-    /// Shows whether the rules apply (nil) or switches them.
-    case filter(SwitchChange?)
-    case profile(ProfileChoice)
-    case rules(RulesAction)
-    /// The connections of the last day, or each new one as it starts.
-    case log(follow: Bool)
-    /// The hosts that had connections or traffic in a time, as CSV.
-    case traffic(DateInterval)
-    /// Saves a backup to a file.
-    case backup(String)
-    /// Puts the backup in a file in place.
-    case restore(String)
-    /// How the DNS proxy is doing, or its latest lookups.
-    case dns(log: Bool)
-    /// Lists every setting, shows some, changes one, or puts some back as they start.
-    case settings(SettingsAction)
-    /// Lists the rule groups, or turns one on or off.
-    case groups(LibraryAction)
-    /// Lists the blocklists, turns one on or off, or downloads them now.
-    case blocklists(LibraryAction)
-    /// The connections waiting for an answer, numbered.
-    case alerts
-    /// Answers one of them.
-    case answer(AlertChoice)
-    /// GuardDog's messages in macOS's log.
-    case syslog(SystemLogRequest)
-    /// Each connection as it closes (or is denied), as CSV.
-    case trafficFollow
-    /// Records a program's traffic into a pcap file.
-    case capture(CaptureCommand)
-
-    public enum SwitchChange: Equatable, Sendable {
-        case on, off
-        case offFor(minutes: Int)
-    }
-
-    public enum ProfileChoice: Equatable, Sendable {
-        /// Says which profile is on.
-        case show
-        case list
-        /// Turns every profile off.
-        case allOff
-        /// Turns on the profile with this name.
-        case activate(String)
-    }
-
-    public enum RulesAction: Equatable, Sendable {
-        case list
-        /// To a file, or to standard output (nil).
-        case export(String?)
-        case `import`(String)
-        /// Gives the apps installed since rules in the groups for the apps on the Mac: in the kinds named (their groups
-        /// made when missing), or with none named, in each of the two groups there is.
-        case updateAppGroups([InstalledApps.Kind])
-    }
-
-    public enum SettingsAction: Equatable, Sendable {
-        /// Every setting.
-        case list
-        /// The settings these keys name.
-        case get([String])
-        /// Changes one: its key and the value typed.
-        case set(String, String)
-        /// Puts these back as they start.
-        case reset([String])
-    }
-
-    /// For rule groups and blocklists.
-    public enum LibraryAction: Equatable, Sendable {
-        case list
-        /// Turns the one with this name on (true) or off.
-        case setEnabled(String, Bool)
-        /// Downloads these (by name) now; every one, subscribed rule groups too, when none is named.
-        case update([String])
-    }
-
-    /// An answer to an alert, as `answer` is given it. What isn't given is chosen as Settings ▸ Alerts has an alert start.
-    public struct AlertChoice: Equatable, Sendable {
-        /// What covers the answer: any server, the server's domain, or the server itself.
-        public enum Scope: String, Equatable, Sendable {
-            case any, domain, host
-        }
-
-        /// The alert's number, as `alerts` lists it.
-        public var number: Int
-        /// Allow or Deny.
-        public var action: RuleAction
-        public var lifetime: AlertLifetime?
-        public var scope: Scope?
-        /// Only the connection's protocol and port (`--port`); nil for as Settings has it.
-        public var onlyPort: Bool?
-
-        public init(number: Int, action: RuleAction, lifetime: AlertLifetime? = nil, scope: Scope? = nil, onlyPort: Bool? = nil) {
-            self.number = number
-            self.action = action
-            self.lifetime = lifetime
-            self.scope = scope
-            self.onlyPort = onlyPort
-        }
-    }
-
-    /// What `syslog` shows: the messages of a past while (`--last 10m`), or new ones as they come (`--stream`).
-    public struct SystemLogRequest: Equatable, Sendable {
-        public var stream: Bool
-        /// How far back: "10m", "1h", "1d".
-        public var last: String
-
-        public init(stream: Bool = false, last: String = CommandLineTool.systemLogSpan) {
-            self.stream = stream
-            self.last = last
-        }
-    }
-
-    /// What `capture` records, and where to.
-    public struct CaptureCommand: Equatable, Sendable {
-        /// The app or program: its name, or its path.
-        public var program: String
-        /// Only the connections this process (a name or a path) makes for it.
-        public var via: String?
-        /// How long to capture for; nil until Ctrl-C.
-        public var duration: TimeInterval?
-        /// Other people's programs' connections too (asks for an administrator).
-        public var allUsers: Bool
-        /// The pcap file, or "-" for the output.
-        public var file: String
-
-        public init(program: String, via: String? = nil, duration: TimeInterval? = nil, allUsers: Bool = false, file: String) {
-            self.program = program
-            self.via = via
-            self.duration = duration
-            self.allUsers = allUsers
-            self.file = file
-        }
-
-        /// Whether the pcap goes to the output.
-        public var writesToOutput: Bool { file == "-" }
-    }
-}
+// What `guarddog`, GuardDog's command-line tool, has in common with the app: its errors, and how it writes out times,
+// numbers, connections, traffic and DNS lookups (the app's Copy Line writes log lines the same way). The commands
+// themselves are `ToolCommands`, described by the specs in ToolCatalog.
 
 /// Why `guarddog` stopped, with the exit status it stops with.
 public struct CommandLineError: Error, Equatable, LocalizedError {
@@ -165,13 +17,13 @@ public struct CommandLineError: Error, Equatable, LocalizedError {
 
     public var kind: Kind
     public var message: String
-    /// Whether the usage is shown after the message.
-    public var showsUsage: Bool
+    /// The command it's about, when it was given wrongly: ["rules", "add"].
+    public var command: [String]?
 
-    public init(_ kind: Kind, _ message: String, showsUsage: Bool = false) {
+    public init(_ kind: Kind, _ message: String, command: [String]? = nil) {
         self.kind = kind
         self.message = message
-        self.showsUsage = showsUsage
+        self.command = command
     }
 
     /// 1 for a failure, 2 for something not allowed or given wrongly.
@@ -199,145 +51,7 @@ public enum CommandLineTool {
     /// What the administrator dialog says when a backup is restored.
     public static let restorePrompt = "GuardDog wants to replace its rules and settings with a backup."
 
-    public static let usage = """
-        guarddog: GuardDog’s network filter, from the command line.
-
-        Usage: guarddog <command> [arguments]
-
-        Commands:
-          status                       The filter’s version, how long it has run, what it has seen and how it’s set
-          mode [ask|allow|deny]        Show or set what happens to a connection no rule covers
-          filter [on|off|off-for <minutes>]
-                                       Show or switch whether the rules apply
-          profile [list|<name>|none]   Show the profile that’s on, list them, or turn one on (none: every one off)
-          rules list                   List the rules
-          rules export [<file>|-]      Write your rules in GuardDog’s rule file format (- or no file: to the output)
-          rules import <file>          Add the rules of a GuardDog rule file or a JSON rule-group file (.lsrules),
-                                       as new rules in a new group named after the file
-          rules update-app-groups [--apple-apps|-a] [--third-party-apps|-t]
-                                       Add rules for the apps installed since to the Apple Apps and Third Party Apps
-                                       groups: to those named (made if missing), or with none named, to each one there is
-          groups [list]                List the rule groups
-          groups enable|disable <name> Turn a rule group on or off
-          blocklists [list]            List the blocklists
-          blocklists enable|disable <name>
-                                       Turn a blocklist on or off
-          blocklists update [<name>…]  Download blocklists and subscribed rule groups now: the ones named, or every one
-          settings                     List every setting, as key = value
-          settings get <key>…          Show settings (a key such as dns shows every one under it)
-          settings set <key> <value>   Change a setting: true or false, a number, a word, or JSON for a list or structure
-          settings reset <key>…        Put settings back as they start
-          alerts                       The connections waiting for an answer, numbered
-          answer <number> allow|deny [--once|--forever|--for \(answerDurations)|--until-quit|--until-logout|--until-restart]
-                 [--any|--domain|--host] [--port]
-                                       Answer an alert as its window would: what isn’t given is chosen as Settings ▸ Alerts
-                                       starts an alert
-          log [--follow]               The connections of the last day; with --follow, each new one as it starts,
-                                       until Ctrl-C
-          traffic --csv [--from <date>] [--to <date>]
-                                       The hosts that had connections or traffic, as CSV: app, host, direction,
-                                       connections, bytes sent and received. Dates are ISO 8601 (2026-12-01 or
-                                       2026-12-01T09:30:00Z); the last day unless given
-          traffic --follow             Each connection as it closes (or is denied), as a line of CSV, until Ctrl-C
-          capture <app> [--via <process>] [--for <time>] [--all-users] <file.pcap>
-                                       Record the traffic of an app’s new connections (the app by name or path) into a
-                                       pcap file Wireshark opens, until Ctrl-C or for a time (30s, 10m, 1h); - writes it
-                                       to the output. --via: only what that process does for the app. Other people’s
-                                       programs and macOS’s own need an administrator (or sudo)
-          syslog [--last <time>] [--stream]
-                                       GuardDog’s messages in macOS’s log: those of the last 10 minutes (or 30s, 1h,
-                                       1d), or with --stream, new ones as they come, until Ctrl-C
-          backup <file>                Save the rules, groups, blocklists, profiles and settings to a file
-          restore <file>               Replace them with a backup’s (asks for an administrator)
-          dns [log]                    How GuardDog’s DNS proxy is doing, or its latest lookups
-          help                         Show this help
-          --version                    Show guarddog’s version
-
-        The command works only when it’s turned on in GuardDog ▸ Settings ▸ Security. A change that needs an
-        administrator there asks for one; run guarddog with sudo to make it as one.
-
-        Exit status: 0 when it worked, 1 when it failed, 2 when it isn’t allowed or the command was given wrongly.
-
-        """
-
-    // MARK: Reading the arguments
-
-    /// Reads the arguments (without the tool's own name). `now` and `timeZone` are for the dates `traffic` takes.
-    public static func parse(_ arguments: [String], now: Date = Date(), timeZone: TimeZone = .current) throws -> GuardDogCommand {
-        guard let first = arguments.first else { throw CommandLineError(.misuse, "Give a command.", showsUsage: true) }
-        let rest = Array(arguments.dropFirst())
-        if ["help", "--help", "-h"].contains(first) || rest.contains(where: { $0 == "--help" || $0 == "-h" }) { return .help }
-        switch first {
-        case "--version", "version":
-            try noMore(rest, after: first)
-            return .version
-        case "status":
-            try noMore(rest, after: first)
-            return .status
-        case "mode":
-            guard let value = rest.first else { return .mode(nil) }
-            try noMore(rest.dropFirst(), after: "mode \(value)")
-            guard let mode = mode(named: value) else { throw misuse("The mode is ask, allow or deny, not “\(value)”.") }
-            return .mode(mode)
-        case "filter":
-            return .filter(try switchChange(rest))
-        case "profile":
-            guard let value = rest.first else { return .profile(.show) }
-            if rest.count == 1, value == "list" { return .profile(.list) }
-            if rest.count == 1, value == "none" { return .profile(.allOff) }
-            // A name with spaces can be given in quotes or not.
-            let name = rest.joined(separator: " ").trimmingCharacters(in: .whitespaces)
-            guard !name.isEmpty else { throw misuse("Name the profile to turn on.") }
-            return .profile(.activate(name))
-        case "rules":
-            return .rules(try rulesAction(rest))
-        case "log":
-            var follow = false
-            for argument in rest {
-                guard argument == "--follow" || argument == "-f" else { throw misuse("“log” doesn’t take “\(argument)”. It takes --follow.") }
-                follow = true
-            }
-            return .log(follow: follow)
-        case "traffic":
-            if rest.contains("--follow") || rest.contains("-f") {
-                for argument in rest where !["--follow", "-f", "--csv"].contains(argument) {
-                    throw misuse("“traffic --follow” doesn’t take “\(argument)”: it writes each connection as it closes, from now on.")
-                }
-                return .trafficFollow
-            }
-            return .traffic(try trafficInterval(rest, now: now, timeZone: timeZone))
-        case "backup", "restore":
-            guard let file = rest.first else { throw misuse("Name the file: guarddog \(first) <file>.") }
-            try noMore(rest.dropFirst(), after: "\(first) \(file)")
-            return first == "backup" ? .backup(file) : .restore(file)
-        case "dns":
-            switch rest.first {
-            case nil, "status":
-                try noMore(rest.dropFirst(), after: "dns")
-                return .dns(log: false)
-            case "log":
-                try noMore(rest.dropFirst(), after: "dns log")
-                return .dns(log: true)
-            case let other?:
-                throw misuse("“dns” takes nothing, or log, not “\(other)”.")
-            }
-        case "settings":
-            return .settings(try settingsAction(rest))
-        case "groups", "blocklists":
-            return try libraryCommand(first, rest)
-        case "alerts":
-            try noMore(rest, after: first)
-            return .alerts
-        case "answer":
-            return .answer(try alertChoice(rest))
-        case "syslog":
-            return .syslog(try systemLogRequest(rest))
-        case "capture":
-            return .capture(try captureCommand(rest))
-        default:
-            throw misuse("“\(first)” isn’t a guarddog command. Run “guarddog help” to see them.")
-        }
-    }
+    // MARK: Words and dates
 
     /// The mode a word names: ask, allow or deny.
     public static func mode(named word: String) -> FilterMode? {
@@ -370,95 +84,6 @@ public enum CommandLineTool {
         return nil
     }
 
-    static func misuse(_ message: String) -> CommandLineError { CommandLineError(.misuse, message) }
-
-    static func noMore(_ rest: some Collection<String>, after words: String) throws {
-        if let extra = rest.first { throw misuse("“\(words)” doesn’t take “\(extra)”.") }
-    }
-
-    private static func switchChange(_ rest: [String]) throws -> GuardDogCommand.SwitchChange? {
-        guard let value = rest.first else { return nil }
-        switch value.lowercased() {
-        case "on":
-            try noMore(rest.dropFirst(), after: "filter on")
-            return .on
-        case "off":
-            try noMore(rest.dropFirst(), after: "filter off")
-            return .off
-        case "off-for":
-            guard rest.count >= 2 else { throw misuse("Say for how many minutes: guarddog filter off-for <minutes>.") }
-            try noMore(rest.dropFirst(2), after: "filter off-for \(rest[1])")
-            guard let minutes = Int(rest[1]), (1...longestPause).contains(minutes) else {
-                throw misuse("The minutes are a whole number from 1 to \(longestPause) (a week), not “\(rest[1])”.")
-            }
-            return .offFor(minutes: minutes)
-        default:
-            throw misuse("The filter is switched on, off or off-for <minutes>, not “\(value)”.")
-        }
-    }
-
-    private static func rulesAction(_ rest: [String]) throws -> GuardDogCommand.RulesAction {
-        switch rest.first ?? "list" {
-        case "list":
-            try noMore(rest.dropFirst(), after: "rules list")
-            return .list
-        case "export":
-            let file = rest.dropFirst().first
-            try noMore(rest.dropFirst(2), after: "rules export \(file ?? "")")
-            return .export(file == "-" ? nil : file)
-        case "import":
-            guard rest.count >= 2 else { throw misuse("Name the rule file: guarddog rules import <file>.") }
-            try noMore(rest.dropFirst(2), after: "rules import \(rest[1])")
-            return .import(rest[1])
-        case "update-app-groups":
-            var kinds: [InstalledApps.Kind] = []
-            for argument in rest.dropFirst() {
-                let kind: InstalledApps.Kind
-                switch argument {
-                case "--apple-apps", "-a": kind = .apple
-                case "--third-party-apps", "-t": kind = .thirdParty
-                default:
-                    throw misuse("“rules update-app-groups” takes --apple-apps (-a) and --third-party-apps (-t), not “\(argument)”.")
-                }
-                if !kinds.contains(kind) { kinds.append(kind) }
-            }
-            return .updateAppGroups(kinds)
-        case let other:
-            throw misuse("Rules are listed, exported, imported or added for the apps installed since (rules list, rules export, "
-                + "rules import, rules update-app-groups), not “\(other)”.")
-        }
-    }
-
-    private static func trafficInterval(_ rest: [String], now: Date, timeZone: TimeZone) throws -> DateInterval {
-        var csv = false
-        var from: Date?
-        var to: Date?
-        var index = 0
-        while index < rest.count {
-            let argument = rest[index]
-            switch argument {
-            case "--csv":
-                csv = true
-            case "--from", "--to":
-                guard index + 1 < rest.count else { throw misuse("Give \(argument) a date, such as 2026-12-01 or 2026-12-01T09:30:00Z.") }
-                let text = rest[index + 1]
-                guard let date = parseDate(text, timeZone: timeZone) else {
-                    throw misuse("“\(text)” isn’t a date guarddog can read. Give one in ISO 8601, such as 2026-12-01 or 2026-12-01T09:30:00Z.")
-                }
-                if argument == "--from" { from = date } else { to = date }
-                index += 1
-            default:
-                throw misuse("“traffic” doesn’t take “\(argument)”.")
-            }
-            index += 1
-        }
-        guard csv else { throw misuse("guarddog traffic writes CSV: add --csv.") }
-        let end = to ?? now
-        let start = from ?? end.addingTimeInterval(-recentSpan)
-        guard start < end else { throw misuse("The start (--from) has to be before the end (--to).") }
-        return DateInterval(start: start, end: end)
-    }
-
     // MARK: Changes
 
     /// The settings with the mode changed, and the mode marked as chosen.
@@ -467,26 +92,6 @@ public enum CommandLineTool {
         settings.mode = mode
         settings.hasChosenMode = true
         return settings
-    }
-
-    /// The filter switch a change asks for.
-    public static func filterSwitch(_ change: GuardDogCommand.SwitchChange, now: Date = Date()) -> FilterSwitch {
-        switch change {
-        case .on: .on
-        case .off: .off
-        case let .offFor(minutes): .offUntil(now.addingTimeInterval(Double(minutes) * 60))
-        }
-    }
-
-    /// The profile with a name: the one named exactly so, else the one named so apart from capitals and accents.
-    public static func profile(named name: String, in library: RuleLibrary) throws -> Profile {
-        if let exact = library.profiles.first(where: { $0.name == name }) { return exact }
-        let close = library.profiles.filter { $0.name.compare(name, options: [.caseInsensitive, .diacriticInsensitive]) == .orderedSame }
-        if close.count == 1 { return close[0] }
-        if close.count > 1 { throw CommandLineError(.failure, "More than one profile is named “\(name)”. Give its name exactly.") }
-        guard !library.profiles.isEmpty else { throw CommandLineError(.failure, "There’s no profile named “\(name)”: there are no profiles.") }
-        let names = library.profiles.map { "“\($0.name)”" }
-        throw CommandLineError(.failure, "There’s no profile named “\(name)”. The profiles are \(list(names)).")
     }
 
     /// The rules `rules export` writes: the person's own, not those that come with GuardDog or with a subscribed group.
@@ -502,44 +107,7 @@ public enum CommandLineTool {
         return ((path as NSString).lastPathComponent as NSString).deletingPathExtension
     }
 
-    /// What `rules import` asks of the filter, as the app's Import Rules does when nothing in it is changed: a new
-    /// local group, and the file's rules filed in it as new rules that apply in every profile, with deny rules for the
-    /// hosts, domains and addresses it lists. Rules about the same connections as one before them are left out.
-    public static func importChanges(_ file: RuleFile, groupName: String, now: Date = Date()) -> RuleChanges {
-        let lists: [RemoteMatch] = [
-            file.deniedHosts.isEmpty ? nil : .hosts(file.deniedHosts),
-            file.deniedDomains.isEmpty ? nil : .domains(file.deniedDomains),
-            file.deniedAddresses.isEmpty ? nil : .addresses(file.deniedAddresses),
-        ].compactMap { $0 }
-        let group = RuleGroup(name: groupName.trimmingCharacters(in: .whitespaces), notes: file.description, created: now)
-        let rules = (file.rules + lists.map { Rule(process: .any, direction: .outgoing, remote: $0, action: .deny, origin: .imported, created: now) })
-            .map { rule in
-                var rule = rule
-                rule.groupID = group.id
-                rule.profileID = nil
-                return rule
-            }
-        var changes = RuleMerge.merge(existing: [], imported: rules, policy: .preferExisting)
-        changes.groups = [group]
-        return changes
-    }
-
     // MARK: Writing out
-
-    /// What `status` prints.
-    public static func statusText(_ status: FilterStatus, settings: FilterSettings, library: RuleLibrary, now: Date = Date(),
-                                  timeZone: TimeZone = .current) -> String {
-        let dns = status.dns?.title ?? (settings.dns.isOn ? "On" : "Off")
-        return table([
-            ("Version", "\(status.version) (\(status.build))"),
-            ("Running since", "\(timestamp(status.startedAt, seconds: false, timeZone: timeZone)) (\(duration(now.timeIntervalSince(status.startedAt))))"),
-            ("Connections", "\(number(status.connectionsSeen)) seen, \(number(status.connectionsDenied)) denied"),
-            ("Mode", settings.mode.title),
-            ("Filter", switchSummary(settings.filterSwitch, now: now, timeZone: timeZone)),
-            ("Profile", library.profile(settings.activeProfileID)?.name ?? "None"),
-            ("DNS proxy", dns),
-        ])
-    }
 
     /// The mode, and what it does.
     public static func modeText(_ mode: FilterMode) -> String { "\(mode.title): \(mode.explanation)" }
@@ -565,37 +133,6 @@ public enum CommandLineTool {
     /// What `profile` prints.
     public static func activeProfileText(_ library: RuleLibrary, active: UUID?) -> String {
         library.profile(active).map { "\($0.name) is on." } ?? "No profile is on."
-    }
-
-    /// What `profile list` prints: the profiles, the one that's on marked with a star.
-    public static func profileList(_ library: RuleLibrary, active: UUID?) -> String {
-        guard !library.profiles.isEmpty else { return "There are no profiles." }
-        return library.profiles.map { profile in
-            (profile.id == active ? "* " : "  ") + profile.name + (profile.mode.map { "  (mode: \($0.title))" } ?? "")
-        }.joined(separator: "\n")
-    }
-
-    /// A rule as `rules list` prints it: what it does, then its group, its profile, how long it lasts, and whether it's
-    /// off or waits for review.
-    public static func ruleLine(_ rule: Rule, library: RuleLibrary, timeZone: TimeZone = .current) -> String {
-        var notes: [String] = []
-        if let group = library.group(rule.groupID) { notes.append("group \(group.name)") }
-        if let profile = library.profile(rule.profileID) { notes.append("in \(profile.name)") }
-        switch rule.lifetime {
-        case .forever: break
-        case let .until(end): notes.append("until \(timestamp(end, seconds: false, timeZone: timeZone))")
-        case .untilQuit: notes.append("until the app quits")
-        case .untilLogout: notes.append("until logout")
-        case .untilRestart: notes.append("until restart")
-        }
-        if !rule.isEnabled { notes.append("off") }
-        if rule.needsReview { notes.append("to review") }
-        return notes.isEmpty ? rule.sentence : "\(rule.sentence)  [\(notes.joined(separator: ", "))]"
-    }
-
-    /// What `rules list` prints.
-    public static func rulesText(_ rules: [Rule], library: RuleLibrary, timeZone: TimeZone = .current) -> String {
-        rules.isEmpty ? "There are no rules." : rules.map { ruleLine($0, library: library, timeZone: timeZone) }.joined(separator: "\n")
     }
 
     /// What `rules import` prints: the rules added, and what the file had that couldn't be read.
@@ -679,30 +216,6 @@ public enum CommandLineTool {
         return needsQuotes ? "\"" + text.replacingOccurrences(of: "\"", with: "\"\"") + "\"" : text
     }
 
-    /// What `dns` prints.
-    public static func dnsStatusText(_ report: DNSStatusReport, now: Date = Date(), timeZone: TimeZone = .current) -> String {
-        var rows = [("DNS proxy", report.state.title)]
-        guard report.isRunning else { return table(rows) }
-        if let started = report.startedAt {
-            rows.append(("Running since", "\(timestamp(started, seconds: false, timeZone: timeZone)) (\(duration(now.timeIntervalSince(started))))"))
-        }
-        if report.servers.isEmpty { rows.append(("Servers", "The network’s own")) }
-        for (index, item) in report.servers.enumerated() {
-            var facts = ["\(count(item.health.successes, "answer")), \(count(item.health.failures, "failure"))"]
-            if let average = item.health.averageMilliseconds { facts.append("\(milliseconds(average)) on average") }
-            if item.health.isDemoted(at: now) { facts.append("asked last for now") }
-            rows.append((index == 0 ? "Servers" : "", "\(item.server.title): \(facts.joined(separator: ", "))"))
-        }
-        rows.append(("Lookups", "\(number(report.lookups)) since it started: \(number(report.blocked)) blocked, \(number(report.failed)) failed, "
-                     + "\(number(report.fellBack)) sent to the network’s servers"))
-        var recent = count(report.recentLookups, "lookup")
-        if let rate = report.recentSuccessRate { recent += ", \(Int((rate * 100).rounded()))% answered" }
-        if let average = report.averageMilliseconds { recent += ", \(milliseconds(average)) on average" }
-        rows.append(("Last 5 minutes", recent))
-        if !report.networkServers.isEmpty { rows.append(("Network’s servers", report.networkServers.joined(separator: ", "))) }
-        return table(rows)
-    }
-
     /// A lookup as `dns log` prints it: when, for which app, the name and record type, the answer, who answered (and
     /// whether in the clear), and how long it took.
     public static func dnsLogLine(_ entry: DNSLogEntry, timeZone: TimeZone = .current) -> String {
@@ -718,18 +231,6 @@ public enum CommandLineTool {
             if let time = entry.milliseconds { fields.append(milliseconds(time)) }
         }
         return fields.joined(separator: "  ")
-    }
-
-    /// What `dns log` prints: the lookups oldest first.
-    public static func dnsLogText(_ entries: [DNSLogEntry], timeZone: TimeZone = .current) -> String {
-        entries.sorted { $0.date < $1.date }.map { dnsLogLine($0, timeZone: timeZone) }.joined(separator: "\n")
-    }
-
-    /// What `--version` prints: "guarddog 1.0.0 (3)", from the tool's own Info.plist.
-    public static func versionText(_ info: [String: Any]?) -> String {
-        let version = info?["CFBundleShortVersionString"] as? String ?? "(unknown version)"
-        let build = (info?["CFBundleVersion"] as? String).map { " (\($0))" } ?? ""
-        return "guarddog \(version)\(build)"
     }
 
     /// The app an executable is inside of: the nearest folder above it whose name ends in ".app". Nil when there's none.

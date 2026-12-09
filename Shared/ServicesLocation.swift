@@ -14,10 +14,11 @@ enum ServicesLocation {
         case notAllowed
     }
 
-    private static let placeKey = "ServicesLocation"
-    private static let notAllowedKey = "ServicesLocationNotAllowed"
-    /// Posted (with no details: the sandbox drops them) when GuardDog Helper finds a place, or can't.
-    static let changedNotification = Notification.Name("com.pugglesoft.GuardDog.ServicesLocationChanged")
+    private static let placeKey = LocationServicesPlace.key
+    private static let notAllowedKey = LocationServicesPlace.notAllowedKey
+    /// Posted (with no details: the sandbox drops them) when GuardDog Helper finds a place, or can't, or it's forgotten
+    /// (`guarddog settings` forgets it too).
+    static let changedNotification = LocationServicesPlace.changedNotification
 
     static func load(from defaults: UserDefaults = HelperPreferences.sharedDefaults) -> Standing {
         if let place = (defaults.array(forKey: placeKey) as? [Double]).flatMap(CoarseLocation.init) { return .located(place) }

@@ -92,7 +92,7 @@ struct SecuritySettingsPane: View {
             } header: {
                 Text("Command Line")
             } footer: {
-                Text("guarddog shows the status, the log and the traffic, switches the mode and profiles, answers alerts, changes settings, captures an app’s traffic, and imports, exports and backs up rules, in Terminal and in scripts. GuardDog can’t put it where Terminal finds it by itself, hence the command. With this off, guarddog works only with sudo.")
+                Text("guarddog does in Terminal what GuardDog does in its windows: it shows the status, connections, traffic, the log and DNS, and changes the mode, rules, alerts, profiles, blocklists and every setting. guarddog help lists its commands, and --json writes JSON for scripts. GuardDog can’t put it where Terminal finds it by itself, hence the command. With this off, guarddog works only with sudo.")
                     .font(.gd(11.5))
                     .foregroundStyle(.secondary)
             }

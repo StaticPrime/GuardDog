@@ -50,6 +50,10 @@ final class AppModel {
         monitor.order = settings.order
         monitor.grouping = settings.grouping
         monitor.showsLocalNetwork = settings.showsLocalNetwork
+        // Changed with `guarddog settings`, it moves the filter bar's switch too, as Settings ▸ Monitor does.
+        settings.preferencesChangedElsewhere = { [weak self] old, new in
+            if old.showsLocalNetwork != new.showsLocalNetwork { self?.monitor.showsLocalNetwork = new.showsLocalNetwork }
+        }
         monitor.needsReview = { [weak state] id in state?.rule(id)?.needsReview == true }
         // GuardDog Helper shows the New Network alert; while it's turned off, the app does.
         state.onNotice = { [weak self] notice in
