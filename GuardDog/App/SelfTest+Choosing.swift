@@ -48,7 +48,8 @@ extension SelfTest {
               backToOne && none && header().chosenText == nil, "\(monitor.selections)")
 
         // The rows between (⇧-click).
-        outline.selectRowIndexes(IndexSet(appRows()[0]...appRows()[2]), byExtendingSelection: false)
+        // (The apps' rows: macOS's row may sit between them, and chooses its programs.)
+        outline.selectRowIndexes(IndexSet(appRows()[0...2]), byExtendingSelection: false)
         let between = await waitFor { monitor.selections.count == 3 }
         check("the rows between chosen, as ⇧-click chooses them: the Monitor has all three", between, "\(monitor.selections.count) chosen")
 

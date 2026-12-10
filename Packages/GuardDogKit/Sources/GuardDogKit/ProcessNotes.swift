@@ -21,7 +21,7 @@ public enum ProcessNotes {
         case .appStore:
             guard let signingID = identity.signingID, let app = appStoreNotes[signingID], identity.teamID == app.team else { return nil }
             return app.note
-        case .developerID, .development, .adHoc, .unsigned, .invalid:
+        case .developerID, .development, .adHoc, .unsigned, .invalid, .unchecked:
             return nil
         }
     }

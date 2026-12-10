@@ -111,6 +111,15 @@ final class MainWindowController: NSWindowController, NSWindowDelegate, NSToolba
         (window?.toolbar?.items.first { $0.itemIdentifier == ToolbarItem.search } as? NSSearchToolbarItem)?.searchField
     }
 
+    /// The search field over the Map view's list, once the Map view has been shown.
+    var mapSearchBar: MapSearchBar? {
+        func find(_ view: NSView) -> MapSearchBar? {
+            if let bar = view as? MapSearchBar { return bar }
+            return view.subviews.lazy.compactMap(find).first
+        }
+        return content.mapSplit?.arrangedSubviews.first.flatMap(find)
+    }
+
     /// Whether the window keeps its size, its panes' widths, its toolbar and its columns from one run to the next: always,
     /// except in a self-test or a snapshot, which start from the same layout each time and leave the person's alone.
     static var remembersLayout: Bool {
@@ -340,17 +349,33 @@ final class MainWindowController: NSWindowController, NSWindowDelegate, NSToolba
         app.monitor.sidebar.isRules ? [] : app.monitor.selections
     }
 
+    /// What Allow and Deny decide: every row chosen; with macOS's row chosen, the programs a decision for the whole row
+    /// covers, as its control and its menus do (`MonitorModel.macOSDecided`).
+    private var decidingSelections: [MonitorSelection] {
+        let selections = monitorSelections
+        guard !app.monitor.sidebar.isRules, app.monitor.choosesMacOS else { return selections }
+        let decided = Set(app.monitor.macOSDecided(selections.compactMap(\.app)))
+        return selections.filter { $0.app.map(decided.contains) ?? false }
+    }
+
     /// Connection ▸ Allow (⌥⌘A) and the toolbar's Allow.
-    @objc func allowSelection(_ sender: Any?) { actions.decide(monitorSelections, .allow) }
-    /// Connection ▸ Deny (⌥⌘D) and the toolbar's Deny.
-    @objc func denySelection(_ sender: Any?) { actions.decide(monitorSelections, .deny) }
-    @objc func allowSelectionForAWhile(_ sender: Any?) { actions.decide(monitorSelections, .allow, duration: 300) }
-    @objc func denySelectionForAWhile(_ sender: Any?) { actions.decide(monitorSelections, .deny, duration: 300) }
+    @objc func allowSelection(_ sender: Any?) { actions.decide(decidingSelections, .allow) }
+    /// Connection ▸ Deny (⌥⌘D) and the toolbar's Deny. With macOS's row chosen, each of the Deny commands asks first.
+    @objc func denySelection(_ sender: Any?) { denying { $0.decide($1, .deny) } }
+    @objc func allowSelectionForAWhile(_ sender: Any?) { actions.decide(decidingSelections, .allow, duration: 300) }
+    @objc func denySelectionForAWhile(_ sender: Any?) { denying { $0.decide($1, .deny, duration: 300) } }
     /// Connection ▸ Allow and Deny for 1 Hour and Until Logout, as the list's context menu has them.
-    @objc func allowSelectionForAnHour(_ sender: Any?) { actions.decide(monitorSelections, .allow, duration: 3_600) }
-    @objc func denySelectionForAnHour(_ sender: Any?) { actions.decide(monitorSelections, .deny, duration: 3_600) }
-    @objc func allowSelectionUntilLogout(_ sender: Any?) { actions.decideUntilLogout(monitorSelections, .allow) }
-    @objc func denySelectionUntilLogout(_ sender: Any?) { actions.decideUntilLogout(monitorSelections, .deny) }
+    @objc func allowSelectionForAnHour(_ sender: Any?) { actions.decide(decidingSelections, .allow, duration: 3_600) }
+    @objc func denySelectionForAnHour(_ sender: Any?) { denying { $0.decide($1, .deny, duration: 3_600) } }
+    @objc func allowSelectionUntilLogout(_ sender: Any?) { actions.decideUntilLogout(decidingSelections, .allow) }
+    @objc func denySelectionUntilLogout(_ sender: Any?) { denying { $0.decideUntilLogout($1, .deny) } }
+
+    /// Denies what's chosen: with macOS's row chosen (the programs a decision for it covers), after asking.
+    private func denying(_ deny: @escaping (RuleActions, [MonitorSelection]) -> Void) {
+        let selections = decidingSelections, actions = actions
+        guard !app.monitor.sidebar.isRules, app.monitor.choosesMacOS else { return deny(actions, selections) }
+        MacOSRow.confirmDenying(actions: actions) { deny(actions, selections) }
+    }
 
     /// The row chosen in the list, for Connection ▸ Copy and Show in Finder.
     private var selectedNode: TrafficNode? { monitorSelection.flatMap { app.monitor.node(for: $0) } }
@@ -645,8 +670,10 @@ final class MainWindowController: NSWindowController, NSWindowDelegate, NSToolba
         inspectorItem.animator().isCollapsed.toggle()
     }
 
-    /// Edit ▸ Find (⌘F): the toolbar's search field.
+    /// Edit ▸ Find (⌘F): the search field over the list while the Map view shows, else the toolbar's. Both edit the same
+    /// search.
     @objc func focusSearch(_ sender: Any?) {
+        if content.layoutShown == .map, mapSearchBar?.focus() == true { return }
         guard let item = window?.toolbar?.items.first(where: { $0.itemIdentifier == ToolbarItem.search }) as? NSSearchToolbarItem else { return }
         item.beginSearchInteraction()
     }
@@ -680,7 +707,7 @@ final class MainWindowController: NSWindowController, NSWindowDelegate, NSToolba
         case #selector(allowSelection(_:)), #selector(denySelection(_:)), #selector(allowSelectionForAWhile(_:)), #selector(denySelectionForAWhile(_:)),
              #selector(allowSelectionForAnHour(_:)), #selector(denySelectionForAnHour(_:)), #selector(allowSelectionUntilLogout(_:)),
              #selector(denySelectionUntilLogout(_:)):
-            return running && !actions.rules(for: monitorSelections, action: .allow, duration: nil).isEmpty
+            return running && !actions.rules(for: decidingSelections, action: .allow, duration: nil).isEmpty
         case #selector(copySelectionDomain(_:)):
             return selectedDomain != nil
         case #selector(copySelectionAddresses(_:)):

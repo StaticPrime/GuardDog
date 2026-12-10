@@ -19,6 +19,8 @@ final class MapPanelCell: NSTableCellView {
     /// What a row shows.
     struct Content {
         var title: String
+        /// A few words after the name, smaller: how many programs macOS's row has.
+        var detail: String? = nil
         var isHost: Bool
         var monospaced: Bool
         var image: NSImage?
@@ -36,6 +38,8 @@ final class MapPanelCell: NSTableCellView {
         var flipAction: RuleAction
         var allowLabel: String
         var denyLabel: String
+        /// What the control shows, in words, when the state's own don't fit the row.
+        var toggleExplanation: String? = nil
     }
 
     private let icon = NSImageView()
@@ -112,10 +116,20 @@ final class MapPanelCell: NSTableCellView {
     required init?(coder: NSCoder) { fatalError("init(coder:) is not supported") }
 
     func configure(_ content: Content) {
-        title.stringValue = content.title
-        title.font = content.monospaced ? Theme.codeFont(11.5) : .systemFont(ofSize: content.isHost ? 12 : 12.5, weight: content.isHost ? .regular : .medium)
+        let titleFont = content.monospaced ? Theme.codeFont(11.5) : NSFont.systemFont(ofSize: content.isHost ? 12 : 12.5, weight: content.isHost ? .regular : .medium)
+        title.font = titleFont
         title.textColor = .labelColor
         title.lineBreakMode = content.isHost ? .byTruncatingMiddle : .byTruncatingTail
+        if let detail = content.detail {
+            let paragraph = NSMutableParagraphStyle()
+            paragraph.lineBreakMode = .byTruncatingTail
+            let text = NSMutableAttributedString(string: content.title, attributes: [.font: titleFont, .foregroundColor: NSColor.labelColor, .paragraphStyle: paragraph])
+            text.append(NSAttributedString(string: "  " + detail, attributes: [.font: NSFont.systemFont(ofSize: 10.5), .foregroundColor: NSColor.secondaryLabelColor,
+                                                                              .paragraphStyle: paragraph]))
+            title.attributedStringValue = text
+        } else {
+            title.stringValue = content.title
+        }
         icon.image = content.image
         icon.contentTintColor = content.image?.isTemplate == true ? .secondaryLabelColor : nil
         iconSize?.constant = content.isHost ? 14 : 18
@@ -132,9 +146,10 @@ final class MapPanelCell: NSTableCellView {
         figures.attributedStringValue = figureText
         figures.toolTip = content.traffic
         toggle.configure(content.toggle, canDecide: content.canDecide, flipAction: content.flipAction, allowLabel: content.allowLabel,
-                         denyLabel: content.denyLabel)
-        // The row, as VoiceOver reads it; the control is its own element, saying what it does.
-        spoken = ([content.title] + content.badges.map(\.spoken) + [content.traffic, content.toggle.title]).joined(separator: ", ")
+                         denyLabel: content.denyLabel, explanation: content.toggleExplanation)
+        // The row, as VoiceOver reads it ("macOS, 12 programs, …"); the control is its own element, saying what it does.
+        spoken = ([content.title] + [content.detail].compactMap { $0 } + content.badges.map(\.spoken) + [content.traffic, content.toggle.title])
+            .joined(separator: ", ")
         setAccessibilityLabel(spoken)
     }
 

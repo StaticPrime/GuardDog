@@ -10,7 +10,9 @@ enum KeyboardShortcutsSheet {
         ("Connections", [
             ("Show the map, with the apps beside it", "⌃⌘1"), ("Show the details: the chart, the list and the log", "⌃⌘2"),
             ("Show the statistics", "⌃⌘3"),
-            ("Search apps, hosts, addresses and rules", "⌘F"), ("Open or close an app’s hosts", "→ / ←, or double-click"),
+            ("Search apps, hosts, addresses and rules (in the Map view, the field over the list)", "⌘F"),
+            ("Clear the Map view’s search field, then go to its list", "Esc"), ("Go from the Map view’s search field to its list", "↓ or Return"),
+            ("Open or close an app’s hosts", "→ / ←, or double-click"),
             ("Add a row to those chosen, or take it away", "⌘-click"), ("Choose the rows between", "⇧-click"),
             ("Copy the chosen rows’ names", "⌘C"), ("Allow the chosen rows", "⌥⌘A"),
             ("Deny the chosen rows", "⌥⌘D"), ("Show the rules for the chosen app", "⌘R"),

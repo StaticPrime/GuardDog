@@ -38,6 +38,9 @@ extension SelfTest {
         defer { try? FileManager.default.removeItem(at: folder) }
         let file = folder.appendingPathComponent("Safari Traffic.pcap")
         let session = captures.start(safari.identity, url: file, app: app)
+        // The capture may hold what Safari sent unencrypted: no one else signed in to the Mac may read it.
+        check("a capture's file is its owner's alone (0600) from the start", Self.permissions(file) == 0o600,
+              Self.permissions(file).map { String($0, radix: 8) } ?? "no file")
         let panel = captures.panel(for: session.id)
         check("a capture shows its window, floating over the other windows", panel?.isVisible == true && panel?.level == .floating
               && panel?.identifier?.rawValue == "GuardDogCapture")
@@ -80,7 +83,12 @@ extension SelfTest {
             return
         }
         let systemFile = folder.appendingPathComponent("System Traffic.pcap")
+        // Saved over a file anyone could read: the file is made again, owner-only, without what it had.
+        FileManager.default.createFile(atPath: systemFile.path, contents: Data("an older file".utf8), attributes: [.posixPermissions: 0o644])
         let other = captures.start(system, url: systemFile, app: app)
+        check("a capture saved over a file anyone could read makes it its owner's alone, and empty but for the header",
+              Self.permissions(systemFile) == 0o600 && (try? Data(contentsOf: systemFile))?.range(of: Data("an older file".utf8)) == nil,
+              Self.permissions(systemFile).map { String($0, radix: 8) } ?? "no file")
         let started = await waitFor(5) { other.state == .capturing }
         check("capturing macOS's own programs asks an administrator first, saying why", started && administrator.asked == [CapturePolicy.prompt],
               administrator.asked.joined(separator: " | "))
@@ -98,6 +106,11 @@ extension SelfTest {
         check("without an administrator nothing is captured, and no file is left", failed && !FileManager.default.fileExists(atPath: refusedFile.path),
               "\(refused.state)")
         captures.panel(for: refused.id)?.close()
+    }
+
+    /// A file's permissions (0o600), or nil when there's no file.
+    private static func permissions(_ url: URL) -> Int? {
+        (try? FileManager.default.attributesOfItem(atPath: url.path)[.posixPermissions] as? NSNumber)?.map(\.intValue)
     }
 }
 #endif

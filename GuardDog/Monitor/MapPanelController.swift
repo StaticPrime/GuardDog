@@ -3,9 +3,10 @@ import GuardDogKit
 
 /// The list in the Map view's panel: the apps the Monitor lists (all of them, or the one it's focused on, as the search,
 /// the filters and the places chosen on the map leave them), each opening to its hosts, with their traffic and an
-/// allow-or-deny control. Rows are kept by id; twice a second only the rows on screen are drawn again, unless the rows
-/// themselves changed. Several rows can be chosen (⇧-click for the rows between, ⌘-click to add or take away one): the
-/// Monitor shows what they cover together, and with none chosen, everything.
+/// allow-or-deny control. macOS's own background programs are listed together under a macOS row, which sums them up and
+/// whose control acts on all of them. Rows are kept by id; twice a second only the rows on screen are drawn again,
+/// unless the rows themselves changed. Several rows can be chosen (⇧-click for the rows between, ⌘-click to add or take
+/// away one): the Monitor shows what they cover together, and with none chosen, everything.
 final class MapPanelController: NSObject, NSOutlineViewDataSource, NSOutlineViewDelegate {
     let app: AppModel
     let options: MapPanelOptions
@@ -14,13 +15,13 @@ final class MapPanelController: NSObject, NSOutlineViewDataSource, NSOutlineView
 
     private var monitor: MonitorModel { app.monitor }
     private var state: FilterState { app.state }
-    /// The apps listed, in order, each with its hosts.
+    /// The apps listed, in order, each with its hosts, and macOS's row among them, with its programs.
     private(set) var rows: [MapPanelRow] = []
     private var rowsByID: [String: MapPanelRow] = [:]
     /// The rows that were dropped at the last reload, kept a while longer: the outline doesn't keep its items, and may
     /// still point at them until it has reloaded and the run loop has turned.
     private var retired: [MapPanelRow] = []
-    /// The rows' ids in order, each app's hosts after it: when it changes, the outline reloads; otherwise only the
+    /// The rows' ids in order, each row's children after it: when it changes, the outline reloads; otherwise only the
     /// rows on screen are drawn again.
     private var shape: [String] = []
     private var isSyncing = false
@@ -88,7 +89,7 @@ final class MapPanelController: NSObject, NSOutlineViewDataSource, NSOutlineView
         }, changed: { $0.reload() })
         // What's chosen elsewhere (Details, the map, a link), chosen here too; what the list itself chose needs nothing.
         follow(self, read: { _ = $0.monitor.selections }, changed: { panel in
-            guard !panel.isSyncing, Set(panel.chosenRows.map(\.scope)) != Set(panel.monitor.selections) else { return }
+            guard !panel.isSyncing, Set(panel.chosenRows.flatMap(\.scopes)) != Set(panel.monitor.selections) else { return }
             panel.isSyncing = true
             panel.select(panel.monitor.selections, scroll: true)
             panel.isSyncing = false
@@ -99,6 +100,10 @@ final class MapPanelController: NSObject, NSOutlineViewDataSource, NSOutlineView
 
     /// The rows again: what's listed, what decides it and its traffic; what's open and chosen stays.
     func reload() {
+        // macOS's row chosen: programs new to it are chosen with it.
+        let macOSBefore = rowsByID[MapPanelRow.macOSID]
+        let macOSChosen = macOSBefore.map { outlineView.isRowSelected(outlineView.row(forItem: $0)) } ?? false
+        let programsBefore = Set(macOSBefore?.scopes ?? [])
         var alive: [String: MapPanelRow] = [:]
         func row(_ id: String, _ kind: MapPanelRow.Kind) -> MapPanelRow {
             let row = rowsByID[id] ?? MapPanelRow(id: id, kind: kind)
@@ -107,6 +112,8 @@ final class MapPanelController: NSObject, NSOutlineViewDataSource, NSOutlineView
             return row
         }
         var listed: [MapPanelRow] = []
+        var appRows: [MapPanelRow] = []
+        var programs: [(row: MapPanelRow, summary: AppSummary)] = []
         var hosts: [HostSummary] = []
         for summary in sortedApps(monitor.apps) {
             let appRow = row("a:" + summary.id, .app(summary))
@@ -118,10 +125,21 @@ final class MapPanelController: NSObject, NSOutlineViewDataSource, NSOutlineView
                 hostRow.parent = appRow
                 return hostRow
             }
-            listed.append(appRow)
+            appRows.append(appRow)
+            if monitor.isUnderMacOS(summary.id) { programs.append((appRow, summary)) } else { listed.append(appRow) }
+        }
+        // macOS's background programs, under a row of their own that sorts among the apps.
+        var macOSRow: MapPanelRow?
+        if !programs.isEmpty {
+            let group = row(MapPanelRow.macOSID, .macOS(MacOSSummary(programs.map(\.summary))))
+            group.parent = nil
+            group.children = programs.map(\.row)
+            for program in group.children { program.parent = group }
+            listed.insert(group, at: listed.firstIndex { precedes(group, $0) } ?? listed.count)
+            macOSRow = group
         }
         let states = standings.states(for: hosts, monitor: monitor, state: state)
-        for appRow in listed {
+        for appRow in appRows {
             let identity = monitor.identity(appRow.appKey)
             let decidable = identity.map { !$0.isUnknown } ?? false
             for child in appRow.children {
@@ -133,13 +151,27 @@ final class MapPanelController: NSObject, NSOutlineViewDataSource, NSOutlineView
             appRow.canDecide = decidable
             appRow.flipAction = flipAction(for: appRow)
         }
+        if let macOSRow {
+            // Its programs' states together; it acts on those it can (not one listed only for macOS's DNS lookups, which
+            // are always allowed). A press allows when that would allow any of them, as their own controls would.
+            let deciding = self.deciding(macOSRow)
+            macOSRow.toggle = RuleToggleState.combined(macOSRow.children.map(\.toggle))
+            macOSRow.canDecide = !deciding.isEmpty
+            macOSRow.flipAction = macOSRow.toggle.side != .allow && deciding.contains { $0.flipAction == .allow } ? .allow : .deny
+        }
         rows = listed
         retired = rowsByID.values.filter { alive[$0.id] == nil }
         rowsByID = alive
         workOutTraffic()
 
         isSyncing = true
-        let shape = listed.flatMap { [$0.id] + $0.children.map(\.id) }
+        if macOSChosen, let macOSRow {
+            // (Only while the Monitor still has every program it had: else something else was chosen in the meantime.)
+            let programs = macOSRow.scopes, selected = monitor.selections
+            let added = programs.filter { !programsBefore.contains($0) && !selected.contains($0) }
+            if !added.isEmpty, programs.filter(programsBefore.contains).allSatisfy(selected.contains) { monitor.selections += added }
+        }
+        let shape = Self.shape(listed)
         if shape != self.shape {
             self.shape = shape
             outlineView.reloadData()
@@ -160,6 +192,31 @@ final class MapPanelController: NSObject, NSOutlineViewDataSource, NSOutlineView
         }
         isSyncing = false
         flashNewDenials()
+    }
+
+    /// The rows' ids, in order, each row's children's after it: the same shape means the same rows in the same places.
+    private static func shape(_ rows: [MapPanelRow]) -> [String] {
+        var shape: [String] = []
+        func walk(_ row: MapPanelRow) {
+            shape.append(row.id)
+            row.children.forEach(walk)
+        }
+        rows.forEach(walk)
+        return shape
+    }
+
+    /// macOS's programs its control acts on: those a decision for the whole row covers in Details too
+    /// (`MonitorModel.macOSDecided`), so not one whose connections are only macOS's DNS lookups, always allowed.
+    func deciding(_ macOS: MapPanelRow) -> [MapPanelRow] {
+        let decided = Set(monitor.macOSDecided(macOS.children.map(\.appKey)))
+        return macOS.children.filter { decided.contains($0.appKey) }
+    }
+
+    /// Whether a row comes before another at the apps' level: the busiest first (or by name), as the apps are ordered.
+    private func precedes(_ a: MapPanelRow, _ b: MapPanelRow) -> Bool {
+        if options.order == .traffic, a.sent + a.received != b.sent + b.received { return a.sent + a.received > b.sent + b.received }
+        let order = MapPanelText.name(of: a, monitor: monitor).localizedStandardCompare(MapPanelText.name(of: b, monitor: monitor))
+        return order == .orderedSame ? a.id < b.id : order == .orderedAscending
     }
 
     /// What pressing an app's control does: allows what's denied or not decided, denies what's allowed. An app that's
@@ -187,7 +244,8 @@ final class MapPanelController: NSObject, NSOutlineViewDataSource, NSOutlineView
         }
     }
 
-    /// Each row's rate now (an app's is its hosts'), a bar a second for its meter, and what fills a meter.
+    /// Each row's rate now (an app's is its hosts', macOS's its programs'), a bar a second for its meter, and what fills a
+    /// meter.
     private func workOutTraffic() {
         let live = !monitor.showsHistory
         let now = Date()
@@ -205,7 +263,12 @@ final class MapPanelController: NSObject, NSOutlineViewDataSource, NSOutlineView
             }
         }
         var most = (apps: 1.0, hosts: 1.0, appTotals: 1.0, hostTotals: 1.0)
-        for appRow in rows {
+        func appLevel(_ row: MapPanelRow, _ rate: RateSample) {
+            keep(row, rate)
+            most.apps = max(most.apps, row.history.map { max($0.sent, $0.received) }.max() ?? 0)
+            most.appTotals = max(most.appTotals, Double(max(row.sent, row.received)))
+        }
+        func app(_ appRow: MapPanelRow) -> RateSample {
             var sum = RateSample.zero
             for child in appRow.children {
                 let rate = live ? monitor.rates[child.host?.id ?? ""].map { RateSample(sent: $0.sent, received: $0.received) } ?? .zero : .zero
@@ -215,9 +278,21 @@ final class MapPanelController: NSObject, NSOutlineViewDataSource, NSOutlineView
                 most.hosts = max(most.hosts, child.history.map { max($0.sent, $0.received) }.max() ?? 0)
                 most.hostTotals = max(most.hostTotals, Double(max(child.sent, child.received)))
             }
-            keep(appRow, sum)
-            most.apps = max(most.apps, appRow.history.map { max($0.sent, $0.received) }.max() ?? 0)
-            most.appTotals = max(most.appTotals, Double(max(appRow.sent, appRow.received)))
+            appLevel(appRow, sum)
+            return sum
+        }
+        for row in rows {
+            guard row.isMacOS else {
+                _ = app(row)
+                continue
+            }
+            var sum = RateSample.zero
+            for program in row.children {
+                let rate = app(program)
+                sum.sent += rate.sent
+                sum.received += rate.received
+            }
+            appLevel(row, sum)
         }
         scales = most
     }
@@ -256,8 +331,8 @@ final class MapPanelController: NSObject, NSOutlineViewDataSource, NSOutlineView
     func content(for row: MapPanelRow) -> MapPanelCell.Content {
         let live = !monitor.showsHistory
         let unit = app.settings.rateUnit
-        let rateScale = row.isApp ? scales.apps : scales.hosts
-        let totalScale = row.isApp ? scales.appTotals : scales.hostTotals
+        let rateScale = row.isAppLevel ? scales.apps : scales.hosts
+        let totalScale = row.isAppLevel ? scales.appTotals : scales.hostTotals
         let samples = live ? row.history.map { RateSample(sent: Self.share($0.sent, of: rateScale), received: Self.share($0.received, of: rateScale)) } : nil
         let totals = RateSample(sent: Self.share(Double(row.sent), of: totalScale), received: Self.share(Double(row.received), of: totalScale))
         let figures = live ? ("↑" + unit.string(row.rate.sent), "↓" + unit.string(row.rate.received))
@@ -269,16 +344,24 @@ final class MapPanelController: NSObject, NSOutlineViewDataSource, NSOutlineView
         case let .app(summary):
             image = AppIcons.icon(for: monitor.identity(summary.id) ?? summary.identity)
             monospaced = false
+        case .macOS:
+            image = MacOSRow.icon
+            monospaced = false
         case let .host(host):
             let symbol = host.direction == .incoming ? "arrow.down.left.circle" : (host.scope == .localNetwork ? "house" : "globe")
             image = NSImage(systemSymbolName: symbol, accessibilityDescription: nil)
             monospaced = IPAddress(host.name) != nil
         }
-        return MapPanelCell.Content(title: title, isHost: !row.isApp, monospaced: monospaced, image: image, badges: badges(for: row),
+        var detail: String?, explanation: String?
+        if case let .macOS(summary) = row.kind {
+            detail = MacOSRow.programs(summary.programs)
+            explanation = MacOSRow.explanation(row.toggle, programs: row.children.map(\.toggle))
+        }
+        return MapPanelCell.Content(title: title, detail: detail, isHost: row.host != nil, monospaced: monospaced, image: image, badges: badges(for: row),
                                     samples: samples, totals: totals, figures: figures,
                                     traffic: MapPanelText.traffic(row, live: live, unit: unit), toggle: row.toggle, canDecide: row.canDecide,
                                     flipAction: row.flipAction, allowLabel: MapPanelText.decision(.allow, row: row, monitor: monitor),
-                                    denyLabel: MapPanelText.decision(.deny, row: row, monitor: monitor))
+                                    denyLabel: MapPanelText.decision(.deny, row: row, monitor: monitor), toggleExplanation: explanation)
     }
 
     /// An app that's an extension, or whose developer explains its connections; a host a blocklist denies.
@@ -296,6 +379,8 @@ final class MapPanelController: NSObject, NSOutlineViewDataSource, NSOutlineView
                                                  help: "Its developer explains its connections: the inspector shows what they say.",
                                                  spoken: "Its developer explains its connections", menu: nil))
             }
+        case .macOS:
+            break
         case let .host(host):
             if row.toggle == .blocklisted, !host.verdicts.entries.isEmpty {
                 let entries = host.verdicts.entries
@@ -335,7 +420,7 @@ final class MapPanelController: NSObject, NSOutlineViewDataSource, NSOutlineView
     }
 
     func outlineView(_ outlineView: NSOutlineView, heightOfRowByItem item: Any) -> CGFloat {
-        (item as? MapPanelRow)?.isApp == true ? 28 : 24
+        (item as? MapPanelRow)?.isAppLevel == true ? 28 : 24
     }
 
     func outlineView(_ outlineView: NSOutlineView, rowViewForItem item: Any) -> NSTableRowView? {
@@ -359,7 +444,8 @@ final class MapPanelController: NSObject, NSOutlineViewDataSource, NSOutlineView
 
     func outlineViewSelectionDidChange(_ notification: Notification) {
         guard !isSyncing else { return }
-        let chosen = chosenRows.map(\.scope)
+        // macOS's row chooses its programs.
+        let chosen = Self.unique(chosenRows.flatMap(\.scopes))
         // Nothing the panel lists was chosen or let go (AppKit telling of rows that moved as an app opened, say): the
         // Monitor's choice stays as it is, with anything chosen that the panel has no row for.
         guard Set(chosen) != Set(monitor.selections.filter { row(for: $0) != nil }) else { return }
@@ -380,13 +466,26 @@ final class MapPanelController: NSObject, NSOutlineViewDataSource, NSOutlineView
 
     // MARK: Choosing
 
-    /// The rows for what's chosen in the Monitor (opening the apps of hosts chosen), leaving out what the panel has no row
-    /// for (a domain chosen in the Details list, say). `scroll`: the row just chosen is scrolled to, now or once it's
-    /// listed.
+    /// The rows for what's chosen in the Monitor (opening the rows above them), leaving out what the panel has no row for
+    /// (a domain chosen in the Details list, say). macOS's row is chosen when every one of its programs is, in place of
+    /// them. `scroll`: the row just chosen is scrolled to, now or once it's listed.
     private func select(_ selections: [MonitorSelection], scroll: Bool) {
-        let rows = selections.compactMap(row(for:))
+        var rows = selections.compactMap(row(for:))
+        if let macOS = rowsByID[MapPanelRow.macOSID], !macOS.children.isEmpty {
+            let wanted = Set(selections)
+            if macOS.children.allSatisfy({ wanted.contains($0.scope) }) {
+                rows.removeAll { $0.parent === macOS }
+                rows.append(macOS)
+            }
+        }
         for row in rows {
-            if let parent = row.parent, !outlineView.isItemExpanded(parent) { outlineView.expandItem(parent) }
+            var ancestors: [MapPanelRow] = []
+            var parent = row.parent
+            while let next = parent {
+                ancestors.insert(next, at: 0)
+                parent = next.parent
+            }
+            for ancestor in ancestors where !outlineView.isItemExpanded(ancestor) { outlineView.expandItem(ancestor) }
         }
         let indexes = IndexSet(rows.map { outlineView.row(forItem: $0) }.filter { $0 >= 0 })
         let before = outlineView.selectedRowIndexes
@@ -396,7 +495,7 @@ final class MapPanelController: NSObject, NSOutlineViewDataSource, NSOutlineView
         scrollsToChoice = indexes.isEmpty && selections.contains(where: Self.isListable)
     }
 
-    /// The panel's row for a selection: an app's or a host's.
+    /// The panel's row for a selection: an app's (under macOS's row or not) or a host's.
     func row(for selection: MonitorSelection) -> MapPanelRow? {
         guard Self.isListable(selection), let app = selection.app else { return nil }
         return rowsByID[selection.host.map { "h:" + $0 } ?? "a:" + app]
@@ -412,6 +511,12 @@ final class MapPanelController: NSObject, NSOutlineViewDataSource, NSOutlineView
         outlineView.selectedRowIndexes.compactMap { outlineView.item(atRow: $0) as? MapPanelRow }
     }
 
+    /// macOS's row, when it's listed.
+    var macOSRow: MapPanelRow? { rowsByID[MapPanelRow.macOSID] }
+
+    /// Every app's row, under macOS's row or not.
+    var appRows: [MapPanelRow] { rows.flatMap { $0.isMacOS ? $0.children : [$0] } }
+
     // MARK: Allowing and denying
 
     /// The control's click: its row allowed or denied (see `RuleActions.switchChange`).
@@ -419,13 +524,32 @@ final class MapPanelController: NSObject, NSOutlineViewDataSource, NSOutlineView
         set([row], allow: allow)
     }
 
-    /// Space, or the menu's Forever: the rows allowed or denied together, in one change.
+    /// Space, or the menu's Forever: the rows allowed or denied together, in one change. macOS's row stands for its
+    /// programs; denying it asks first.
     func set(_ rows: [MapPanelRow], allow: Bool) {
         let rows = rows.filter { $0.canDecide && !pending.contains($0.id) }
         guard !rows.isEmpty else { return }
-        let ids = Set(rows.map(\.id))
-        pending.formUnion(ids)
-        app.actions.setSwitches(rows.map(\.scope), allow: allow) { [weak self] in self?.pending.subtract(ids) }
+        confirmingMacOS(rows, allow: allow) { [weak self] in
+            guard let self else { return }
+            let targets = rows.flatMap { $0.isMacOS ? deciding($0) : [$0] }
+            let ids = Set(rows.map(\.id) + targets.map(\.id))
+            pending.formUnion(ids)
+            app.actions.setSwitches(Self.unique(targets.map(\.scope)), allow: allow) { [weak self] in self?.pending.subtract(ids) }
+        }
+    }
+
+    /// Runs `act`, after asking when it denies macOS's row.
+    private func confirmingMacOS(_ rows: [MapPanelRow], allow: Bool, _ act: @escaping () -> Void) {
+        guard !allow, rows.contains(where: \.isMacOS) else {
+            act()
+            return
+        }
+        MacOSRow.confirmDenying(actions: app.actions, deny: act)
+    }
+
+    /// The scopes rules are made for, for the rows: each row's, and for macOS's row, its programs' (see `deciding`).
+    private func decisionScopes(_ rows: [MapPanelRow]) -> [MonitorSelection] {
+        Self.unique(rows.flatMap { $0.isMacOS ? deciding($0).map(\.scope) : [$0.scope] })
     }
 
     /// Space: the chosen rows' controls flip.
@@ -459,7 +583,8 @@ final class MapPanelController: NSObject, NSOutlineViewDataSource, NSOutlineView
 
     /// The list's main commands, for the rows chosen. Right-clicking a row that isn't chosen chooses it alone first; one
     /// that is, or the keyboard's menu (no row clicked), acts on every row chosen. What's about one thing only (New
-    /// Rule…, Focus on This, Search the Web, Capture Traffic…) is there for one row.
+    /// Rule…, Focus on This, Search the Web, Capture Traffic…) is there for one row, not for macOS's, which stands for
+    /// several programs; denying macOS's row asks first.
     func fill(_ menu: NSMenu, clickedRow clicked: Int) {
         menu.removeAllItems()
         if clicked >= 0, !outlineView.selectedRowIndexes.contains(clicked) {
@@ -467,22 +592,29 @@ final class MapPanelController: NSObject, NSOutlineViewDataSource, NSOutlineView
         }
         let rows = chosenRows
         guard let first = rows.first else { return }
-        let one = rows.count == 1
+        let one = rows.count == 1 && !first.isMacOS
         let actions = app.actions
-        let identities = Self.unique(rows.map(\.appKey)).compactMap { monitor.identity($0) }
+        let identities = Self.unique(rows.flatMap(\.appKeys)).compactMap { monitor.identity($0) }
         // The app the rows are about, when they're all about one.
         let identity = identities.count == 1 ? identities[0] : nil
         let decidable = rows.filter(\.canDecide)
         if !decidable.isEmpty {
             // Forever is the controls' (in place of the rules the other way); for a while, the list's own Allow and Deny.
-            let deciding = decidable.map(\.scope)
+            let deciding = decisionScopes(decidable)
             for action in [RuleAction.allow, .deny] {
                 let item = NSMenuItem(title: action.title, action: nil, keyEquivalent: "")
                 let sub = NSMenu(title: action.title)
-                sub.addItem(closureMenuItem("Forever") { [weak self] in self?.set(decidable, allow: action == .allow) })
-                sub.addItem(closureMenuItem("For 5 Minutes") { actions.decide(deciding, action, duration: 300) })
-                sub.addItem(closureMenuItem("For 1 Hour") { actions.decide(deciding, action, duration: 3_600) })
-                sub.addItem(closureMenuItem("Until Logout") { actions.decideUntilLogout(deciding, action) })
+                let allow = action == .allow
+                sub.addItem(closureMenuItem("Forever") { [weak self] in self?.set(decidable, allow: allow) })
+                sub.addItem(closureMenuItem("For 5 Minutes") { [weak self] in
+                    self?.confirmingMacOS(decidable, allow: allow) { actions.decide(deciding, action, duration: 300) }
+                })
+                sub.addItem(closureMenuItem("For 1 Hour") { [weak self] in
+                    self?.confirmingMacOS(decidable, allow: allow) { actions.decide(deciding, action, duration: 3_600) }
+                })
+                sub.addItem(closureMenuItem("Until Logout") { [weak self] in
+                    self?.confirmingMacOS(decidable, allow: allow) { actions.decideUntilLogout(deciding, action) }
+                })
                 item.submenu = sub
                 menu.addItem(item)
             }
@@ -506,7 +638,7 @@ final class MapPanelController: NSObject, NSOutlineViewDataSource, NSOutlineView
             recent.keyEquivalentModifierMask = .option
             menu.addItem(recent)
         }
-        let scopes = rows.map(\.scope)
+        let scopes = Self.unique(rows.flatMap(\.scopes))
         if !actions.resetRules(for: scopes).isEmpty {
             let item = closureMenuItem("Reset…") { actions.reset(scopes) }
             item.toolTip = "Delete the rules about nothing but these connections, so GuardDog asks about them again"
@@ -529,8 +661,9 @@ final class MapPanelController: NSObject, NSOutlineViewDataSource, NSOutlineView
         }
         menu.addItem(.separator())
         addCopyItems(to: menu, rows: rows, identities: identities)
+        // (Not for macOS's row: its programs are all over the system's folders.)
         let paths = Self.unique(identities.filter { !$0.path.isEmpty }.map { $0.appPath ?? $0.path })
-        if !paths.isEmpty {
+        if !paths.isEmpty, !rows.contains(where: \.isMacOS) {
             menu.addItem(closureMenuItem("Show in Finder") {
                 NSWorkspace.shared.activateFileViewerSelecting(paths.map { URL(fileURLWithPath: $0) })
             })
@@ -548,7 +681,7 @@ final class MapPanelController: NSObject, NSOutlineViewDataSource, NSOutlineView
     /// Copy Name, Domain, IP Addresses and Path, for the rows chosen: one of each a line.
     private func addCopyItems(to menu: NSMenu, rows: [MapPanelRow], identities: [ProcessIdentity]) {
         let names = Self.names(of: rows, monitor: monitor)
-        let title = rows.count > 1 ? "Copy Names" : rows[0].isApp ? "Copy Name" : "Copy Host Name"
+        let title = names.count > 1 ? "Copy Names" : rows[0].isAppLevel ? "Copy Name" : "Copy Host Name"
         menu.addItem(closureMenuItem(title) { Self.put(names.joined(separator: "\n")) })
         let hosts = rows.compactMap(\.host)
         let domains = Self.unique(hosts.filter { IPAddress($0.name) == nil }.map(\.domain))
@@ -565,9 +698,10 @@ final class MapPanelController: NSObject, NSOutlineViewDataSource, NSOutlineView
         }
     }
 
-    /// The rows' names, as Copy copies them: a host's as it was asked for, an app's as the list shows it.
+    /// The rows' names, as Copy copies them: a host's as it was asked for, an app's as the list shows it, and for macOS's
+    /// row, its programs'.
     static func names(of rows: [MapPanelRow], monitor: MonitorModel) -> [String] {
-        rows.map { $0.host?.name ?? MapPanelText.name(of: $0, monitor: monitor) }
+        rows.flatMap { row in (row.isMacOS ? row.children : [row]).map { $0.host?.name ?? MapPanelText.name(of: $0, monitor: monitor) } }
     }
 
     /// The rows' verdicts together: what decided all of their connections.
@@ -595,6 +729,8 @@ final class MapPanelController: NSObject, NSOutlineViewDataSource, NSOutlineView
         case let .app(summary):
             let name = summary.identity.displayName
             return name.contains(" ") ? "app:\"\(name)\"" : "app:\(name)"
+        case .macOS:
+            return nil
         case let .host(host):
             return IPAddress(host.name) == nil ? "host:\(host.name)" : "ip:\(host.name)"
         }
@@ -620,7 +756,7 @@ final class MapPanelController: NSObject, NSOutlineViewDataSource, NSOutlineView
         return outlineView.view(atColumn: 0, row: index, makeIfNecessary: true) as? MapPanelCell
     }
 
-    /// Opens or closes an app's row.
+    /// Opens or closes an app's row, or macOS's.
     func expand(_ row: MapPanelRow, _ open: Bool = true) {
         if open { outlineView.expandItem(row) } else { outlineView.collapseItem(row) }
     }

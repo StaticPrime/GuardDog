@@ -217,8 +217,9 @@ public enum AdminLock {
 }
 
 /// Settings ▸ Security's "Hide other users' connections": what one person, signed in to a Mac others use too, sees of
-/// the connections made there. Programs macOS runs for itself (as root or a system account) belong to no one, and
-/// an administrator running as root sees everyone's.
+/// the connections made there, the alerts waiting for them and the DNS lookups their programs made. Programs macOS
+/// runs for itself (as root or a system account) belong to no one, and an administrator running as root sees
+/// everyone's. What was recorded before GuardDog noted whose it was belongs to no one either.
 public enum OtherUsers {
     /// The first user ID macOS gives a person; lower ones are root and the system's own accounts.
     public static let firstPerson: UInt32 = 500
@@ -229,20 +230,35 @@ public enum OtherUsers {
         return user >= firstPerson && user != viewer
     }
 
-    /// The events `viewer` may see: those about other people's connections left out. `userOf` gives the user of a
-    /// connection that's open (or was opened in the same batch), by its id.
+    /// Whether what `user`'s program did is hidden from `viewer`: nil when other people's connections aren't hidden.
+    public static func isHidden(_ user: UInt32?, from viewer: UInt32?) -> Bool {
+        viewer.map { isHidden(user, from: $0) } ?? false
+    }
+
+    /// The events `viewer` may see: those about other people's connections left out, and the alerts waiting narrowed
+    /// to theirs. `userOf` gives the user of a connection that's open (or was opened in the same batch), by its id.
     public static func visible(_ events: [FilterEvent], to viewer: UInt32, userOf: (UUID) -> UInt32?) -> [FilterEvent] {
         guard viewer != 0 else { return events }
         var opened: [UUID: UInt32] = [:]
-        return events.filter { event in
+        return events.compactMap { event in
             switch event {
             case let .opened(facts, _):
                 if let user = facts.userID { opened[facts.id] = user }
-                return !isHidden(facts.userID, from: viewer)
-            case let .verdict(id, _): return !isHidden(opened[id] ?? userOf(id), from: viewer)
-            case let .traffic(traffic), let .closed(traffic): return !isHidden(opened[traffic.id] ?? userOf(traffic.id), from: viewer)
-            default: return true
+                return isHidden(facts.userID, from: viewer) ? nil : event
+            case let .verdict(id, _): return isHidden(opened[id] ?? userOf(id), from: viewer) ? nil : event
+            case let .traffic(traffic), let .closed(traffic): return isHidden(opened[traffic.id] ?? userOf(traffic.id), from: viewer) ? nil : event
+            // Every alert waiting, as it is now: the viewer's own, even when that's none, so one answered elsewhere goes.
+            case let .alerts(alerts): return .alerts(visible(alerts, to: viewer))
+            default: return event
             }
         }
+    }
+
+    /// The alerts `viewer` may see and answer: those for other people's connections left out (nil: every one). An
+    /// alert holds only connections of one user's programs (`FilterCore.alertKey`), so the connections it counts
+    /// and the addresses it lists are all that user's.
+    public static func visible(_ alerts: [PendingAlert], to viewer: UInt32?) -> [PendingAlert] {
+        guard let viewer else { return alerts }
+        return alerts.filter { !isHidden($0.facts.userID, from: viewer) }
     }
 }

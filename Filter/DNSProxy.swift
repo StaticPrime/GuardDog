@@ -75,8 +75,9 @@ final class DNSProxy: @unchecked Sendable {
 
     // MARK: Answering
 
-    /// Answers one lookup (as it came, over UDP or TCP) for an app; nil when there's nothing to send back.
-    func answer(_ data: Data, app: ProcessIdentity?, overTCP: Bool, completion: @escaping @Sendable (Data?) -> Void) {
+    /// Answers one lookup (as it came, over UDP or TCP) for an app run by `userID`; nil when there's nothing to send back.
+    /// The log notes whose lookup it was, so Settings ▸ Security can keep it from other people.
+    func answer(_ data: Data, app: ProcessIdentity?, userID: UInt32?, overTCP: Bool, completion: @escaping @Sendable (Data?) -> Void) {
         let started = Date()
         let filterSettings = service.core.currentSettings
         let settings = filterSettings.dns
@@ -93,7 +94,8 @@ final class DNSProxy: @unchecked Sendable {
         let record: @Sendable (Logged) -> Void = { [activity] logged in
             let entry = DNSLogEntry(date: Date(), app: app, name: query.name, type: query.typeName, outcome: logged.outcome,
                                     answeredBy: logged.answeredBy, encrypted: logged.encrypted,
-                                    milliseconds: Date().timeIntervalSince(started) * 1000, responseCode: logged.code, server: logged.server)
+                                    milliseconds: Date().timeIntervalSince(started) * 1000, responseCode: logged.code, server: logged.server,
+                                    userID: userID)
             activity.record(entry, fellBack: logged.fellBack, answeredBy: logged.winner)
         }
 

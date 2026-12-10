@@ -244,13 +244,14 @@ public enum RuleMaintenance {
     }
 
     /// Rules for a program whose code is now signed differently: a program seen at the same path, signed another way.
-    /// Each comes with the program as it is now.
+    /// Each comes with the program as it is now. A program whose signature couldn't be read isn't signed differently as
+    /// far as anyone knows, on either side.
     public static func identityMismatches(_ rules: [Rule], seen: [ProcessIdentity]) -> [(rule: Rule, current: ProcessIdentity)] {
         var byPath: [String: ProcessIdentity] = [:]
-        for identity in seen where !identity.path.isEmpty { byPath[identity.location] = identity }
+        for identity in seen where !identity.path.isEmpty && identity.signer != .unchecked { byPath[identity.location] = identity }
         return rules.compactMap { rule in
-            guard case let .program(program) = rule.process, program.checksIdentity, let current = byPath[program.identity.location],
-                  current.key != program.identity.key else { return nil }
+            guard case let .program(program) = rule.process, program.checksIdentity, program.identity.signer != .unchecked,
+                  let current = byPath[program.identity.location], current.key != program.identity.key else { return nil }
             return (rule, current)
         }
     }

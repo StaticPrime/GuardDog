@@ -280,6 +280,9 @@ private struct SelectionCards: View {
             if let identity = monitor.identity(host.app) { HostCards(identity: identity, host: host, flows: monitor.flows(for: node.scope)) }
         case .domain, .country, .group:
             GroupCards(node: node, monitor: monitor)
+        case .macOS:
+            // Choosing macOS's row chooses its programs: the inspector shows them as several rows chosen.
+            EmptyView()
         }
         TrafficCard(node: node, chart: monitor.chart, live: !monitor.showsHistory)
         if !node.verdicts.entries.isEmpty {

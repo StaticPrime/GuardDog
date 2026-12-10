@@ -16,6 +16,9 @@ public enum SignerKind: String, Codable, Sendable, CaseIterable {
     case unsigned
     /// Signed, but the signature doesn't match the program any more: it was changed after signing, or is damaged.
     case invalid
+    /// Running, but its signature couldn't be read: it had already quit, or it's kept where macOS doesn't let GuardDog
+    /// read. Known by where it is, and trusted no more than unsigned code.
+    case unchecked
 
     public var title: String {
         switch self {
@@ -26,6 +29,7 @@ public enum SignerKind: String, Codable, Sendable, CaseIterable {
         case .adHoc: "Ad hoc signature"
         case .unsigned: "Not signed"
         case .invalid: "Signature broken"
+        case .unchecked: "Couldn’t be checked"
         }
     }
 
@@ -33,7 +37,7 @@ public enum SignerKind: String, Codable, Sendable, CaseIterable {
     public var isTrusted: Bool {
         switch self {
         case .apple, .appStore, .developerID: true
-        case .development, .adHoc, .unsigned, .invalid: false
+        case .development, .adHoc, .unsigned, .invalid, .unchecked: false
         }
     }
 }
@@ -82,6 +86,9 @@ public struct ProcessIdentity: Codable, Hashable, Sendable {
             return pathKey
         case .invalid:
             return "path:" + path + "#" + (cdhash ?? "")
+        case .unchecked:
+            // Never the key of the program it may be: its rules apply only while it can't be checked.
+            return "unchecked:" + (path.isEmpty ? "id:" + (signingID ?? "") : location)
         }
     }
 
@@ -156,7 +163,23 @@ public struct ProcessIdentity: Codable, Hashable, Sendable {
             let name = (appPath as NSString).lastPathComponent
             return name.hasSuffix(".app") ? String(name.dropLast(4)) : name
         }
+        if path.isEmpty, let signingID { return Self.readableName(Self.withoutLinkerHash(signingID)) }
         return Self.readableName(executableName)
+    }
+
+    /// A program known only by the signing identifier macOS passed on with its connection, unchecked; nil without one.
+    public static func unchecked(signingIdentifier: String?) -> ProcessIdentity? {
+        guard let signingIdentifier, !signingIdentifier.isEmpty else { return nil }
+        return ProcessIdentity(signingID: signingIdentifier, teamID: nil, signer: .unchecked, path: "", cdhash: nil)
+    }
+
+    /// A signing identifier without the hash the linker adds when it signs a program it builds ad hoc
+    /// ("cargo-d0f0605cbc91c393" → "cargo").
+    static func withoutLinkerHash(_ identifier: String) -> String {
+        guard let dash = identifier.lastIndex(of: "-"), dash > identifier.startIndex else { return identifier }
+        let hash = identifier[identifier.index(after: dash)...]
+        guard hash.count >= 16, hash.allSatisfy(\.isHexDigit) else { return identifier }
+        return String(identifier[..<dash])
     }
 
     /// "com.apple.WebKit.Networking" → "WebKit Networking"; a last word that only names the platform is left off, and
@@ -188,6 +211,18 @@ public struct ProcessIdentity: Codable, Hashable, Sendable {
         signer == .apple && (path.hasPrefix("/System/") || path.hasPrefix("/usr/") || path.hasPrefix("/bin/")
                              || path.hasPrefix("/sbin/") || path.hasPrefix("/Library/Apple/"))
     }
+
+    /// Whether the program is one of macOS's own background programs (timed, apsd, Control Center): part of macOS, and
+    /// not one of the apps that come with it, which people open themselves (Safari, Music, Stocks, Terminal). The Monitor
+    /// lists these together, under macOS.
+    public var isMacOSService: Bool {
+        guard isMacOSComponent, !isSimulator else { return false }
+        guard let appPath else { return true }
+        return !Self.appFolders.contains { appPath.hasPrefix($0) }
+    }
+
+    /// Where the apps that come with macOS are kept: Safari lives on a volume of its own that macOS updates apart.
+    private static let appFolders = ["/Applications/", "/System/Applications/", "/System/Volumes/Preboot/Cryptexes/App/System/Applications/"]
 
     /// The path of the outermost `.app` an executable sits in: a helper app inside a browser belongs to the browser's app,
     /// Safari belongs to Safari.app. Nil for programs outside any app.

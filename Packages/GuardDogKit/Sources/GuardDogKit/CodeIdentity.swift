@@ -111,6 +111,18 @@ public enum CodeIdentityResolver {
         return ResolvedProcess(identity: identity(staticCode, facts: facts), pid: token.pid)
     }
 
+    /// What's known of a running process whose signature couldn't be read (`resolve(auditToken:)` gave nil): where its
+    /// program is, as the kernel says, so it's named and its rules can know it by its path. The kernel checks the audit
+    /// token's version, so a process that has gone, or another that has its ID now, gives nil.
+    public static func unchecked(auditToken token: AuditToken) -> ResolvedProcess? {
+        var audit = token.data.withUnsafeBytes { $0.loadUnaligned(as: audit_token_t.self) }
+        var buffer = [CChar](repeating: 0, count: 4 * Int(MAXPATHLEN))
+        guard proc_pidpath_audittoken(&audit, &buffer, UInt32(buffer.count)) > 0 else { return nil }
+        let path = buffer.withUnsafeBufferPointer { String(cString: $0.baseAddress!) }
+        guard path.hasPrefix("/") else { return nil }
+        return ResolvedProcess(identity: ProcessIdentity(signingID: nil, teamID: nil, signer: .unchecked, path: path, cdhash: nil), pid: token.pid)
+    }
+
     /// A program on disk, checked there: for tests, and for programs that aren't running. `quick` checks the signature
     /// without reading the whole program and its resources (an app's size can take seconds): enough to tell who signed
     /// it, as when listing the apps on the Mac; the filter checks the running code again whenever it connects.

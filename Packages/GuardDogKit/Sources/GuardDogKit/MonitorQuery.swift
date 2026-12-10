@@ -293,6 +293,9 @@ extension Array where Element == TrafficScope {
 public struct TrafficNode: Identifiable, Sendable, Equatable {
     public enum Kind: Equatable, Sendable {
         case app(String)
+        /// macOS's own background programs, together: its children are their rows. Its scope is no app's, and covers
+        /// nothing it could make a rule for: what it stands for is its programs' scopes (`scopes`).
+        case macOS
         case domain(String)
         case country(String)
         case group(TrafficGroup)
@@ -317,6 +320,12 @@ public struct TrafficNode: Identifiable, Sendable, Equatable {
 
     public var host: HostSummary? { if case let .host(host) = kind { host } else { nil } }
 
+    /// Whether it's the row of macOS's background programs.
+    public var isMacOS: Bool { kind == .macOS }
+
+    /// What choosing the row chooses: its scope, or for macOS's row, each of its programs'.
+    public var scopes: [TrafficScope] { isMacOS ? children.map(\.scope) : [scope] }
+
     /// The nodes below, at every depth, and this one.
     public func flattened() -> [TrafficNode] {
         [self] + children.flatMap { $0.flattened() }
@@ -325,12 +334,18 @@ public struct TrafficNode: Identifiable, Sendable, Equatable {
 
 /// Arranges hosts into the Monitor's list.
 public enum TrafficTree {
-    public static func build(_ hosts: [HostSummary], grouping: TrafficGrouping, order: TrafficOrder,
+    /// The id of the row macOS's background programs are listed under, and its name.
+    public static let macOSID = "m:macOS"
+    public static let macOSTitle = "macOS"
+
+    /// The list's rows. Arranged by app, the apps in `macOS` (macOS's own background programs, by their keys) are listed
+    /// under one row of their own, which sums them up and sorts among the apps as "macOS"; `names` gives apps' names.
+    public static func build(_ hosts: [HostSummary], grouping: TrafficGrouping, order: TrafficOrder, macOS: Set<String> = [],
                              names: (String) -> String) -> [TrafficNode] {
         let nodes: [TrafficNode]
         switch grouping {
         case .app:
-            nodes = byApp(hosts, parent: "", base: TrafficScope())
+            nodes = underMacOS(byApp(hosts, parent: "", base: TrafficScope()), hosts: hosts, services: macOS)
         case .domain:
             nodes = Dictionary(grouping: hosts, by: \.domain).map { domain, hosts in
                 let id = "d:" + domain
@@ -372,6 +387,17 @@ public enum TrafficTree {
             }
             return node(id, .app(app), scope, children, hosts)
         }
+    }
+
+    /// The apps' rows, macOS's background programs' under a row of their own (none when none of them is listed).
+    private static func underMacOS(_ apps: [TrafficNode], hosts: [HostSummary], services: Set<String>) -> [TrafficNode] {
+        guard !services.isEmpty else { return apps }
+        var others: [TrafficNode] = [], members: [TrafficNode] = []
+        for app in apps {
+            if case let .app(key) = app.kind, services.contains(key) { members.append(app) } else { others.append(app) }
+        }
+        guard !members.isEmpty else { return apps }
+        return others + [node(macOSID, .macOS, TrafficScope(), members, hosts.filter { services.contains($0.app) })]
     }
 
     private static func byDomain(_ hosts: [HostSummary], parent: String, base: TrafficScope) -> [TrafficNode] {
@@ -433,6 +459,7 @@ public enum TrafficTree {
     private static func sortName(_ node: TrafficNode, _ names: (String) -> String) -> String {
         switch node.kind {
         case let .app(key): names(key)
+        case .macOS: macOSTitle
         case let .domain(domain): domain
         case let .country(code): code.isEmpty ? "\u{10FFFF}" : Countries.name(code)
         case let .group(group): group.title

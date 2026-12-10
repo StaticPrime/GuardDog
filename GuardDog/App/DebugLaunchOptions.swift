@@ -157,11 +157,28 @@ enum DebugLaunchOptions {
                 monitor.refreshSoon(immediately: true)
             }
         }
+        // `-GDOlderHost YES` adds a Safari connection to older.example.org that ended 3 minutes ago: the Map view lists it
+        // for the last 5 minutes, not the last 2.
+        if defaults.bool(forKey: "GDOlderHost") {
+            let id = UUID(), ended = Date().addingTimeInterval(-180)
+            let facts = FlowFacts(id: id, started: ended.addingTimeInterval(-60), direction: .outgoing, transport: .tcp,
+                                  remote: NetworkEndpoint(address: "198.51.100.23", port: 443), local: nil, remoteHostname: "older.example.org",
+                                  app: SampleTraffic.safari, via: nil, pid: 0)
+            monitor.load([FlowRecord(facts: facts, traffic: FlowTraffic(id: id, received: 20_000, sent: 4_000, at: ended), closed: ended,
+                                     verdict: FlowVerdict(.allowed, .rule, rule: nil))])
+        }
         // The page last: a history page lists nothing until the history comes, and the row is chosen by then.
         if let page = defaults.string(forKey: "GDPage").flatMap(ChartPage.init) { monitor.page = page }
         // `-GDFromNow YES` lists only what happens from now on; `-GDLogLine YES` chooses the log's newest line once it's in,
         // so the inspector shows it.
         if defaults.bool(forKey: "GDFromNow") { monitor.startFromNow() }
+        // `-GDDirection incoming|outgoing` and `-GDVerdict allowed|denied|toReview|told` set the filters; `-GDMapMenu
+        // direction|verdict|time` opens that menu of the Map view's search field, for its snapshot.
+        if let direction = defaults.string(forKey: "GDDirection").flatMap(FlowDirection.init) { monitor.direction = direction }
+        if let verdict = defaults.string(forKey: "GDVerdict").flatMap(VerdictFilter.init) { monitor.verdict = verdict }
+        if let name = defaults.string(forKey: "GDMapMenu"), let kind = MapSearchBar.Kind.allCases.first(where: { $0.name.lowercased() == name }) {
+            DispatchQueue.main.asyncAfter(deadline: .now() + 0.8) { window.mapSearchBar?.buttons[kind]?.openMenu() }
+        }
         if defaults.bool(forKey: "GDLogLine") {
             Task {
                 for _ in 0..<60 where monitor.log.isEmpty { try? await Task.sleep(for: .milliseconds(50)) }

@@ -84,17 +84,24 @@ enum RulesScope: String, CaseIterable, Hashable {
 /// What the connection list has chosen: an app, a domain, a country, a group or a host.
 typealias MonitorSelection = TrafficScope
 
-/// How much time the chart shows at once, and how finely.
+/// How much time the chart shows at once, and how finely, shortest first. The chart's picker and Zoom In and Zoom Out
+/// step through `steps`; the Map view's time menu also offers 2 minutes, 5 hours and 3 days, which fall between them.
 enum ChartPage: String, CaseIterable, Hashable {
-    case minute, fiveMinutes, tenMinutes, hour, day, week, month, year
+    case minute, twoMinutes, fiveMinutes, tenMinutes, hour, fiveHours, day, threeDays, week, month, year
+
+    /// The pages the chart's picker offers, and Zoom In and Zoom Out step through.
+    static let steps: [ChartPage] = [.minute, .fiveMinutes, .tenMinutes, .hour, .day, .week, .month, .year]
 
     var duration: TimeInterval {
         switch self {
         case .minute: 60
+        case .twoMinutes: 120
         case .fiveMinutes: 300
         case .tenMinutes: 600
         case .hour: 3_600
+        case .fiveHours: 5 * 3_600
         case .day: 86_400
+        case .threeDays: 3 * 86_400
         case .week: 7 * 86_400
         case .month: 30 * 86_400
         case .year: 364 * 86_400
@@ -105,10 +112,13 @@ enum ChartPage: String, CaseIterable, Hashable {
     var step: TimeInterval {
         switch self {
         case .minute: 1
+        case .twoMinutes: 2
         case .fiveMinutes: 5
         case .tenMinutes: 10
         case .hour: 60
+        case .fiveHours: 300
         case .day: 1_200
+        case .threeDays: 3_600
         case .week: 7_200
         case .month: 43_200
         case .year: 7 * 86_400
@@ -118,13 +128,33 @@ enum ChartPage: String, CaseIterable, Hashable {
     var title: String {
         switch self {
         case .minute: "1 Min"
+        case .twoMinutes: "2 Min"
         case .fiveMinutes: "5 Min"
         case .tenMinutes: "10 Min"
         case .hour: "1 Hour"
+        case .fiveHours: "5 Hours"
         case .day: "1 Day"
+        case .threeDays: "3 Days"
         case .week: "1 Week"
         case .month: "1 Month"
         case .year: "1 Year"
+        }
+    }
+
+    /// The page in a few letters, for the Map view's time button: "10m", "1h", "24h", "3d", "1w", "30d".
+    var shortTitle: String {
+        switch self {
+        case .minute: "1m"
+        case .twoMinutes: "2m"
+        case .fiveMinutes: "5m"
+        case .tenMinutes: "10m"
+        case .hour: "1h"
+        case .fiveHours: "5h"
+        case .day: "24h"
+        case .threeDays: "3d"
+        case .week: "1w"
+        case .month: "30d"
+        case .year: "1y"
         }
     }
 
@@ -210,6 +240,10 @@ final class MonitorModel {
     var page: ChartPage = .fiveMinutes { didSet { if page != oldValue, !holdsTimeChanges { timeChanged() } } }
     var pageEnd: Date? { didSet { if pageEnd != oldValue, !holdsTimeChanges { timeChanged() } } }
     var chosenRange: DateInterval? { didSet { if chosenRange != oldValue, !holdsTimeChanges { timeChanged() } } }
+    /// Whether the list and the map cover only the time shown while it's live, too: the hosts busy since its start, or
+    /// with a connection open now. Set while the Map view shows (its time menu narrows what it lists); Details lists
+    /// every live connection, whatever the chart's page.
+    var narrowsLiveToTime = false { didSet { if narrowsLiveToTime != oldValue { refreshSoon(immediately: true) } } }
     /// Whether the log is on screen, so it's kept up to date.
     var logVisible = false {
         didSet {
@@ -347,24 +381,38 @@ final class MonitorModel {
         }
     }
 
-    var canZoomIn: Bool { page != ChartPage.allCases.first }
-    var canZoomOut: Bool { page != ChartPage.allCases.last }
+    var canZoomIn: Bool { zoomed(in: true) != nil }
+    var canZoomOut: Bool { zoomed(in: false) != nil }
+
+    /// The next shorter or longer of the chart's pages (`ChartPage.steps`): from a page the time menu chose between
+    /// them, the nearest that way.
+    private func zoomed(in zoomingIn: Bool) -> ChartPage? {
+        zoomingIn ? ChartPage.steps.last { $0.duration < page.duration } : ChartPage.steps.first { $0.duration > page.duration }
+    }
 
     /// View ▸ Zoom In (⌘+) and Zoom Out (⌘−): the next shorter or longer page, around the middle of the one shown; a
     /// page at now stays at now.
     func zoom(in zoomingIn: Bool) {
-        let pages = ChartPage.allCases
-        guard let index = pages.firstIndex(of: page) else { return }
-        let next = index + (zoomingIn ? -1 : 1)
-        guard pages.indices.contains(next) else { return }
+        guard let next = zoomed(in: zoomingIn) else { return }
         let shown = page.interval(endingAt: pageEnd)
         changeTime {
             chosenRange = nil
             if pageEnd != nil {
-                let end = shown.start.addingTimeInterval((shown.duration + pages[next].duration) / 2)
+                let end = shown.start.addingTimeInterval((shown.duration + next.duration) / 2)
                 pageEnd = end >= Date() ? nil : end
             }
-            page = pages[next]
+            page = next
+        }
+    }
+
+    /// The Map view's time menu: the last `page` of time, up to now, with no range dragged across the chart and not
+    /// From Now. Show All is the longest page, a year, which reaches as far back as the history keeps anything.
+    func showLast(_ page: ChartPage) {
+        showAll()
+        changeTime {
+            chosenRange = nil
+            pageEnd = nil
+            self.page = page
         }
     }
 
@@ -558,6 +606,12 @@ final class MonitorModel {
         allApps = AppSummary.build(base, identities: identities, order: .name)
         var scoped = base
         if case let .app(key) = sidebar { scoped = scoped.filter { $0.app == key } }
+        // The Map view, live: only what was active in the time shown (From Now has a start of its own). The history's
+        // pages hold only their time already.
+        if narrowsLiveToTime, !showsHistory, fromNow == nil {
+            let start = timeRange.start
+            scoped = scoped.filter { $0.openConnections > 0 || $0.lastActivity >= start }
+        }
         let networkExtensions = showsNetworkExtensions ? [] : Set(identities.filter { extensions.isNetworkExtension($0.value) }.keys)
         let filter = MonitorFilter(search: SearchQuery(search), direction: direction, verdict: verdict, showLocalNetwork: showsLocalNetwork,
                                    showOtherUsers: showsOtherUsers, currentUser: getuid(), showNetworkExtensions: showsNetworkExtensions,
@@ -567,7 +621,9 @@ final class MonitorModel {
         hosts = places.isEmpty ? mapHosts : mapHosts.filter { $0.mapLocation.map { places.contains($0.key) } ?? false }
         apps = AppSummary.build(hosts, identities: identities, order: order)
         let identities = identities
-        nodes = TrafficTree.build(hosts, grouping: grouping, order: order) { identities[$0]?.displayName ?? $0 }
+        nodes = TrafficTree.build(hosts, grouping: grouping, order: order, macOS: Set(apps.map(\.id).filter(isUnderMacOS))) {
+            identities[$0]?.displayName ?? $0
+        }
         if showsHistory {
             totals = hosts.reduce((0, 0, 0)) { ($0.0 + $1.sent, $0.1 + $1.received, 0) }
         } else {
@@ -654,6 +710,44 @@ final class MonitorModel {
         identities[appKey]
     }
 
+    // MARK: macOS's row
+
+    /// Whether the lists put an app under their macOS row: it's one of macOS's own background programs (timed, apsd,
+    /// Control Center; not an app that comes with macOS), and the lists show every app rather than one focused on.
+    func isUnderMacOS(_ appKey: String) -> Bool {
+        if case .app = sidebar { return false }
+        return identities[appKey]?.isMacOSService ?? false
+    }
+
+    /// Whether the rows chosen are the macOS row: every program listed under it, and nothing else.
+    var choosesMacOS: Bool {
+        guard selections.count > 1, selections.allSatisfy({ $0.isSingleApp }) else { return false }
+        let chosen = Set(selections.compactMap(\.app))
+        return chosen.allSatisfy(isUnderMacOS) && chosen == Set(apps.map(\.id).filter(isUnderMacOS))
+    }
+
+    /// Of macOS's row's programs, those a decision for the whole row covers, wherever it's made: its control and Space in
+    /// the Map view's panel, its rule button and context menu in Details, and the Connection menu's Allow and Deny with it
+    /// chosen. Those a rule can be made for, less one whose connections are all macOS's DNS lookups (mDNSResponder's),
+    /// which the filter always allows: a rule for it wouldn't decide them.
+    func macOSDecided(_ appKeys: [String]) -> [String] {
+        appKeys.filter { key in identities[key].map { !$0.isUnknown } == true && !onlyLooksUpNames(key) }
+    }
+
+    /// Whether every connection a program made is one of macOS's DNS lookups, as the filter tells them apart. Only
+    /// mDNSResponder's can be: any other program's first connection says no.
+    private func onlyLooksUpNames(_ appKey: String) -> Bool {
+        guard let identity = identities[appKey], let hosts = app(appKey)?.hosts, !hosts.isEmpty else { return false }
+        return hosts.allSatisfy { host in
+            !host.ports.isEmpty && host.ports.allSatisfy { port in
+                FilterCore.isResolverLookup(FlowFacts(id: UUID(), started: host.lastActivity, direction: host.direction,
+                                                      transport: host.transports.first ?? .udp,
+                                                      remote: NetworkEndpoint(address: host.addresses.first ?? host.name, port: port),
+                                                      local: nil, remoteHostname: nil, app: identity, via: nil, pid: 0))
+            }
+        }
+    }
+
     func host(_ id: String) -> HostSummary? {
         hosts.first { $0.id == id }
     }
@@ -693,7 +787,8 @@ final class MonitorModel {
 
     /// The rows chosen, in words: one's name, two names, or the first and how many more.
     var selectionsTitle: String? {
-        switch selections.count {
+        if choosesMacOS { return TrafficTree.macOSTitle }
+        return switch selections.count {
         case 0: nil
         case 1: title(of: selections[0])
         case 2: "\(title(of: selections[0])) and \(title(of: selections[1]))"

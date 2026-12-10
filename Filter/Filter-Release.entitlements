@@ -18,9 +18,14 @@
 	     once (-60005) without showing the password dialog. These two are GuardDog's own: the administrator's say-so for
 	     the changes the lock covers, and for restoring a backup. The app and GuardDog Helper ask for them; the filter
 	     checks them. -->
+	<!-- The second exception lets the filter read any file, and only read. A program's code signature is read from the
+	     program on disk, wherever it is (in macOS's /usr/libexec, under /opt/homebrew, in someone's home folder), and the
+	     sandbox lets the filter read hardly any of those places. Without it, the filter couldn't tell which program
+	     connects, nor check that it's the program it claims to be. -->
 	<key>com.apple.security.temporary-exception.sbpl</key>
 	<array>
 		<string>(allow authorization-right-obtain (right-name "com.pugglesoft.GuardDog.change") (right-name "com.pugglesoft.GuardDog.restore"))</string>
+		<string>(allow file-read* (subpath "/"))</string>
 	</array>
 </dict>
 </plist>

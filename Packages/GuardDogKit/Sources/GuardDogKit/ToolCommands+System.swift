@@ -50,7 +50,7 @@ enum SystemText {
 
     /// Who signed a program, as the inspector says it: "Apple", "Ad hoc signature (not verified)".
     static func signedBy(_ signer: SignerKind) -> String {
-        signer.isTrusted || signer == .unsigned ? signer.title : "\(signer.title) (not verified)"
+        signer.isTrusted || signer == .unsigned || signer == .unchecked ? signer.title : "\(signer.title) (not verified)"
     }
 }
 

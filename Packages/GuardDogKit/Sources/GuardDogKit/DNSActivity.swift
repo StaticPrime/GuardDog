@@ -256,9 +256,12 @@ public struct DNSLogEntry: Codable, Hashable, Sendable, Identifiable {
     public var responseCode: UInt8?
     /// The address of the server that answered unencrypted (one of the network's, a VPN's or an exception's own).
     public var server: String?
+    /// The user the app ran as, for Settings ▸ Security's "Hide other users' connections"; nil when macOS didn't say
+    /// which app asked, and for lookups logged before GuardDog noted it, which belong to no one (`OtherUsers`).
+    public var userID: UInt32?
 
     public init(id: UUID = UUID(), date: Date, app: ProcessIdentity?, name: String, type: String, outcome: DNSOutcome, answeredBy: String,
-                encrypted: Bool, milliseconds: Double?, responseCode: UInt8? = nil, server: String? = nil) {
+                encrypted: Bool, milliseconds: Double?, responseCode: UInt8? = nil, server: String? = nil, userID: UInt32? = nil) {
         self.id = id
         self.date = date
         self.app = app
@@ -270,6 +273,7 @@ public struct DNSLogEntry: Codable, Hashable, Sendable, Identifiable {
         self.milliseconds = milliseconds
         self.responseCode = responseCode
         self.server = server
+        self.userID = userID
     }
 
     public var status: DNSLookupStatus {
@@ -663,11 +667,13 @@ public final class DNSActivity: @unchecked Sendable {
         }
     }
 
-    /// The lookups, newest first.
-    public func entries(_ query: DNSLogQuery) -> [DNSLogEntry] {
+    /// The lookups, newest first. With `viewer` (Settings ▸ Security hides other people's connections from them), only
+    /// those of their own programs and macOS's (`OtherUsers`), before the query's limit is counted.
+    public func entries(_ query: DNSLogQuery, hidingOthersFrom viewer: UInt32? = nil) -> [DNSLogEntry] {
         lock.withLock {
             let ordered = Array(log[logStart...]) + Array(log[..<logStart])
-            return Array(ordered.reversed().lazy.filter(query.includes).prefix(max(0, min(query.limit, capacity))))
+            return Array(ordered.reversed().lazy.filter { !OtherUsers.isHidden($0.userID, from: viewer) && query.includes($0) }
+                .prefix(max(0, min(query.limit, capacity))))
         }
     }
 

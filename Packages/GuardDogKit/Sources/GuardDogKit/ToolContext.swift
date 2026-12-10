@@ -232,14 +232,16 @@ public final class CommandContext: @unchecked Sendable {
         }
     }
 
-    /// Writes a file named on the command line ("-": the output).
+    /// Writes a file named on the command line ("-": the output): the rules and backups it holds are for its owner
+    /// alone (`OwnerOnlyFile`), who is, under sudo, the person who ran sudo.
     public func write(_ data: Data, to path: String) throws {
         if path == "-" {
             output.data(data)
             return
         }
         do {
-            try data.write(to: URL(fileURLWithPath: path), options: .atomic)
+            try OwnerOnlyFile.write(data, to: URL(fileURLWithPath: path),
+                                    owner: OwnerOnlyFile.Owner.sudoer(userID: environment.userID, variables: environment.variables))
         } catch {
             throw CommandLineError(.failure, "\(path) can’t be written: \(error.localizedDescription)")
         }

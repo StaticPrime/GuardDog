@@ -3,9 +3,10 @@ import GuardDogKit
 import SwiftUI
 
 /// Beside the map in the Monitor's Map view: the apps the Monitor lists, each opening to its hosts, with their traffic
-/// and a control that allows or denies each. Over them, how many there are, Incoming Only, Denied Only, From Now and the
-/// order, and what narrows the list (the app focused on, the places chosen on the map); under them, the rows chosen (if
-/// any), what was sent and received and the chart, where the Map view's time is chosen.
+/// and a control that allows or denies each. Over them, the search field with its direction, verdict and time menus
+/// (`MapSearchBar`), how many apps and hosts are listed and the order, and what else narrows the list (the app focused
+/// on, the places chosen on the map); under them, the rows chosen (if any), what was sent and received and the chart,
+/// where the time chosen shows and can be paged and zoomed.
 struct MapConnectionsPanel: View {
     let app: AppModel
     @State private var options = MapPanelOptions()
@@ -27,20 +28,16 @@ struct MapConnectionsPanel: View {
     // MARK: The header
 
     private var header: some View {
-        VStack(alignment: .leading, spacing: 6) {
+        VStack(alignment: .leading, spacing: 5) {
+            MapSearchField(monitor: monitor)
+                .frame(height: MapSearchBar.height)
             HStack(spacing: 2) {
                 Text(counts)
                     .font(.gd(11.5, .medium)).foregroundStyle(Theme.textSecondary).monospacedDigit()
                     .lineLimit(1).minimumScaleFactor(0.8)
-                    .help("The apps and hosts listed: what the search, the filters and the places chosen on the map leave")
+                    .padding(.leading, 4)
+                    .help("The apps and hosts listed: those active in the time shown that the search, the filters and the places chosen on the map leave")
                 Spacer(minLength: 6)
-                BarButton(symbol: "arrow.down.left", help: "Incoming Only: connections other computers make to this Mac",
-                          isOn: monitor.direction == .incoming, action: toggleIncomingOnly)
-                BarButton(symbol: "hand.raised", help: "Denied Only: connections a rule or a blocklist denied", isOn: monitor.verdict == .denied,
-                          action: toggleDeniedOnly)
-                BarButton(symbol: "stopwatch", help: "From Now: only what happens from now on (⌘K)", isOn: monitor.fromNow != nil,
-                          action: monitor.toggleFromNow)
-                BarDivider().padding(.horizontal, 3)
                 Menu {
                     Picker("Order", selection: $options.order) {
                         ForEach(MapPanelOrder.allCases, id: \.self) { Text($0.title).tag($0) }
@@ -53,12 +50,12 @@ struct MapConnectionsPanel: View {
                 .menuStyle(.borderlessButton)
                 .menuIndicator(.hidden)
                 .fixedSize()
-                .frame(width: 24, height: 24)
+                .frame(width: 24, height: 20)
                 .help("Order: \(options.order.title)")
                 .accessibilityLabel("Order")
                 .accessibilityValue(options.order.title)
             }
-            .frame(height: 24)
+            .frame(height: 20)
             if focusedApp != nil || places != nil {
                 ViewThatFits(in: .horizontal) {
                     HStack(spacing: 6) { capsules }
@@ -67,7 +64,8 @@ struct MapConnectionsPanel: View {
             }
         }
         .padding(.horizontal, 10)
-        .padding(.vertical, 6)
+        .padding(.top, 8)
+        .padding(.bottom, 5)
         .background(Theme.bar)
     }
 
@@ -100,14 +98,6 @@ struct MapConnectionsPanel: View {
     var counts: String {
         let apps = monitor.apps.count, hosts = monitor.hosts.count
         return "\(apps) \(apps == 1 ? "app" : "apps") · \(hosts) \(hosts == 1 ? "host" : "hosts")"
-    }
-
-    func toggleIncomingOnly() {
-        monitor.direction = monitor.direction == .incoming ? nil : .incoming
-    }
-
-    func toggleDeniedOnly() {
-        monitor.verdict = monitor.verdict == .denied ? .all : .denied
     }
 
     func showAllApps() {
@@ -163,6 +153,17 @@ struct MapConnectionsPanel: View {
         .padding(.top, 8)
         .padding(.bottom, 6)
     }
+}
+
+/// The search field over the list, with its menus: AppKit's, for the keyboard (⌘F, Esc) and the menus' checkmarks.
+private struct MapSearchField: NSViewRepresentable {
+    let monitor: MonitorModel
+
+    func makeNSView(context: Context) -> MapSearchBar {
+        MapSearchBar(monitor: monitor)
+    }
+
+    func updateNSView(_ bar: MapSearchBar, context: Context) {}
 }
 
 /// The panel's list: an outline of AppKit rows, kept by `MapPanelController`.

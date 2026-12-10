@@ -25,21 +25,25 @@ final class DNSProxyProvider: NEDNSProxyProvider {
     override func handleNewFlow(_ flow: NEAppProxyFlow) -> Bool {
         // macOS 14's flows carry endpoints of a kind Swift can no longer reach; GuardDog's DNS settings need macOS 15.
         guard #available(macOS 15.0, *) else { return false }
-        let app = FilterService.shared.identify(appToken: flow.metaData.sourceAppAuditToken, processToken: nil).app
-        let identity: ProcessIdentity? = app == .unknown ? nil : app
+        let identified = FilterService.shared.identify(appToken: flow.metaData.sourceAppAuditToken, processToken: nil)
+        // One macOS can't place is named by the signing identifier it passes on with the lookup, unchecked.
+        let identity: ProcessIdentity? = identified.app != .unknown ? identified.app
+            : ProcessIdentity.unchecked(signingIdentifier: flow.metaData.sourceAppSigningIdentifier)
+        // Whose lookups they are, for Settings ▸ Security's "Hide other users' connections".
+        let user = identified.userID
         switch flow {
         case let udp as NEAppProxyUDPFlow:
             nonisolated(unsafe) let udp = udp
             udp.open(withLocalFlowEndpoint: nil) { error in
                 if let error { return DNSFlows.close(udp, error) }
-                DNSFlows.readDatagrams(udp, app: identity)
+                DNSFlows.readDatagrams(udp, app: identity, userID: user)
             }
             return true
         case let tcp as NEAppProxyTCPFlow:
             nonisolated(unsafe) let tcp = tcp
             tcp.open(withLocalFlowEndpoint: nil) { error in
                 if let error { return DNSFlows.close(tcp, error) }
-                DNSFlows.readStream(tcp, unframer: DNSFraming.Unframer(), app: identity)
+                DNSFlows.readStream(tcp, unframer: DNSFraming.Unframer(), app: identity, userID: user)
             }
             return true
         default:
@@ -55,37 +59,37 @@ private enum DNSFlows {
         flow.closeWriteWithError(error)
     }
 
-    /// Each datagram is a lookup; its answer goes back to where it came from.
+    /// Each datagram is a lookup; its answer goes back to where it came from. `userID`: who the app runs as.
     @available(macOS 15.0, *)
-    static func readDatagrams(_ flow: NEAppProxyUDPFlow, app: ProcessIdentity?) {
+    static func readDatagrams(_ flow: NEAppProxyUDPFlow, app: ProcessIdentity?, userID: UInt32?) {
         nonisolated(unsafe) let flow = flow
         flow.readDatagrams { datagrams, error in
             guard error == nil, let datagrams, !datagrams.isEmpty else { return close(flow, error) }
             for (datagram, endpoint) in datagrams {
-                DNSProxy.shared.answer(datagram, app: app, overTCP: false) { answer in
+                DNSProxy.shared.answer(datagram, app: app, userID: userID, overTCP: false) { answer in
                     guard let answer else { return }
                     flow.writeDatagrams([(answer, endpoint)]) { _ in }
                 }
             }
-            readDatagrams(flow, app: app)
+            readDatagrams(flow, app: app, userID: userID)
         }
     }
 
     /// Lookups over TCP, each after its two-byte length; answers are written back the same way, in any order (each
     /// carries its lookup's ID).
-    static func readStream(_ flow: NEAppProxyTCPFlow, unframer: DNSFraming.Unframer, app: ProcessIdentity?) {
+    static func readStream(_ flow: NEAppProxyTCPFlow, unframer: DNSFraming.Unframer, app: ProcessIdentity?, userID: UInt32?) {
         nonisolated(unsafe) let flow = flow
         flow.readData { data, error in
             guard error == nil, let data, !data.isEmpty else { return close(flow, error) }
             var unframer = unframer
             guard let messages = unframer.take(data) else { return close(flow, nil) }
             for message in messages {
-                DNSProxy.shared.answer(message, app: app, overTCP: true) { answer in
+                DNSProxy.shared.answer(message, app: app, userID: userID, overTCP: true) { answer in
                     guard let answer else { return }
                     flow.write(DNSFraming.framed(answer)) { _ in }
                 }
             }
-            readStream(flow, unframer: unframer, app: app)
+            readStream(flow, unframer: unframer, app: app, userID: userID)
         }
     }
 }

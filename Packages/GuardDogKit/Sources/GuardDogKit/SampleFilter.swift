@@ -208,9 +208,10 @@ public final class SampleFilter {
     // MARK: Answering
 
     /// Answers a request from a client in `role` run by `userID`, as the filter would: Settings ▸ Security's lock
-    /// applied (and, for the `guarddog` command, its asking before any change), DNS servers' passwords kept here, and
-    /// what the history has up to `now`. A change answers `ok`, `locked` or why it failed; what it did comes with
-    /// `drained()`, and a stopped capture's last batch with `takeFollowUp()`. Testing a DNS server answers at once.
+    /// applied (and, for the `guarddog` command, its asking before any change), other people's alerts and DNS lookups
+    /// left out when Settings ▸ Security hides them, DNS servers' passwords kept here, and what the history has up to
+    /// `now`. A change answers `ok`, `locked` or why it failed; what it did comes with `drained()`, and a stopped
+    /// capture's last batch with `takeFollowUp()`. Testing a DNS server answers at once.
     public func answer(_ request: FilterRequest, userID: uid_t, role: ClientRole = .app, now: Date = Date()) -> FilterResponse {
         // As the filter does: DNS servers' passwords stay here, and a server sent back without one keeps it.
         let request = request.keepingDNSPasswords(from: core.currentSettings)
@@ -224,6 +225,8 @@ public final class SampleFilter {
             }
             unlockedUntil = max(until, now.addingTimeInterval(AdminLock.unlockedFor))
         }
+        // Who the alerts and lookups are shown to, when Settings ▸ Security hides other people's from them.
+        let viewer = current.security.hidesOtherUsers ? UInt32(userID) : nil
         do {
             switch request {
             case .status: return .status(status)
@@ -231,7 +234,7 @@ public final class SampleFilter {
             case .setReportRate, .subscribe: return .ok
             case .rules: return .rules(core.currentRules)
             case .settings: return .settings(core.currentSettings.withholdingDNSPasswords)
-            case .alerts: return .alerts(core.currentAlerts)
+            case .alerts: return .alerts(OtherUsers.visible(core.currentAlerts, to: viewer))
             case let .addRules(rules): try core.addRules(rules)
             case let .updateRules(rules): try core.updateRules(rules)
             case let .deleteRules(ids): try core.deleteRules(ids)
@@ -241,11 +244,11 @@ public final class SampleFilter {
                 if settings.dns.isOn != dnsBefore.isOn { dns.setRunning(settings.dns.isOn) }
                 dns.setServers(settings.dns.servers)
             case .dnsStatus: return .dnsStatus(dns.report())
-            case let .dnsLog(query): return .dnsLog(dns.entries(query))
+            case let .dnsLog(query): return .dnsLog(dns.entries(query, hidingOthersFrom: viewer))
             case let .testDNS(server): return .dnsTest(SampleTraffic.dnsTest(server))
             case let .testDNSName(server, name): return .dnsTest(SampleTraffic.dnsTest(server, name: name))
-            case let .answer(answer): try core.answer(answer, userID: userID)
-            case let .passAlert(id): core.passAlert(id)
+            case let .answer(answer): try core.answer(answer, userID: userID, hidingOthersFrom: viewer)
+            case let .passAlert(id): core.passAlert(id, hidingOthersFrom: viewer)
             case let .history(query):
                 // As the filter's history has the traffic of a moment ago (it writes every two seconds).
                 writeHistory(now: now)

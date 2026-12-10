@@ -19,6 +19,8 @@ final class RuleToggle: NSControl {
     private var denyLabel = ""
     /// What a press does (VoiceOver's, or Space in the panel).
     private(set) var flipAction: RuleAction = .allow
+    /// What it is and why, when the state's own words don't fit the row (macOS's, which stands for its programs).
+    private var explanation: String?
     private var hovered: RuleAction?
     private var pressed: RuleAction?
     private var trackingArea: NSTrackingArea?
@@ -41,14 +43,17 @@ final class RuleToggle: NSControl {
     override var isFlipped: Bool { false }
     override var acceptsFirstResponder: Bool { false }
 
-    func configure(_ state: RuleToggleState, canDecide: Bool, flipAction: RuleAction, allowLabel: String, denyLabel: String) {
+    func configure(_ state: RuleToggleState, canDecide: Bool, flipAction: RuleAction, allowLabel: String, denyLabel: String,
+                   explanation: String? = nil) {
         let changed = state != toggleState || canDecide != isDecidable
         toggleState = state
         isDecidable = canDecide
         self.flipAction = flipAction
         self.allowLabel = allowLabel
         self.denyLabel = denyLabel
-        toolTip = canDecide ? state.explanation + " Click ✓ to allow, ✗ to deny." : state.explanation
+        self.explanation = explanation
+        let words = explanation ?? state.explanation
+        toolTip = canDecide ? words + " Click ✓ to allow, ✗ to deny." : words
         if changed { needsDisplay = true }
         // Waiting for an answer: the control pulses.
         if state == .waiting {
@@ -242,7 +247,7 @@ final class RuleToggle: NSControl {
     /// What pressing it does: "Allow Safari", "Deny example.com for Safari".
     override func accessibilityLabel() -> String? { flipAction == .allow ? allowLabel : denyLabel }
     override func accessibilityValue() -> Any? { toggleState.title }
-    override func accessibilityHelp() -> String? { toggleState.explanation }
+    override func accessibilityHelp() -> String? { explanation ?? toggleState.explanation }
     override func isAccessibilityEnabled() -> Bool { isDecidable }
 
     override func accessibilityPerformPress() -> Bool {

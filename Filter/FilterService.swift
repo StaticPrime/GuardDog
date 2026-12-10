@@ -323,7 +323,8 @@ final class FilterService: @unchecked Sendable {
     var reportRate: ReportRate { lock.withLock { rate } }
 
     /// The app a connection is for and the process that made it, from their audit tokens: from the cache, or read from
-    /// their code signatures and kept. A process that can't be identified is `ProcessIdentity.unknown`.
+    /// their code signatures and kept. A process whose signature can't be read is known by where its program is
+    /// (`SignerKind.unchecked`), and one the kernel can't place either is `ProcessIdentity.unknown`.
     func identify(appToken: Data?, processToken: Data?) -> Identified {
         let appAudit = appToken.flatMap(AuditToken.init)
         let processAudit = processToken.flatMap(AuditToken.init)
@@ -365,7 +366,9 @@ final class FilterService: @unchecked Sendable {
         }
         if let health { log.info("Identifying programs: \(String(describing: health), privacy: .public)") }
         if let report { log.info("Identified \(report.count) processes, \(report.average, format: .fixed(precision: 2)) ms each on average") }
-        guard let resolved else { return nil }
+        // A process whose signature couldn't be read is still named, by where its program is; it isn't kept, so the next
+        // connection tries its signature again.
+        guard let resolved else { return CodeIdentityResolver.unchecked(auditToken: token) }
         identities.store(resolved, for: token)
         return resolved
     }
@@ -766,7 +769,8 @@ final class FilterService: @unchecked Sendable {
             for client in receivers { client.deliver(data) }
             return
         }
-        // Settings ▸ Security hides other people's connections: each person gets the events about their own.
+        // Settings ▸ Security hides other people's connections: each person gets the events about their own, and only
+        // their own alerts among those waiting.
         let users: [UUID: uid_t] = !hides ? [:] : lock.withLock {
             var users: [UUID: uid_t] = [:]
             for record in closedLately.suffix(Self.closedKept) + open.values { users[record.facts.id] = record.facts.userID }

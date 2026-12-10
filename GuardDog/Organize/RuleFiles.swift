@@ -30,10 +30,10 @@ extension RuleActions {
         save(panel) { [weak self] url in
             switch chooser.format {
             case .own:
-                try RuleFile.export(rules, name: title).write(to: url, options: .atomic)
+                try OwnerOnlyFile.write(RuleFile.export(rules, name: title), to: url)
             case .shared:
                 let (data, skipped) = try RuleFile.exportShared(rules, name: title)
-                try data.write(to: url, options: .atomic)
+                try OwnerOnlyFile.write(data, to: url)
                 if !skipped.isEmpty { self?.tellLeftOut(skipped, of: rules.count) }
             }
         }
@@ -51,6 +51,8 @@ extension RuleActions {
         if let window { alert.beginSheetModal(for: window) } else { alert.runModal() }
     }
 
+    /// Saves where the panel says. Rule files and backups describe people's programs and where they connect, so each is
+    /// written for its owner alone (`OwnerOnlyFile`).
     private func save(_ panel: NSSavePanel, failure: String = "The file couldn’t be saved.", _ write: @escaping (URL) throws -> Void) {
         let done: (NSApplication.ModalResponse) -> Void = { [weak self] response in
             guard response == .OK, let url = panel.url else { return }
@@ -106,7 +108,7 @@ extension RuleActions {
             panel.message = "Save GuardDog’s rules, groups, blocklists, profiles and settings."
             panel.nameFieldStringValue = "GuardDog Backup \(backup.created.formatted(.iso8601.year().month().day())).\(FilterBackup.fileExtension)"
             panel.allowedContentTypes = [Self.backupType]
-            self.save(panel, failure: "The backup couldn’t be saved.") { url in try data.write(to: url, options: .atomic) }
+            self.save(panel, failure: "The backup couldn’t be saved.") { url in try OwnerOnlyFile.write(data, to: url) }
         }
     }
 

@@ -81,10 +81,10 @@ extension SelfTest {
 
         // What it lists: the Monitor's apps, each with its hosts, the busiest first; or by name.
         check("the panel lists the apps the Monitor lists, each with its hosts", await waitFor {
-            Set(panel.rows.map(\.appKey)) == Set(monitor.apps.map(\.id)) && panel.rows.allSatisfy { row in
+            Set(panel.appRows.map(\.appKey)) == Set(monitor.apps.map(\.id)) && panel.appRows.allSatisfy { row in
                 Set(row.children.compactMap(\.host?.id)) == Set(monitor.app(row.appKey)?.hosts.map(\.id) ?? [])
             }
-        }, "\(panel.rows.count) rows for \(monitor.apps.count) apps")
+        }, "\(panel.appRows.count) rows for \(monitor.apps.count) apps")
         check("…the apps with the most traffic first", zip(panel.rows, panel.rows.dropFirst()).allSatisfy { $0.sent + $0.received >= $1.sent + $1.received })
         panel.options.order = .name
         check("…or by name", await waitFor {
@@ -271,7 +271,7 @@ extension SelfTest {
         }
         panel.rows.forEach { panel.expand($0, false) }
         outline.window?.makeFirstResponder(outline)
-        let apps = panel.rows
+        let apps = panel.rows.filter(\.isApp)
         guard apps.count >= 4, let safariRow = panel.row(for: .app(safari.id)), let mailRow = panel.row(for: .app(mail.id)) else {
             check("the panel lists Safari, Mail and two more apps, to choose several", false)
             return
@@ -302,7 +302,9 @@ extension SelfTest {
               outline.selectedRowIndexes.isEmpty && monitor.selections.isEmpty)
         choose([apps[0]])
         key(outline, 125, String(Character(UnicodeScalar(UInt32(NSDownArrowFunctionKey))!)), [.numericPad, .function, .shift])
-        check("⇧↓ chooses the next row too", chosen() == ids(Array(apps[0...1])) && monitor.selections == apps[0...1].map(\.scope), "\(chosen())")
+        // (The next row may be macOS's, which chooses its programs.)
+        let pair = [apps[0]] + [outline.item(atRow: index(apps[0]) + 1) as? MapPanelRow].compactMap { $0 }
+        check("⇧↓ chooses the next row too", chosen() == ids(pair) && pair.count == 2 && monitor.selections == pair.flatMap(\.scopes), "\(chosen())")
         key(outline, 53, "\u{1B}")
         check("Escape lets go of them all", outline.selectedRowIndexes.isEmpty && monitor.selections.isEmpty)
 
@@ -371,7 +373,8 @@ extension SelfTest {
     }
 
     /// The header's filters, the app focused on, the places chosen on the map, and the footer. (SwiftUI's elements aren't
-    /// there for the self-test to press: it does what the header's buttons do, and reads what the header says.)
+    /// there for the self-test to press: it does what the header's capsules do, and reads what the header says; the
+    /// search field's menus are AppKit's, and their items are chosen.)
     private static func checkPanelNarrowing(_ app: AppModel, _ panel: MapPanelController, _ hosting: NSView, safari: AppSummary, mail: String) async {
         let monitor = app.monitor
         guard let view = (hosting as? NSHostingView<MapConnectionsPanel>)?.rootView else {
@@ -387,7 +390,7 @@ extension SelfTest {
             check("…saying so in the header: “Only Frankfurt am Main”", view.places == "Only Frankfurt am Main", view.places ?? "nothing")
             view.showEveryPlace()
             check("…whose ✕ shows every place again", await waitFor {
-                monitor.mapPlaces.isEmpty && panel.rows.count == monitor.apps.count && panel.rows.count > 1
+                monitor.mapPlaces.isEmpty && panel.appRows.count == monitor.apps.count && panel.rows.count > 1
             })
         } else {
             check("the sample has a host in Frankfurt am Main", false)
@@ -401,22 +404,26 @@ extension SelfTest {
         view.showAllApps()
         check("…whose ✕ shows all the apps again", await waitFor { monitor.sidebar == .allConnections && panel.rows.count > 1 })
 
-        // The header's filters.
-        view.toggleIncomingOnly()
-        check("Incoming Only lists only connections other computers make", await waitFor {
-            monitor.direction == .incoming && !panel.rows.isEmpty && panel.rows.allSatisfy { $0.children.allSatisfy { $0.host?.direction == .incoming } }
+        // The search field's direction and verdict menus (more in `checkMapSearch`).
+        guard let bar = searchBar(in: hosting) else {
+            check("the panel has its search field, with its menus", false)
+            return
+        }
+        choose("Incoming", from: .direction, in: bar)
+        check("the direction menu’s Incoming lists only connections other computers make", await waitFor {
+            monitor.direction == .incoming && !hostRows(panel.rows).isEmpty && hostRows(panel.rows).allSatisfy { $0.direction == .incoming }
         })
-        view.toggleIncomingOnly()
+        choose("Incoming", from: .direction, in: bar)
         check("…and off again", await waitFor { monitor.direction == nil })
-        view.toggleDeniedOnly()
-        check("Denied Only lists only what was denied", await waitFor {
-            monitor.verdict == .denied && !panel.rows.isEmpty && panel.rows.allSatisfy { $0.children.allSatisfy { ($0.host?.verdicts.denied ?? 0) > 0 } }
+        choose("Denied", from: .verdict, in: bar)
+        check("the verdict menu’s Denied lists only what was denied", await waitFor {
+            monitor.verdict == .denied && !hostRows(panel.rows).isEmpty && hostRows(panel.rows).allSatisfy { $0.verdicts.denied > 0 }
         })
-        view.toggleDeniedOnly()
+        choose("Denied", from: .verdict, in: bar)
         check("…and off again", await waitFor { monitor.verdict == .all })
         monitor.toggleFromNow()
         check("From Now lists only what happens from now on, as the Monitor does", await waitFor {
-            monitor.fromNow != nil && Set(panel.rows.map(\.appKey)) == Set(monitor.apps.map(\.id))
+            monitor.fromNow != nil && Set(panel.appRows.map(\.appKey)) == Set(monitor.apps.map(\.id))
         })
         monitor.toggleFromNow()
         check("…and off again", await waitFor { monitor.fromNow == nil })

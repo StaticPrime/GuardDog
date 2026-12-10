@@ -255,7 +255,7 @@ struct RulesProgramJSON: Encodable, Sendable {
     var bundleID: String?
     var signingID: String?
     var teamID: String?
-    /// apple, appStore, developerID, development, adHoc, unsigned or invalid.
+    /// apple, appStore, developerID, development, adHoc, unsigned, invalid or unchecked.
     var signer: String
     var signedBy: String
 

@@ -221,9 +221,9 @@ final class CaptureSession {
     /// "12 connections, 1.2 MB".
     var summary: String { CaptureText.summary(connections: connections, bytes: bytes) }
 
-    /// Makes the file empty and writes its header.
+    /// Makes the file empty, for its owner alone (it may hold what the program sent unencrypted), and writes its header.
     func open() -> Bool {
-        guard FileManager.default.createFile(atPath: url.path, contents: nil), let handle = try? FileHandle(forWritingTo: url) else {
+        guard let handle = try? OwnerOnlyFile.create(atPath: url.path) else {
             state = .failed("\(url.lastPathComponent) can’t be written.")
             return false
         }

@@ -271,4 +271,135 @@ struct SecurityTests {
         try store.forget(.everything)
         #expect(try store.hosts(query).isEmpty)
     }
+
+    /// An alert for a connection to `host` by `user`'s Safari, waiting in `core`.
+    @discardableResult
+    func alert(in core: FilterCore, _ host: String, user: UInt32?) throws -> PendingAlert {
+        let facts = F.flow(host: host, user: user)
+        _ = core.decide(facts, presenter: .helper)
+        clock.advance(1)
+        return try #require(core.currentAlerts.first { $0.facts.id == facts.id })
+    }
+
+    @Test("people see only their own alerts and macOS's, in a reply and as they change; root and everyone without hiding see them all")
+    func alertsHideOthers() throws {
+        let core = core()
+        let mine = try alert(in: core, "mine.example", user: 501)
+        let theirs = try alert(in: core, "theirs.example", user: 502)
+        let root = try alert(in: core, "root.example", user: 0)
+        let system = try alert(in: core, "system.example", user: 200)
+        let nobody = try alert(in: core, "nobody.example", user: nil)
+        let all = core.currentAlerts
+        #expect(all.count == 5)
+        #expect(OtherUsers.visible(all, to: 501).map(\.id) == [mine, root, system, nobody].map(\.id))
+        #expect(OtherUsers.visible(all, to: 502).map(\.id) == [theirs, root, system, nobody].map(\.id))
+        #expect(OtherUsers.visible(all, to: 0) == all, "root sees everyone's")
+        #expect(OtherUsers.visible(all, to: nil) == all, "nothing is hidden while the setting is off")
+
+        // The alerts as they change go out narrowed too, even to none; the rest of a batch is untouched.
+        let events: [FilterEvent] = [.alerts(all), .rules([]), .alerts([theirs])]
+        let seen = OtherUsers.visible(events, to: 501) { _ in nil }
+        #expect(seen == [.alerts([mine, root, system, nobody]), .rules([]), .alerts([])])
+        #expect(OtherUsers.visible(events, to: 0) { _ in nil } == events)
+    }
+
+    @Test("one person's connections never join another's alert, so what an alert counts and lists is one person's")
+    func alertsKeepToOnePerson() throws {
+        let core = core()
+        for (address, user) in [("192.0.2.10", 501), ("192.0.2.20", 502), ("192.0.2.30", 501)] as [(String, UInt32)] {
+            _ = core.decide(F.flow(host: "shared.example", address: address, user: user), presenter: .helper)
+        }
+        let alerts = core.currentAlerts
+        #expect(alerts.count == 2)
+        let mine = try #require(alerts.first { $0.facts.userID == 501 })
+        #expect(mine.connectionCount == 2 && mine.addresses == ["192.0.2.10", "192.0.2.30"])
+        let theirs = try #require(alerts.first { $0.facts.userID == 502 })
+        #expect(theirs.connectionCount == 1 && theirs.addresses == ["192.0.2.20"])
+        // macOS's own connections keep to themselves as well, and so do those of no one GuardDog knows.
+        for (address, user) in [("192.0.2.40", 0), ("192.0.2.50", 0), ("192.0.2.60", nil)] as [(String, UInt32?)] {
+            _ = core.decide(F.flow(host: "shared.example", address: address, user: user), presenter: .helper)
+        }
+        #expect(core.currentAlerts.count == 4)
+        #expect(core.currentAlerts.first { $0.facts.userID == 0 }?.addresses == ["192.0.2.40", "192.0.2.50"])
+    }
+
+    @Test("an alert someone can't see is one they can't answer or pass on: it's as if there were none")
+    func hiddenAlertsCantBeAnswered() throws {
+        let core = core()
+        let theirs = try alert(in: core, "theirs.example", user: 502)
+        let answer = AlertAnswer(alertID: theirs.id, action: .deny, remote: .host("theirs.example"))
+        #expect(throws: FilterCoreError.noSuchAlert) { try core.answer(answer, userID: 501, hidingOthersFrom: 501) }
+        core.passAlert(theirs.id, hidingOthersFrom: 501)
+        #expect(core.currentAlerts.map(\.id) == [theirs.id], "still waiting for its own person")
+        #expect(core.currentRules.isEmpty, "no rule made for it")
+
+        // Their own person, macOS's (root's) alerts for anyone, and root itself can.
+        let system = try alert(in: core, "system.example", user: 0)
+        try core.answer(AlertAnswer(alertID: system.id, action: .allow, remote: .host("system.example")), userID: 501, hidingOthersFrom: 501)
+        try core.answer(answer, userID: 502, hidingOthersFrom: 502)
+        #expect(core.currentAlerts.isEmpty)
+        let later = try alert(in: core, "later.example", user: 502)
+        core.passAlert(later.id, hidingOthersFrom: 0)
+        #expect(core.currentAlerts.isEmpty, "root passes anyone's on")
+    }
+
+    @Test("the sample filter answers as the filter does: other people's alerts left out and not answered while the setting is on")
+    func sampleFilterHidesAlerts() throws {
+        let sample = SampleFilter(rules: [], now: F.t0)
+        let theirs = try alert(in: sample.core, "theirs.example", user: 502)
+        let mine = try alert(in: sample.core, "mine.example", user: 501)
+        func listed(_ user: uid_t) -> [UUID] {
+            if case let .alerts(alerts) = sample.answer(.alerts, userID: user, now: F.t0) { alerts.map(\.id) } else { [] }
+        }
+        #expect(Set(listed(501)) == [theirs.id, mine.id], "shown to everyone while the setting is off")
+        var settings = sample.core.currentSettings
+        settings.security.hidesOtherUsers = true
+        sample.core.setSettings(settings)
+        #expect(listed(501) == [mine.id])
+        #expect(Set(listed(0)) == [theirs.id, mine.id])
+        let answer = AlertAnswer(alertID: theirs.id, action: .allow, remote: .host("theirs.example"), lifetime: .once)
+        #expect(sample.answer(.answer(answer), userID: 501, now: F.t0) == .failure(FilterCoreError.noSuchAlert.localizedDescription))
+        #expect(sample.answer(.passAlert(theirs.id), userID: 501, now: F.t0) == .ok)
+        #expect(listed(502) == [theirs.id], "still there for its person")
+        #expect(sample.answer(.answer(answer), userID: 502, now: F.t0) == .ok)
+        #expect(listed(0) == [mine.id])
+    }
+
+    /// A lookup of `name` by `user`'s Safari, as the DNS proxy logs it.
+    func lookup(_ name: String, user: UInt32?, at date: Date) -> DNSLogEntry {
+        DNSLogEntry(date: date, app: F.safari, name: name, type: "A", outcome: .answered(["192.0.2.1"]), answeredBy: "Quad9 · HTTPS",
+                    encrypted: true, milliseconds: 12, userID: user)
+    }
+
+    @Test("people see only their own DNS lookups and macOS's; root sees all; lookups logged before GuardDog noted whose are everyone's")
+    func dnsLogHidesOthers() throws {
+        let activity = DNSActivity()
+        let names: [(String, UInt32?)] = [("before.example", nil), ("system.example", 65), ("root.example", 0), ("mine.example", 501),
+                                          ("theirs.example", 502), ("theirs-too.example", 502)]
+        for (offset, (name, user)) in names.enumerated() {
+            activity.record(lookup(name, user: user, at: F.t0.addingTimeInterval(Double(offset))))
+        }
+        let all = activity.entries(DNSLogQuery())
+        #expect(all.map(\.name) == names.reversed().map(\.0))
+        #expect(activity.entries(DNSLogQuery(), hidingOthersFrom: nil) == all, "nothing is hidden while the setting is off")
+        #expect(activity.entries(DNSLogQuery(), hidingOthersFrom: 0) == all, "root sees everyone's")
+        #expect(activity.entries(DNSLogQuery(), hidingOthersFrom: 501).map(\.name)
+                == ["mine.example", "root.example", "system.example", "before.example"])
+        #expect(activity.entries(DNSLogQuery(), hidingOthersFrom: 502).map(\.name)
+                == ["theirs-too.example", "theirs.example", "root.example", "system.example", "before.example"])
+        // The limit counts only what the viewer sees, and searching finds nothing of anyone else's.
+        #expect(activity.entries(DNSLogQuery(limit: 2), hidingOthersFrom: 501).map(\.name) == ["mine.example", "root.example"])
+        #expect(activity.entries(DNSLogQuery(search: "theirs"), hidingOthersFrom: 501).isEmpty)
+        // The counts stay the Mac's.
+        #expect(activity.report().lookups == names.count)
+
+        // An entry written without whose it was reads back as no one's, and so as everyone's.
+        let sent = lookup("mine.example", user: 501, at: F.t0)
+        let decoded = try XPCCodec.decode(DNSLogEntry.self, from: XPCCodec.encode(sent))
+        #expect(decoded == sent && decoded.userID == 501)
+        var json = try #require(JSONSerialization.jsonObject(with: JSONEncoder().encode(sent)) as? [String: Any])
+        json.removeValue(forKey: "userID")
+        let older = try JSONDecoder().decode(DNSLogEntry.self, from: JSONSerialization.data(withJSONObject: json))
+        #expect(older.userID == nil && !OtherUsers.isHidden(older.userID, from: 501))
+    }
 }

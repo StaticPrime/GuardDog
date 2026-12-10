@@ -4,7 +4,8 @@ import GuardDogKit
 /// The connections, arranged by app, domain or country (`TrafficTree`): each row sums up the connections below it, and
 /// opens to show them. Each row says what the rules did (its rule button, which allows or denies what it shows), how
 /// much is coming and going, how many connections there are and how many are open, how much was sent and received,
-/// where the host is, and when it was last active. Clicking a column's title orders the list by it.
+/// where the host is, and when it was last active. Clicking a column's title orders the list by it. Arranged by app,
+/// macOS's own background programs are listed under a macOS row, which stands for all of them.
 final class ConnectionListController: NSViewController, NSOutlineViewDataSource, NSOutlineViewDelegate, NSMenuItemValidation {
     let monitor: MonitorModel
     let settings: AppSettings
@@ -178,8 +179,12 @@ final class ConnectionListController: NSViewController, NSOutlineViewDataSource,
     /// the same places, as they are between most of the Monitor's updates, what they show is updated where it is: making
     /// every row again each second kept GuardDog busy for nothing.
     func reload() {
-        let selected = monitor.selections
+        var selected = monitor.selections
         let before = Self.shape(rows)
+        // macOS's row chosen: programs new to it are chosen with it.
+        let macOSBefore = rowsByID[TrafficTree.macOSID]
+        let macOSChosen = macOSBefore.map { outlineView.isRowSelected(outlineView.row(forItem: $0)) } ?? false
+        let programsBefore = Set(macOSBefore?.node.scopes ?? [])
         var alive: [String: Row] = [:]
         func make(_ node: TrafficNode, parent: Row?) -> Row {
             let row = rowsByID[node.id] ?? Row(node)
@@ -194,6 +199,15 @@ final class ConnectionListController: NSViewController, NSOutlineViewDataSource,
         workOutRates()
 
         isReloading = true
+        if macOSChosen, let macOS = rowsByID[TrafficTree.macOSID] {
+            // (Only while the Monitor still has every program it had: else something else was chosen in the meantime.)
+            let programs = macOS.node.scopes
+            let added = programs.filter { !programsBefore.contains($0) && !selected.contains($0) }
+            if !added.isEmpty, programs.filter(programsBefore.contains).allSatisfy(selected.contains) {
+                selected += added
+                monitor.selections = selected
+            }
+        }
         let elsewhere = monitor.sidebar != lastSidebar || monitor.grouping != lastGrouping
         if hasLoaded, !elsewhere, Self.shape(rows) == before {
             refreshCells()
@@ -274,29 +288,43 @@ final class ConnectionListController: NSViewController, NSOutlineViewDataSource,
         deniedCounts = counts
     }
 
-    /// Opens an app's row, to show what's under it.
+    /// Opens an app's row (and macOS's, when it's under it), to show what's under it.
     func expand(appID: String) {
-        if let row = rows.first(where: { $0.node.scope == .app(appID) }) { outlineView.expandItem(row) }
+        guard let row = rowsByID.values.first(where: { $0.node.scope == .app(appID) }) else { return }
+        if let parent = row.parent { outlineView.expandItem(parent) }
+        outlineView.expandItem(row)
     }
+
+    /// macOS's row, when it's listed.
+    var macOSRow: Row? { rowsByID[TrafficTree.macOSID] }
+
+    /// Whether a row is open.
+    func isExpanded(_ row: Row) -> Bool { outlineView.isItemExpanded(row) }
 
     /// How many rows show.
     var visibleRowCount: Int { outlineView.numberOfRows }
 
-    /// What a row's badges say, as VoiceOver reads them ("App Extension", "Denied by a blocklist"); none for a row that
-    /// doesn't show.
+    /// What a row's badges say, as VoiceOver reads them ("App Extension", "Denied by a blocklist"), opening macOS's row
+    /// for one of its programs; none for a row that doesn't show.
     func badges(for scope: MonitorSelection) -> [String] {
-        guard let row = rowsByID.values.first(where: { $0.node.scope == scope }) else { return [] }
+        guard let row = rowsByID.values.first(where: { !$0.node.isMacOS && $0.node.scope == scope }) else { return [] }
+        if let parent = row.parent, parent.node.isMacOS, !outlineView.isItemExpanded(parent) { outlineView.expandItem(parent) }
         let index = outlineView.row(forItem: row)
         let column = outlineView.column(withIdentifier: NSUserInterfaceItemIdentifier(Column.name.rawValue))
         guard index >= 0, column >= 0 else { return [] }
         return (outlineView.view(atColumn: column, row: index, makeIfNecessary: true) as? NameCell)?.badgeTexts ?? []
     }
 
-    /// The rows for the selections, opening the rows above them so they show. The list scrolls only when what's chosen
-    /// changes, to the row added last, so a reload doesn't move it.
+    /// The rows for the selections, opening the rows above them so they show. macOS's row is chosen when every one of its
+    /// programs is, in place of them. The list scrolls only when what's chosen changes, to the row added last, so a
+    /// reload doesn't move it.
     private func select(_ selections: [MonitorSelection]) {
         let wanted = Set(selections)
-        let found = rowsByID.values.filter { wanted.contains($0.node.scope) }
+        var found = rowsByID.values.filter { !$0.node.isMacOS && wanted.contains($0.node.scope) }
+        if let macOS = rowsByID[TrafficTree.macOSID], !macOS.children.isEmpty, macOS.node.scopes.allSatisfy(wanted.contains) {
+            found.removeAll { $0.parent === macOS }
+            found.append(macOS)
+        }
         for row in found {
             var ancestors: [Row] = []
             var parent = row.parent
@@ -413,8 +441,10 @@ final class ConnectionListController: NSViewController, NSOutlineViewDataSource,
             help = countries.map { Countries.name($0) }.joined(separator: ", ")
         case .last:
             let recent = open > 0 && !monitor.showsHistory
-            cell.configure(recent ? "Now" : relative.localizedString(for: node.lastActivity, relativeTo: Date()),
-                           color: recent ? Theme.successNS : .secondaryLabelColor)
+            let now = Date()
+            // Activity within the last second (or stamped a moment after this reload began) is now, not "in 0 sec.".
+            let text = recent || now.timeIntervalSince(node.lastActivity) < 1 ? "Now" : relative.localizedString(for: node.lastActivity, relativeTo: now)
+            cell.configure(text, color: recent ? Theme.successNS : .secondaryLabelColor)
         case .name, .rule, .meter:
             break
         }
@@ -437,6 +467,8 @@ final class ConnectionListController: NSViewController, NSOutlineViewDataSource,
         case let .app(key):
             let identity = monitor.identity(key)
             return (identity?.displayName ?? "Unknown", "\(identity?.signer.title ?? "") · \(hosts)", identity.map(AppIcons.icon(for:)), false)
+        case .macOS:
+            return (MacOSRow.title, "\(MacOSRow.programs(node.children.count)) · \(hosts)", MacOSRow.icon, false)
         case let .domain(domain):
             return (DomainName.unicode(domain), hosts, AppIcons.symbol("globe"), IPAddress(domain) != nil)
         case let .country(code):
@@ -491,27 +523,42 @@ final class ConnectionListController: NSViewController, NSOutlineViewDataSource,
         return tally.denied > 0 ? .denied : .allowed
     }
 
-    /// Whether a rule can be made for a row: not for a country, or for a program that couldn't be identified.
+    /// Whether a rule can be made for a row: not for a country, or for a program that couldn't be identified; for macOS's
+    /// row, for any of the programs a decision for it covers.
     private func canDecide(_ node: TrafficNode) -> Bool {
-        actions.rule(for: node.scope, action: .allow, duration: nil) != nil
+        if node.isMacOS { return !decisionScopes(node).isEmpty }
+        return actions.rule(for: node.scope, action: .allow, duration: nil) != nil
+    }
+
+    /// What Allow and Deny make rules for, for a row: its own connections; for macOS's row, those of its programs a
+    /// decision for the whole row covers, as its control in the Map view's panel does (`MonitorModel.macOSDecided`), so
+    /// not mDNSResponder's name lookups, which are always allowed.
+    private func decisionScopes(_ node: TrafficNode) -> [MonitorSelection] {
+        guard node.isMacOS else { return [node.scope] }
+        let decided = Set(monitor.macOSDecided(node.children.compactMap(\.scope.app)))
+        return node.scopes.filter { $0.app.map(decided.contains) ?? false }
     }
 
     /// The rule button's menu: allow or deny what its row shows, forever or for a while. The button is its row's alone:
-    /// it chooses its row, unless the row is already one of several chosen.
+    /// it chooses its row, unless the row is already one of several chosen. macOS's row's allows or denies its programs
+    /// together (see `decisionScopes`).
     private func showRuleMenu(for row: Row, from view: NSView) {
-        guard canDecide(row.node) else { return }
+        let node = row.node
+        guard canDecide(node) else { return }
         let index = outlineView.row(forItem: row)
         if index >= 0, !outlineView.selectedRowIndexes.contains(index) {
             outlineView.selectRowIndexes(IndexSet(integer: index), byExtendingSelection: false)
         }
-        let scope = row.node.scope
         let menu = NSMenu()
-        addDecisions(to: menu, scopes: [scope])
-        menu.addItem(.separator())
-        menu.addItem(closureMenuItem("New Rule…") { [weak self] in
-            self?.monitor.selection = scope
-            self?.actions.newRule()
-        })
+        addDecisions(to: menu, scopes: decisionScopes(node), asksBeforeDenying: node.isMacOS)
+        if !node.isMacOS {
+            let scope = node.scope
+            menu.addItem(.separator())
+            menu.addItem(closureMenuItem("New Rule…") { [weak self] in
+                self?.monitor.selection = scope
+                self?.actions.newRule()
+            })
+        }
         menu.popUp(positioning: nil, at: NSPoint(x: 0, y: view.bounds.height + 4), in: view)
     }
 
@@ -520,14 +567,21 @@ final class ConnectionListController: NSViewController, NSOutlineViewDataSource,
         addDecisions(to: menu, scopes: [scope])
     }
 
-    private func addDecisions(to menu: NSMenu, scopes: [MonitorSelection]) {
+    /// `asksBeforeDenying`: the scopes take in macOS's row's programs, which denying asks about first.
+    private func addDecisions(to menu: NSMenu, scopes: [MonitorSelection], asksBeforeDenying: Bool = false) {
         for action in [RuleAction.allow, .deny] {
             let item = NSMenuItem(title: action.title, action: nil, keyEquivalent: "")
             let sub = NSMenu()
-            sub.addItem(closureMenuItem("Forever") { [weak self] in self?.actions.decide(scopes, action) })
-            sub.addItem(closureMenuItem("For 5 Minutes") { [weak self] in self?.actions.decide(scopes, action, duration: 300) })
-            sub.addItem(closureMenuItem("For 1 Hour") { [weak self] in self?.actions.decide(scopes, action, duration: 3_600) })
-            sub.addItem(closureMenuItem("Until Logout") { [weak self] in self?.actions.decideUntilLogout(scopes, action) })
+            let decide = { [weak self] (decision: @escaping (RuleActions) -> Void) in
+                guard let self else { return }
+                let actions = actions
+                guard action == .deny, asksBeforeDenying else { return decision(actions) }
+                MacOSRow.confirmDenying(actions: actions) { decision(actions) }
+            }
+            sub.addItem(closureMenuItem("Forever") { decide { $0.decide(scopes, action) } })
+            sub.addItem(closureMenuItem("For 5 Minutes") { decide { $0.decide(scopes, action, duration: 300) } })
+            sub.addItem(closureMenuItem("For 1 Hour") { decide { $0.decide(scopes, action, duration: 3_600) } })
+            sub.addItem(closureMenuItem("Until Logout") { decide { $0.decideUntilLogout(scopes, action) } })
             item.submenu = sub
             menu.addItem(item)
         }
@@ -553,7 +607,9 @@ final class ConnectionListController: NSViewController, NSOutlineViewDataSource,
 
     func outlineViewSelectionDidChange(_ notification: Notification) {
         guard !isReloading else { return }
-        let chosen = outlineView.selectedRowIndexes.compactMap { (outlineView.item(atRow: $0) as? Row)?.node.scope }
+        // macOS's row chooses its programs.
+        var seen = Set<MonitorSelection>()
+        let chosen = outlineView.selectedRowIndexes.flatMap { (outlineView.item(atRow: $0) as? Row)?.node.scopes ?? [] }.filter { seen.insert($0).inserted }
         isReloading = true
         // In the order they were chosen: those already chosen first.
         let kept = monitor.selections.filter(chosen.contains)
@@ -596,7 +652,8 @@ final class ConnectionListController: NSViewController, NSOutlineViewDataSource,
     fileprivate func fill(_ menu: NSMenu) {
         menu.removeAllItems()
         let rows = targetRows
-        if rows.count > 1 {
+        // macOS's row: what can be done to all of its programs together.
+        if rows.count > 1 || rows.first?.node.isMacOS == true {
             fill(menu, many: rows)
             return
         }
@@ -672,16 +729,22 @@ final class ConnectionListController: NSViewController, NSOutlineViewDataSource,
         menu.addItem(closureMenuItem("Remove from List…") { [weak self] in self?.actions.removeFromList(scope) })
     }
 
-    /// The context menu of several rows chosen at once (right-clicking one of them): what can be done to all of them
-    /// together. Allow and Deny make a rule each, Reset deletes the rules about nothing but any of them, Copy Names copies
-    /// a name a line, and Hide Connections and Remove from List ask once.
+    /// The context menu of several rows chosen at once (right-clicking one of them), or of macOS's row, which stands for
+    /// its programs: what can be done to all of them together. Allow and Deny make a rule each (for macOS's row, for the
+    /// programs a decision for it covers; denying them asks first), Reset deletes the rules about nothing but any of
+    /// them, Copy Names copies a name a line, and Hide Connections and Remove from List ask once.
     private func fill(_ menu: NSMenu, many rows: [Row]) {
-        let scopes = rows.map(\.node.scope)
-        let header = NSMenuItem(title: "\(rows.count) Rows Chosen", action: nil, keyEquivalent: "")
+        var seen = Set<MonitorSelection>()
+        let scopes = rows.flatMap(\.node.scopes).filter { seen.insert($0).inserted }
+        var seenDeciding = Set<MonitorSelection>()
+        let deciding = rows.flatMap { decisionScopes($0.node) }.filter { seenDeciding.insert($0).inserted }
+        let macOS = rows.first { $0.node.isMacOS }
+        let title = rows.count == 1 && macOS != nil ? "\(MacOSRow.title): \(MacOSRow.programs(scopes.count))" : "\(rows.count) Rows Chosen"
+        let header = NSMenuItem(title: title, action: nil, keyEquivalent: "")
         header.isEnabled = false
         menu.addItem(header)
-        if !actions.rules(for: scopes, action: .allow, duration: nil).isEmpty {
-            addDecisions(to: menu, scopes: scopes)
+        if !actions.rules(for: deciding, action: .allow, duration: nil).isEmpty {
+            addDecisions(to: menu, scopes: deciding, asksBeforeDenying: macOS != nil)
         }
         if !actions.resetRules(for: scopes).isEmpty {
             let item = closureMenuItem("Reset…") { [weak self] in self?.actions.reset(scopes) }
@@ -691,7 +754,7 @@ final class ConnectionListController: NSViewController, NSOutlineViewDataSource,
         menu.addItem(.separator())
         menu.addItem(closureMenuItem("Copy Names") { [weak self] in
             guard let self else { return }
-            put(rows.map { self.name(of: $0.node) }.filter { !$0.isEmpty }.joined(separator: "\n"))
+            put(names(of: rows).joined(separator: "\n"))
         })
         menu.addItem(.separator())
         if !actions.rules(for: scopes, action: .hide, duration: nil).isEmpty {
@@ -735,14 +798,20 @@ final class ConnectionListController: NSViewController, NSOutlineViewDataSource,
         case let .app(key): monitor.identity(key).flatMap { $0.isUnknown ? nil : $0.displayName }
         case let .domain(domain): DomainName.unicode(domain)
         case let .host(host): DomainName.unicode(host.name)
-        case .country, .group: nil
+        case .macOS, .country, .group: nil
         }
+    }
+
+    /// The rows' names, for copying, a line each: macOS's row's are its programs'.
+    private func names(of rows: [Row]) -> [String] {
+        rows.flatMap { $0.node.isMacOS ? $0.children : [$0] }.map { name(of: $0.node) }.filter { !$0.isEmpty }
     }
 
     /// What a row is called, for copying.
     private func name(of node: TrafficNode) -> String {
         switch node.kind {
         case let .app(key): monitor.identity(key)?.displayName ?? key
+        case .macOS: MacOSRow.title
         case let .domain(domain): domain
         case let .country(code): code.isEmpty ? "" : Countries.name(code)
         case let .group(group): group.title
@@ -759,7 +828,7 @@ final class ConnectionListController: NSViewController, NSOutlineViewDataSource,
             token = name.contains(" ") ? "app:\"\(name)\"" : "app:\(name)"
         case let .domain(domain): token = "host:\(domain)"
         case let .country(code): token = code.isEmpty ? "" : "country:\(code.lowercased())"
-        case .group: return
+        case .macOS, .group: return
         case let .host(host): token = IPAddress(host.name) == nil ? "host:\(host.name)" : "ip:\(host.name)"
         }
         guard !token.isEmpty else { return }
@@ -788,7 +857,7 @@ final class ConnectionListController: NSViewController, NSOutlineViewDataSource,
 
     /// Edit ▸ Copy (⌘C): the chosen rows' names, a line each.
     @objc func copy(_ sender: Any?) {
-        let names = chosenRows.map { name(of: $0.node) }.filter { !$0.isEmpty }
+        let names = names(of: chosenRows)
         guard !names.isEmpty else { return }
         put(names.joined(separator: "\n"))
     }

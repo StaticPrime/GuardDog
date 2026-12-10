@@ -119,6 +119,8 @@ final class MonitorContentController: NSViewController, NSSplitViewDelegate {
         mapSplit?.isHidden = layout != .map
         statisticsHost?.isHidden = layout != .statistics
         if layout == .map, mapSplit == nil { mapSplit = makeMapSplit() }
+        // The Map view's list and map cover just the time its menu (or chart) shows; Details lists every live connection.
+        app.monitor.narrowsLiveToTime = layout == .map
         if layout == .statistics, statisticsHost == nil {
             let host = NSHostingView(rootView: StatisticsView(app: app))
             host.sizingOptions = []

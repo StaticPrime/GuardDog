@@ -44,7 +44,7 @@ extension ProcessIdentity {
             if let signingID { return "APPLE/" + signingID }
         case .appStore, .developerID, .development:
             if let teamID, let signingID { return teamID + "/" + signingID }
-        case .adHoc, .unsigned, .invalid:
+        case .adHoc, .unsigned, .invalid, .unchecked:
             break
         }
         return path

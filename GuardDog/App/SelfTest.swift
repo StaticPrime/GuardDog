@@ -88,6 +88,8 @@ enum SelfTest {
         await checkPreferences(app)
         await checkHelperRow(app)
         await checkMapPanel(app, controller)
+        await checkMapSearch(app, controller)
+        await checkMacOSGroup(app, controller)
         await checkUpdateLink(delegate, app, controller)
         await checkCheckForUpdates(controller)
         await checkUninstall(app)
@@ -200,7 +202,10 @@ enum SelfTest {
         check("the Monitor lists every app that connected", await waitFor { monitor.allApps.count == expectedApps },
               "\(monitor.allApps.count) of \(expectedApps)")
         let list = controller.content.list
-        check("the list shows a row for each app", await waitFor { list.visibleRowCount == monitor.apps.count }, "\(list.visibleRowCount)")
+        // (macOS's background programs, under one row of their own.)
+        let appRowCount = { monitor.apps.filter { !monitor.isUnderMacOS($0.id) }.count + (monitor.apps.contains { monitor.isUnderMacOS($0.id) } ? 1 : 0) }
+        check("the list shows a row for each app, and one for macOS’s programs", await waitFor { list.visibleRowCount == appRowCount() },
+              "\(list.visibleRowCount) of \(appRowCount())")
         let sidebarRows = controller.sidebar.outlineView.numberOfRows
         check("the sidebar lists All Connections, DNS, the five rules lists, Clean Up, the groups, blocklists, profiles and networks, under their headings, and no apps (the panel and the list have them)",
               sidebarRows == 14,

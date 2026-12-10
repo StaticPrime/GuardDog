@@ -141,7 +141,7 @@ final class FilterClientSession: NSObject, FilterServiceXPC, @unchecked Sendable
         case .settings:
             reply(XPCCodec.encode(FilterResponse.settings(core.currentSettings.withholdingDNSPasswords)))
         case .alerts:
-            reply(XPCCodec.encode(FilterResponse.alerts(core.currentAlerts)))
+            reply(XPCCodec.encode(FilterResponse.alerts(OtherUsers.visible(core.currentAlerts, to: viewer))))
         case let .addRules(rules):
             change(reply, "Added \(rules.count) rules") { try core.addRules(rules) }
         case let .updateRules(rules):
@@ -162,11 +162,12 @@ final class FilterClientSession: NSObject, FilterServiceXPC, @unchecked Sendable
             log.info("History deleted for \(scope.isEverything ? "everything" : "\(scope.apps.count) apps and \(scope.hosts.count) hosts", privacy: .public)")
             reply(XPCCodec.encode(FilterService.shared.forgetHistory(scope)))
         case let .answer(answer):
+            // An alert for someone else's connection, hidden from this client, is answered as one that isn't there.
             change(reply, "An alert was answered: \(answer.action.rawValue), \(answer.lifetime.rawValue)") {
-                try core.answer(answer, userID: hello.userID)
+                try core.answer(answer, userID: hello.userID, hidingOthersFrom: viewer)
             }
         case let .passAlert(id):
-            change(reply, "An alert was passed to the fallback") { core.passAlert(id) }
+            change(reply, "An alert was passed to the fallback") { core.passAlert(id, hidingOthersFrom: viewer) }
         case .library:
             reply(XPCCodec.encode(FilterResponse.library(core.currentLibrary)))
         case let .saveProfile(profile):
@@ -217,7 +218,7 @@ final class FilterClientSession: NSObject, FilterServiceXPC, @unchecked Sendable
         case .dnsStatus:
             reply(XPCCodec.encode(FilterResponse.dnsStatus(DNSProxy.shared.activity.report())))
         case let .dnsLog(query):
-            reply(XPCCodec.encode(FilterResponse.dnsLog(DNSProxy.shared.activity.entries(query))))
+            reply(XPCCodec.encode(FilterResponse.dnsLog(DNSProxy.shared.activity.entries(query, hidingOthersFrom: viewer))))
         case let .testDNS(server):
             DNSProxy.shared.test(server) { result in reply(XPCCodec.encode(FilterResponse.dnsTest(result))) }
         case let .testDNSName(server, name):
@@ -284,7 +285,8 @@ final class FilterClientSession: NSObject, FilterServiceXPC, @unchecked Sendable
 
     private var core: FilterCore { FilterService.shared.core }
 
-    /// Who the connections are shown to, when Settings ▸ Security hides other people's from them; nil otherwise.
+    /// Who the connections, the alerts waiting and the DNS lookups are shown to, when Settings ▸ Security hides other
+    /// people's from them; nil otherwise.
     private var viewer: uid_t? { core.currentSettings.security.hidesOtherUsers ? userID : nil }
 
     /// Makes a change the client asked for, says how it went, and acts on it at once.

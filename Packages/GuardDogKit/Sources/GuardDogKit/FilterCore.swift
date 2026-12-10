@@ -460,9 +460,12 @@ public final class FilterCore: @unchecked Sendable {
     }
 
     /// Connections alike enough to share one alert: the same app (through the same process), direction, server, port
-    /// and protocol.
+    /// and protocol, run by the same user. One person's connections never join another's alert, so an alert, the
+    /// connections it counts and the addresses it lists can be hidden from other people whole, and answering it
+    /// decides only that person's.
     static func alertKey(_ facts: FlowFacts) -> String {
-        [facts.app.key, facts.via?.key ?? "", facts.direction.rawValue, facts.remoteName, "\(facts.servicePort ?? 0)", facts.transport.rawValue]
+        [facts.app.key, facts.via?.key ?? "", facts.direction.rawValue, facts.remoteName, "\(facts.servicePort ?? 0)", facts.transport.rawValue,
+         facts.userID.map(String.init) ?? ""]
             .joined(separator: "|")
     }
 
@@ -479,17 +482,22 @@ public final class FilterCore: @unchecked Sendable {
     }
 
     /// The program as rules knew it, when a rule was made for a program at the same path that was signed another way.
+    /// A program whose signature couldn't be read hasn't changed as far as anyone knows: its rules just don't apply.
     private func changedIdentity(of app: ProcessIdentity) -> ProcessIdentity? {
-        guard !app.path.isEmpty, let known = identitiesByPath[app.location], !known.contains(where: { $0.key == app.key }) else { return nil }
+        guard !app.path.isEmpty, app.signer != .unchecked, let known = identitiesByPath[app.location], !known.contains(where: { $0.key == app.key }) else { return nil }
         return known.first
     }
 
     // MARK: Answering
 
-    /// Someone answered an alert (`userID`: who, for a rule that lasts until they log out).
-    public func answer(_ answer: AlertAnswer, userID: UInt32? = nil) throws {
+    /// Someone answered an alert (`userID`: who, for a rule that lasts until they log out). With `viewer` (Settings ▸
+    /// Security hides other people's connections from them), an alert for someone else's connection is one they can't
+    /// see, so it's as if there were no such alert.
+    public func answer(_ answer: AlertAnswer, userID: UInt32? = nil, hidingOthersFrom viewer: UInt32? = nil) throws {
         try lock.withLock {
-            guard let state = alerts[answer.alertID] else { throw FilterCoreError.noSuchAlert }
+            guard let state = alerts[answer.alertID], !OtherUsers.isHidden(state.alert.facts.userID, from: viewer) else {
+                throw FilterCoreError.noSuchAlert
+            }
             let now = clock()
             let facts = state.alert.facts
             if let choice = answer.identity {
@@ -618,10 +626,11 @@ public final class FilterCore: @unchecked Sendable {
         }
     }
 
-    /// The person can't be interrupted now: the alert is decided as when no one can answer, with a rule for review.
-    public func passAlert(_ id: UUID) {
+    /// The person can't be interrupted now: the alert is decided as when no one can answer, with a rule for review. With
+    /// `viewer`, an alert for someone else's connection is left alone, as one that isn't there.
+    public func passAlert(_ id: UUID, hidingOthersFrom viewer: UInt32? = nil) {
         lock.withLock {
-            guard alerts[id] != nil else { return }
+            guard let state = alerts[id], !OtherUsers.isHidden(state.alert.facts.userID, from: viewer) else { return }
             decideWithoutAnswer(id, action: settings.fallback.action, reason: .fallback, at: clock())
             reconsiderAlerts(at: clock())
         }
@@ -836,7 +845,7 @@ public final class FilterCore: @unchecked Sendable {
         for (offset, rule) in new.enumerated() {
             indexByID[rule.id] = start + offset
             if rule.isEnabled, case let .program(program) = rule.process, program.checksIdentity, !program.identity.path.isEmpty,
-               identitiesByPath[program.identity.location]?.contains(where: { $0.key == program.identity.key }) != true {
+               program.identity.signer != .unchecked, identitiesByPath[program.identity.location]?.contains(where: { $0.key == program.identity.key }) != true {
                 identitiesByPath[program.identity.location, default: []].append(program.identity)
             }
         }
@@ -882,7 +891,8 @@ public final class FilterCore: @unchecked Sendable {
         indexByID = Dictionary(rules.enumerated().map { ($1.id, $0) }, uniquingKeysWith: { first, _ in first })
         identitiesByPath = [:]
         for rule in rules where rule.isEnabled {
-            guard case let .program(program) = rule.process, program.checksIdentity, !program.identity.path.isEmpty else { continue }
+            guard case let .program(program) = rule.process, program.checksIdentity, !program.identity.path.isEmpty,
+                  program.identity.signer != .unchecked else { continue }
             if identitiesByPath[program.identity.location]?.contains(where: { $0.key == program.identity.key }) != true {
                 identitiesByPath[program.identity.location, default: []].append(program.identity)
             }

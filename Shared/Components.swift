@@ -238,6 +238,6 @@ struct StatTile: View {
 
 extension SignerKind {
     /// The signer, and for a signature that doesn't prove who made the program, that it isn't verified: said in words,
-    /// not only by the warning color. "Not signed" says it already.
-    var verifiedTitle: String { isTrusted || self == .unsigned ? title : "\(title) (not verified)" }
+    /// not only by the warning color. "Not signed" and "Couldn’t be checked" say it already.
+    var verifiedTitle: String { isTrusted || self == .unsigned || self == .unchecked ? title : "\(title) (not verified)" }
 }

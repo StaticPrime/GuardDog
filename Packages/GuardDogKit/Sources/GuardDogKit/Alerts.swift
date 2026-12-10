@@ -69,7 +69,12 @@ public enum AlertWarning: Codable, Hashable, Sendable {
 
     public var title: String {
         switch self {
-        case let .signature(signer): signer == .development ? "Development build" : signer.title
+        case let .signature(signer):
+            switch signer {
+            case .development: "Development build"
+            case .unchecked: "Signature not checked"
+            default: signer.title
+            }
         case .translocated: "Opened from a download"
         case .internationalName: "International name"
         case .noHostname: "No host name"
@@ -86,6 +91,8 @@ public enum AlertWarning: Codable, Hashable, Sendable {
             "The program's signature doesn't match its code: it was changed after it was signed, or it's damaged."
         case .signature(.unsigned):
             "The program isn't signed, so there's no telling who made it."
+        case .signature(.unchecked):
+            "GuardDog couldn't read the program's signature, so there's no telling who made it. Its rules know it by where it is."
         case .signature:
             "The program is signed without an identity (ad hoc), so there's no telling who made it."
         case .translocated:

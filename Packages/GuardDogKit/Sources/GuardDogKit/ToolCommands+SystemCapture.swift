@@ -167,7 +167,10 @@ private final class SystemCaptureRun {
         let console = context.environment.console
         showsProgress = !context.output.isJSON && console.errorIsTerminal
         if path != "-" {
-            guard FileManager.default.createFile(atPath: path, contents: nil), let handle = FileHandle(forWritingAtPath: path) else {
+            // The capture may hold what the programs sent unencrypted: no one else may read it (under sudo, it's given
+            // to the person who ran sudo).
+            let owner = OwnerOnlyFile.Owner.sudoer(userID: context.environment.userID, variables: context.environment.variables)
+            guard let handle = try? OwnerOnlyFile.create(atPath: path, owner: owner) else {
                 throw CommandLineError(.failure, "\(path) can’t be written.")
             }
             self.handle = handle

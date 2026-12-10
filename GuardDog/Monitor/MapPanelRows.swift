@@ -134,13 +134,41 @@ struct RateSample: Equatable {
     static let zero = RateSample(sent: 0, received: 0)
 }
 
-/// A row of the panel: an app, or one of its hosts. Rows are kept by id and reused, so what's open and chosen stays as
-/// the panel reloads.
+/// What macOS's row in the panel sums up: its programs, and their traffic and verdicts together.
+struct MacOSSummary {
+    var programs: Int
+    var sent: UInt64
+    var received: UInt64
+    var verdicts: VerdictTally
+
+    init(_ apps: [AppSummary]) {
+        programs = apps.count
+        sent = apps.reduce(0) { $0 + $1.sent }
+        received = apps.reduce(0) { $0 + $1.received }
+        var verdicts = VerdictTally()
+        for app in apps {
+            verdicts.allowed += app.verdicts.allowed
+            verdicts.denied += app.verdicts.denied
+            verdicts.waiting += app.verdicts.waiting
+            verdicts.ruleIDs += app.verdicts.ruleIDs.filter { !verdicts.ruleIDs.contains($0) }
+            verdicts.entries += app.verdicts.entries.filter { !verdicts.entries.contains($0) }
+        }
+        self.verdicts = verdicts
+    }
+}
+
+/// A row of the panel: an app, one of its hosts, or the row macOS's background programs are listed under (whose
+/// children are their apps' rows). Rows are kept by id and reused, so what's open and chosen stays as the panel reloads.
 final class MapPanelRow: NSObject {
     enum Kind {
         case app(AppSummary)
+        /// macOS's own background programs, together.
+        case macOS(MacOSSummary)
         case host(HostSummary)
     }
+
+    /// macOS's row's id.
+    static let macOSID = "m:macOS"
 
     let id: String
     var kind: Kind
@@ -160,26 +188,48 @@ final class MapPanelRow: NSObject {
         self.kind = kind
     }
 
+    /// What choosing the row chooses in the Monitor: the app's or the host's scope; for macOS's row, each of its
+    /// programs'.
+    var scopes: [MonitorSelection] { isMacOS ? children.map(\.scope) : [scope] }
+
+    /// An app's or a host's scope. macOS's row has none of its own, and one that covers nothing a rule could be made
+    /// for: what it stands for is `scopes`.
     var scope: MonitorSelection {
         switch kind {
         case let .app(summary): .app(summary.id)
+        case .macOS: MonitorSelection()
         case let .host(host): .host(app: host.app, host: host.id)
         }
     }
 
+    /// The apps the row is about: its own, or macOS's programs.
+    var appKeys: [String] {
+        switch kind {
+        case let .app(summary): [summary.id]
+        case .macOS: children.map(\.appKey)
+        case let .host(host): [host.app]
+        }
+    }
+
+    /// The app the row is about ("" for macOS's row, which is about several).
     var appKey: String {
         switch kind {
         case let .app(summary): summary.id
+        case .macOS: ""
         case let .host(host): host.app
         }
     }
 
     var host: HostSummary? { if case let .host(host) = kind { host } else { nil } }
     var isApp: Bool { if case .app = kind { true } else { false } }
+    var isMacOS: Bool { if case .macOS = kind { true } else { false } }
+    /// A row at an app's level: an app, or macOS's row among them.
+    var isAppLevel: Bool { host == nil }
 
     var sent: UInt64 {
         switch kind {
         case let .app(summary): summary.sent
+        case let .macOS(summary): summary.sent
         case let .host(host): host.sent
         }
     }
@@ -187,6 +237,7 @@ final class MapPanelRow: NSObject {
     var received: UInt64 {
         switch kind {
         case let .app(summary): summary.received
+        case let .macOS(summary): summary.received
         case let .host(host): host.received
         }
     }
@@ -194,9 +245,67 @@ final class MapPanelRow: NSObject {
     var verdicts: VerdictTally {
         switch kind {
         case let .app(summary): summary.verdicts
+        case let .macOS(summary): summary.verdicts
         case let .host(host): host.verdicts
         }
     }
+}
+
+/// The row macOS's own background programs (timed, apsd, Control Center) are listed under, in the Map view's panel and
+/// the Details list: what it's called, its icon, and the question denying it asks first.
+@MainActor
+enum MacOSRow {
+    static var title: String { TrafficTree.macOSTitle }
+
+    /// A Mac, not Apple's logo.
+    static let icon = NSImage(named: NSImage.computerName)
+
+    /// "1 program", "12 programs".
+    static func programs(_ count: Int) -> String { count == 1 ? "1 program" : "\(count) programs" }
+
+    /// What it is, as VoiceOver reads it first: "macOS, 12 programs".
+    static func spoken(_ count: Int) -> String { "\(title), \(programs(count))" }
+
+    /// What its control shows, in words, where the state's own words are about one app.
+    static func explanation(_ state: RuleToggleState, programs states: [RuleToggleState]) -> String {
+        switch state {
+        case let .allowed(review):
+            return review ? "Allowed: macOS’s programs are all allowed, some by rules to review." : "Allowed: macOS’s programs are all allowed."
+        case let .denied(review):
+            return review ? "Denied: macOS’s programs are all denied, some by rules to review." : "Denied: macOS’s programs are all denied."
+        case let .unset(asks):
+            return asks ? "Asks each time: Ask rules decide macOS’s programs’ connections."
+                : "No rule: GuardDog asks about macOS’s programs’ next connections, or decides them by the mode."
+        case .mixed:
+            let relevant = states.filter { $0 != .exempt }
+            let allowed = relevant.filter { $0.side == .allow }.count, denied = relevant.filter { $0.side == .deny }.count
+            let others = relevant.count - allowed - denied
+            let parts = [allowed > 0 ? "\(allowed) allowed" : nil, denied > 0 ? "\(denied) denied" : nil,
+                         others > 0 ? "\(others) undecided or partly" : nil].compactMap { $0 }
+            return "macOS’s programs aren’t all decided alike: \(parts.joined(separator: ", ")). Open the row to see each one."
+        case .waiting:
+            return "Waiting for an answer: an alert asks about a connection of one of macOS’s programs."
+        default:
+            return state.explanation
+        }
+    }
+
+    /// Denying macOS's programs asks first: they keep the time, software updates, iCloud and more working. `deny` runs
+    /// once the person says so.
+    static func confirmDenying(actions: RuleActions, deny: @escaping () -> Void) {
+        let alert = NSAlert()
+        alert.messageText = "Deny macOS’s programs?"
+        alert.informativeText = "macOS’s own programs keep the Mac’s time, software updates, iCloud, notifications and more working. "
+            + "Denied, those may stop working until you allow them again."
+        alert.addButton(withTitle: "Deny")
+        alert.addButton(withTitle: "Cancel")
+        alert.buttons.first?.hasDestructiveAction = true
+        alert.window.identifier = NSUserInterfaceItemIdentifier(alertIdentifier)
+        actions.confirm(alert, deny)
+    }
+
+    /// The question's window's identifier, for the self-test.
+    static let alertIdentifier = "GuardDogDenyMacOS"
 }
 
 /// The panel's words for its rows: their names, and what their controls do, as VoiceOver says them ("Allow Safari",
@@ -209,6 +318,7 @@ enum MapPanelText {
     static func name(of row: MapPanelRow, monitor: MonitorModel) -> String {
         switch row.kind {
         case let .app(summary): summary.identity.displayName
+        case .macOS: MacOSRow.title
         case let .host(host): DomainName.unicode(host.name)
         }
     }
@@ -218,6 +328,7 @@ enum MapPanelText {
         let verb = action == .allow ? "Allow" : "Deny"
         switch row.kind {
         case let .app(summary): return "\(verb) \(summary.identity.displayName)"
+        case .macOS: return "\(verb) macOS’s programs"
         case let .host(host): return "\(verb) \(DomainName.unicode(host.name)) for \(appName(host.app, monitor: monitor))"
         }
     }

@@ -98,10 +98,13 @@ struct MonitorChartPanel: View {
         guard end == nil else { return describe(page.interval(endingAt: end)) }
         switch page {
         case .minute: return "Last minute"
+        case .twoMinutes: return "Last 2 minutes"
         case .fiveMinutes: return "Last 5 minutes"
         case .tenMinutes: return "Last 10 minutes"
         case .hour: return "Last hour"
+        case .fiveHours: return "Last 5 hours"
         case .day: return "Last 24 hours"
+        case .threeDays: return "Last 3 days"
         case .week: return "Last 7 days"
         case .month: return "Last 30 days"
         case .year: return "Last 52 weeks"
@@ -117,9 +120,12 @@ struct MonitorChartPanel: View {
         }
     }
 
+    /// The chart's pages, and the page shown when the Map view's time menu chose one between them (2 minutes, 5 hours,
+    /// 3 days), so the picker always shows which.
     private var pagePicker: some View {
-        Picker("Page", selection: Binding(get: { monitor.page }, set: { monitor.page = $0; monitor.jumpToNow() })) {
-            ForEach(ChartPage.allCases, id: \.self) { Text($0.title).tag($0) }
+        let pages = ChartPage.allCases.filter { ChartPage.steps.contains($0) || $0 == monitor.page }
+        return Picker("Page", selection: Binding(get: { monitor.page }, set: { monitor.page = $0; monitor.jumpToNow() })) {
+            ForEach(pages, id: \.self) { Text($0.title).tag($0) }
         }
     }
 

@@ -22,7 +22,8 @@ extension SelfTest {
               await waitFor { monitor.nodes.contains { $0.id == "c:US" } && monitor.nodes.contains { $0.id == "c:CH" } },
               monitor.nodes.map(\.id).joined(separator: ", "))
         monitor.grouping = .app
-        check("grouping by app again", await waitFor { monitor.nodes.allSatisfy { if case .app = $0.kind { true } else { false } } })
+        check("grouping by app again (and macOS's row among the apps)",
+              await waitFor { monitor.nodes.allSatisfy { if case .app = $0.kind { true } else { $0.isMacOS } } })
         check("the list shows the tree's rows", await waitFor { list.visibleRowCount >= monitor.nodes.count })
 
         // The filter bar and the search's tokens.
