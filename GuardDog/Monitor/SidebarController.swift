@@ -71,6 +71,9 @@ final class SidebarController: NSViewController, NSOutlineViewDataSource, NSOutl
     private let dnsNode = Node(.dns)
     private var libraryNodes: [Node.Kind: Node] = [:]
     private var isReloading = false
+    /// The rows as last loaded (the rail or the full sidebar, and every row's kind in order): while they're the same,
+    /// their counts are updated in place.
+    private var loadedShape: [String]?
 
     init(monitor: MonitorModel, state: FilterState, actions: RuleActions) {
         self.monitor = monitor
@@ -128,15 +131,27 @@ final class SidebarController: NSViewController, NSOutlineViewDataSource, NSOutl
         return node
     }
 
-    /// The rows again (their counts, and the library's groups, lists and profiles), keeping what's chosen.
+    /// The rows again (their counts, and the library's groups, lists and profiles), keeping what's chosen. While the
+    /// rows are the same, as they are as the Monitor's figures change each second, only what they show is updated.
     func reload() {
         let library = state.library
         groupsNode.children = library.groups.map { libraryNode(.ruleGroup($0.id)) }
         blocklistsNode.children = library.blocklists.map { libraryNode(.blocklist($0.id)) }
         profilesNode.children = library.profiles.map { libraryNode(.profile($0.id)) }
+        let shape = [isMinimized ? "rail" : "full"] + groups.flatMap { group in
+            [group] + group.children.flatMap { [$0] + $0.children } }.map { "\($0.kind)" }
         isReloading = true
-        outlineView.reloadData()
-        for group in groups { outlineView.expandItem(group) }
+        defer { isReloading = false }
+        if shape == loadedShape {
+            outlineView.enumerateAvailableRowViews { rowView, index in
+                guard let node = outlineView.item(atRow: index) as? Node, let cell = rowView.view(atColumn: 0) as? NSView else { return }
+                configure(cell, node)
+            }
+        } else {
+            loadedShape = shape
+            outlineView.reloadData()
+            for group in groups { outlineView.expandItem(group) }
+        }
         // A group, list or profile that's chosen shows inside its open parent.
         switch monitor.sidebar {
         case .group: outlineView.expandItem(groupsNode)
@@ -145,7 +160,6 @@ final class SidebarController: NSViewController, NSOutlineViewDataSource, NSOutl
         default: break
         }
         select(monitor.sidebar)
-        isReloading = false
     }
 
     private func select(_ item: SidebarItem) {
@@ -231,20 +245,31 @@ final class SidebarController: NSViewController, NSOutlineViewDataSource, NSOutl
 
     func outlineView(_ outlineView: NSOutlineView, viewFor tableColumn: NSTableColumn?, item: Any) -> NSView? {
         guard let node = item as? Node else { return nil }
+        let cell: NSTableCellView
+        if node.isHeading {
+            cell = outlineView.makeView(withIdentifier: SidebarHeadingCell.identifier, owner: self) as? SidebarHeadingCell ?? SidebarHeadingCell()
+        } else {
+            cell = sidebarCell(outlineView)
+        }
+        configure(cell, node)
+        return cell
+    }
+
+    /// What a row shows, in its cell: as the cell is made, and as its counts change.
+    private func configure(_ view: NSView, _ node: Node) {
+        if case let .group(title) = node.kind {
+            (view as? SidebarHeadingCell)?.configure(title: title, asLine: isMinimized, first: node === groups.first)
+            return
+        }
+        guard let cell = view as? SidebarCell else { return }
         switch node.kind {
-        case let .group(title):
-            let cell = outlineView.makeView(withIdentifier: SidebarHeadingCell.identifier, owner: self) as? SidebarHeadingCell
-                ?? SidebarHeadingCell()
-            cell.configure(title: title, asLine: isMinimized, first: node === groups.first)
-            return cell
+        case .group:
+            break
         case .allConnections:
-            let cell = sidebarCell(outlineView)
             let open = monitor.totals.open
-            cell.configure(title: "All Connections", image: NSImage(systemSymbolName: "network", accessibilityDescription: nil),
+            cell.configure(title: "All Connections", image: AppIcons.symbol("network"),
                            badge: open, symbol: true, spoken: open > 0 ? ["\(open) open"] : [])
-            return cell
         case let .rules(scope):
-            let cell = sidebarCell(outlineView)
             let count = switch scope {
             case .all: state.rules.count
             case .toReview: state.reviewCount
@@ -252,14 +277,11 @@ final class SidebarController: NSViewController, NSOutlineViewDataSource, NSOutl
             case .recentChanges, .denied: state.rules.count { scope.includes($0) }
             }
             let review = scope == .toReview && count > 0
-            cell.configure(title: scope.title, image: NSImage(systemSymbolName: scope.symbol, accessibilityDescription: nil), badge: count,
+            cell.configure(title: scope.title, image: AppIcons.symbol(scope.symbol), badge: count,
                            symbol: true, badgeColor: review ? Theme.shieldTextNS : nil, dot: review ? Theme.shieldTextNS : nil,
                            spoken: count > 0 ? [SidebarCell.count(count, "rule", "rules")] : [])
-            return cell
         default:
-            let cell = sidebarCell(outlineView)
             configureLibraryCell(cell, node.kind)
-            return cell
         }
     }
 
@@ -267,7 +289,7 @@ final class SidebarController: NSViewController, NSOutlineViewDataSource, NSOutl
     /// a dot on Rule Groups or Blocklists says one of theirs couldn't update, and on Profiles that a profile is on.
     private func configureLibraryCell(_ cell: SidebarCell, _ kind: Node.Kind) {
         let library = state.library
-        let symbol = { (name: String) in NSImage(systemSymbolName: name, accessibilityDescription: nil) }
+        let symbol = { (name: String) in AppIcons.symbol(name) }
         let failed = ["an update failed"]
         switch kind {
         case .cleanUp:
@@ -283,8 +305,8 @@ final class SidebarController: NSViewController, NSOutlineViewDataSource, NSOutl
             cell.configure(title: group.name, image: symbol(SidebarSymbols.group(group)), badge: rules, symbol: true,
                            badgeColor: failed ? Theme.dangerNS : nil, dimmed: !group.isEnabled,
                            spoken: [rules > 0 ? SidebarCell.count(rules, "rule", "rules") : nil, group.isEnabled ? nil : "off",
-                                    failed ? "update failed" : nil].compactMap { $0 })
-            cell.addToolTip(group.subscription?.lastError.map { "Couldn’t update: \($0)" })
+                                    failed ? "update failed" : nil].compactMap { $0 },
+                           toolTip: group.subscription?.lastError.map { "Couldn’t update: \($0)" })
         case .blocklists:
             let failing = library.blocklists.contains { $0.subscription.lastError != nil }
             cell.configure(title: "Blocklists", image: symbol(SidebarSymbols.blocklists), badge: 0, symbol: true,
@@ -296,8 +318,8 @@ final class SidebarController: NSViewController, NSOutlineViewDataSource, NSOutl
                            badgeText: failed ? "!" : (list.entryCount > 0 ? SidebarCell.compact(list.entryCount) : nil),
                            badgeColor: failed ? Theme.dangerNS : nil, dimmed: !list.isEnabled,
                            spoken: [list.entryCount > 0 ? SidebarCell.count(list.entryCount, "entry", "entries") : nil, list.isEnabled ? nil : "off",
-                                    failed ? "update failed" : nil].compactMap { $0 })
-            cell.addToolTip(list.subscription.lastError.map { "Couldn’t update: \($0)" })
+                                    failed ? "update failed" : nil].compactMap { $0 },
+                           toolTip: list.subscription.lastError.map { "Couldn’t update: \($0)" })
         case .profiles:
             cell.configure(title: "Profiles", image: symbol(SidebarSymbols.profiles), badge: 0, symbol: true,
                            badgeText: state.activeProfile?.name, badgeColor: Theme.successNS,
@@ -311,13 +333,11 @@ final class SidebarController: NSViewController, NSOutlineViewDataSource, NSOutl
         case .networks:
             let count = library.networks.count
             cell.configure(title: "Networks", image: symbol(SidebarSymbols.networks), badge: count, symbol: true,
-                           spoken: count > 0 ? ["\(count) known"] : [])
-            cell.addToolTip(library.currentNetwork.map { "Now on \($0.name)" })
+                           spoken: count > 0 ? ["\(count) known"] : [], toolTip: library.currentNetwork.map { "Now on \($0.name)" })
         case .dns:
             let on = state.settings.dns.isOn
             cell.configure(title: "DNS", image: symbol(SidebarSymbols.dns), badge: 0, symbol: true, badgeText: on ? nil : "Off",
-                           spoken: on ? [] : ["off"])
-            cell.addToolTip(on ? "GuardDog’s DNS proxy answers every app’s lookups" : "GuardDog’s DNS proxy is off")
+                           spoken: on ? [] : ["off"], toolTip: on ? "GuardDog’s DNS proxy answers every app’s lookups" : "GuardDog’s DNS proxy is off")
         default:
             break
         }
@@ -466,25 +486,30 @@ final class SidebarCell: NSTableCellView {
 
     /// `spoken` is what VoiceOver says after the name, in words: the badge's count, and what its color, the dimmed name
     /// and the rail's dot show ("off", "update failed"). `dot`: the rail's dot, for what needs a look.
+    /// `toolTip`: one of the row's own; on the rail, under its name. Only what changed is set again.
     func configure(title text: String, image: NSImage?, badge count: Int, symbol: Bool, badgeText: String? = nil, badgeColor: NSColor? = nil,
-                   dot dotColor: NSColor? = nil, dimmed: Bool = false, spoken: [String] = []) {
-        title.stringValue = text
-        title.textColor = dimmed ? .secondaryLabelColor : .labelColor
-        icon.image = image
-        icon.contentTintColor = symbol ? Theme.accentNS : nil
-        icon.alphaValue = dimmed ? 0.5 : 1
-        badge.stringValue = badgeText ?? (count > 0 ? "\(count)" : "")
-        badge.textColor = badgeColor ?? .secondaryLabelColor
-        dot.color = isCompact ? dotColor : nil
-        setAccessibilityLabel(([text] + spoken).joined(separator: ", "))
+                   dot dotColor: NSColor? = nil, dimmed: Bool = false, spoken: [String] = [], toolTip own: String? = nil) {
+        if title.stringValue != text { title.stringValue = text }
+        let textColor: NSColor = dimmed ? .secondaryLabelColor : .labelColor
+        if title.textColor != textColor { title.textColor = textColor }
+        if icon.image !== image { icon.image = image }
+        let tint = symbol ? Theme.accentNS : nil
+        if icon.contentTintColor != tint { icon.contentTintColor = tint }
+        let alpha: CGFloat = dimmed ? 0.5 : 1
+        if icon.alphaValue != alpha { icon.alphaValue = alpha }
+        let shown = badgeText ?? (count > 0 ? "\(count)" : "")
+        if badge.stringValue != shown { badge.stringValue = shown }
+        let badgeTint = badgeColor ?? .secondaryLabelColor
+        if badge.textColor != badgeTint { badge.textColor = badgeTint }
+        let dotColor = isCompact ? dotColor : nil
+        if dot.color != dotColor { dot.color = dotColor }
+        let label = ([text] + spoken).joined(separator: ", ")
+        if accessibilityLabel() != label { setAccessibilityLabel(label) }
         // On the rail, the tooltip names the row: "To Review (3 rules)".
-        toolTip = isCompact ? (spoken.isEmpty ? text : "\(text) (\(spoken.joined(separator: ", ")))") : nil
-    }
-
-    /// A tooltip of the row's own; on the rail, under its name.
-    func addToolTip(_ text: String?) {
-        guard let text else { return }
-        toolTip = [toolTip, text].compactMap { $0 }.joined(separator: "\n")
+        let name = isCompact ? (spoken.isEmpty ? text : "\(text) (\(spoken.joined(separator: ", ")))") : nil
+        let tip = [name, own].compactMap { $0 }.joined(separator: "\n")
+        let wanted = tip.isEmpty ? nil : tip
+        if toolTip != wanted { toolTip = wanted }
     }
 
     /// "1 rule", "12 rules".
@@ -551,9 +576,9 @@ final class SidebarHeadingCell: NSTableCellView {
     required init?(coder: NSCoder) { fatalError("init(coder:) is not supported") }
 
     func configure(title text: String, asLine: Bool, first: Bool) {
-        title.stringValue = text
-        title.isHidden = asLine
-        line.isHidden = !asLine || first
-        setAccessibilityLabel(text)
+        if title.stringValue != text { title.stringValue = text }
+        if title.isHidden != asLine { title.isHidden = asLine }
+        if line.isHidden != (!asLine || first) { line.isHidden = !asLine || first }
+        if accessibilityLabel() != text { setAccessibilityLabel(text) }
     }
 }

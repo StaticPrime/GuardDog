@@ -58,6 +58,8 @@ final class ConnectionListController: NSViewController, NSOutlineViewDataSource,
     private var rows: [Row] = []
     private var rowsByID: [String: Row] = [:]
     private var isReloading = false
+    /// The list has been loaded once: after that, rows that stay where they were are updated in place.
+    private var hasLoaded = false
     private var lastSidebar: SidebarItem?
     private var lastGrouping: TrafficGrouping?
     /// Each row's denied connections at the last reload, so a new denial flashes its row.
@@ -172,9 +174,12 @@ final class ConnectionListController: NSViewController, NSOutlineViewDataSource,
 
     // MARK: Reloading
 
-    /// The rows again, keeping what's open and chosen. Focusing on one app opens its row.
+    /// The rows again, keeping what's open and chosen. Focusing on one app opens its row. While the rows are the same, in
+    /// the same places, as they are between most of the Monitor's updates, what they show is updated where it is: making
+    /// every row again each second kept GuardDog busy for nothing.
     func reload() {
         let selected = monitor.selections
+        let before = Self.shape(rows)
         var alive: [String: Row] = [:]
         func make(_ node: TrafficNode, parent: Row?) -> Row {
             let row = rowsByID[node.id] ?? Row(node)
@@ -189,8 +194,14 @@ final class ConnectionListController: NSViewController, NSOutlineViewDataSource,
         workOutRates()
 
         isReloading = true
-        outlineView.reloadData()
-        if monitor.sidebar != lastSidebar || monitor.grouping != lastGrouping {
+        let elsewhere = monitor.sidebar != lastSidebar || monitor.grouping != lastGrouping
+        if hasLoaded, !elsewhere, Self.shape(rows) == before {
+            refreshCells()
+        } else {
+            outlineView.reloadData()
+            hasLoaded = true
+        }
+        if elsewhere {
             lastSidebar = monitor.sidebar
             lastGrouping = monitor.grouping
             if case .app = monitor.sidebar, let row = rows.first { outlineView.expandItem(row) }
@@ -198,6 +209,32 @@ final class ConnectionListController: NSViewController, NSOutlineViewDataSource,
         select(selected)
         isReloading = false
         flashNewDenials()
+    }
+
+    /// The rows' ids, in order, with their children's in brackets: the same shape means the same rows in the same places.
+    private static func shape(_ rows: [Row]) -> [String] {
+        var shape: [String] = []
+        func walk(_ row: Row) {
+            shape.append(row.id)
+            guard !row.children.isEmpty else { return }
+            shape.append("(")
+            row.children.forEach(walk)
+            shape.append(")")
+        }
+        rows.forEach(walk)
+        return shape
+    }
+
+    /// What the rows on screen (and those AppKit keeps ready beside them) show, updated in their own cells.
+    private func refreshCells() {
+        let columns = outlineView.tableColumns.map { Column(rawValue: $0.identifier.rawValue) }
+        outlineView.enumerateAvailableRowViews { rowView, index in
+            guard let row = outlineView.item(atRow: index) as? Row else { return }
+            for (position, column) in columns.enumerated() {
+                guard let column, let cell = rowView.view(atColumn: position) as? NSView else { continue }
+                configure(cell, column: column, row: row)
+            }
+        }
     }
 
     /// Each row's rate: the sum of its hosts'.
@@ -314,23 +351,35 @@ final class ConnectionListController: NSViewController, NSOutlineViewDataSource,
 
     func outlineView(_ outlineView: NSOutlineView, viewFor tableColumn: NSTableColumn?, item: Any) -> NSView? {
         guard let row = item as? Row, let identifier = tableColumn?.identifier, let column = Column(rawValue: identifier.rawValue) else { return nil }
+        let cell: NSTableCellView = switch column {
+        case .name: outlineView.makeView(withIdentifier: NameCell.identifier, owner: self) as? NameCell ?? NameCell()
+        case .rule: outlineView.makeView(withIdentifier: RuleStateCell.identifier, owner: self) as? RuleStateCell ?? RuleStateCell()
+        case .meter: outlineView.makeView(withIdentifier: MeterCell.identifier, owner: self) as? MeterCell ?? MeterCell()
+        default: outlineView.makeView(withIdentifier: ValueCell.identifier, owner: self) as? ValueCell ?? ValueCell()
+        }
+        configure(cell, column: column, row: row)
+        return cell
+    }
+
+    /// What a row shows in a column, in its cell: as the cell is made, and as the row's figures change.
+    private func configure(_ view: NSView, column: Column, row: Row) {
         let node = row.node
         switch column {
         case .name:
-            let cell = outlineView.makeView(withIdentifier: NameCell.identifier, owner: self) as? NameCell ?? NameCell()
+            guard let cell = view as? NameCell else { return }
             let look = appearance(of: node)
             cell.configure(title: look.title, detail: look.detail, image: look.image, monospaced: look.monospaced)
             configureBadges(cell, node: node)
-            return cell
+            return
         case .rule:
-            let cell = outlineView.makeView(withIdentifier: RuleStateCell.identifier, owner: self) as? RuleStateCell ?? RuleStateCell()
+            guard let cell = view as? RuleStateCell else { return }
             cell.configure(ruleState(node), canDecide: canDecide(node)) { [weak self, weak row] button in
                 guard let self, let row else { return }
                 showRuleMenu(for: row, from: button)
             }
-            return cell
+            return
         case .meter:
-            let cell = outlineView.makeView(withIdentifier: MeterCell.identifier, owner: self) as? MeterCell ?? MeterCell()
+            guard let cell = view as? MeterCell else { return }
             if usesRates {
                 let rate = rowRates[row.id] ?? (0, 0)
                 cell.configure(sent: rate.sent / meterScale, received: rate.received / meterScale,
@@ -339,12 +388,12 @@ final class ConnectionListController: NSViewController, NSOutlineViewDataSource,
                 cell.configure(sent: Double(node.sent) / meterScale, received: Double(node.received) / meterScale,
                                help: "Sent \(ByteText.string(node.sent)), received \(ByteText.string(node.received))")
             }
-            return cell
+            return
         default:
             break
         }
-        let cell = outlineView.makeView(withIdentifier: ValueCell.identifier, owner: self) as? ValueCell ?? ValueCell()
-        cell.toolTip = nil
+        guard let cell = view as? ValueCell else { return }
+        var help: String?
         let open = node.openConnections, total = node.totalConnections
         switch column {
         case .connections:
@@ -361,7 +410,7 @@ final class ConnectionListController: NSViewController, NSOutlineViewDataSource,
             default:
                 cell.configure(Countries.flag(countries[0]) + " +\(countries.count - 1)", color: .secondaryLabelColor, centered: true)
             }
-            cell.toolTip = countries.map { Countries.name($0) }.joined(separator: ", ")
+            help = countries.map { Countries.name($0) }.joined(separator: ", ")
         case .last:
             let recent = open > 0 && !monitor.showsHistory
             cell.configure(recent ? "Now" : relative.localizedString(for: node.lastActivity, relativeTo: Date()),
@@ -369,7 +418,7 @@ final class ConnectionListController: NSViewController, NSOutlineViewDataSource,
         case .name, .rule, .meter:
             break
         }
-        return cell
+        if cell.toolTip != help { cell.toolTip = help }
     }
 
     /// The countries of a row's hosts, the busiest first.
@@ -389,13 +438,13 @@ final class ConnectionListController: NSViewController, NSOutlineViewDataSource,
             let identity = monitor.identity(key)
             return (identity?.displayName ?? "Unknown", "\(identity?.signer.title ?? "") · \(hosts)", identity.map(AppIcons.icon(for:)), false)
         case let .domain(domain):
-            return (DomainName.unicode(domain), hosts, NSImage(systemSymbolName: "globe", accessibilityDescription: nil), IPAddress(domain) != nil)
+            return (DomainName.unicode(domain), hosts, AppIcons.symbol("globe"), IPAddress(domain) != nil)
         case let .country(code):
             let title = code.isEmpty ? "No Known Place" : "\(Countries.flag(code)) \(Countries.name(code))"
-            return (title, hosts, code.isEmpty ? NSImage(systemSymbolName: "mappin.slash", accessibilityDescription: nil) : nil, false)
+            return (title, hosts, code.isEmpty ? AppIcons.symbol("mappin.slash") : nil, false)
         case let .group(group):
             let symbol = group == .incoming ? "arrow.down.left.circle" : "house"
-            return (group.title, hosts, NSImage(systemSymbolName: symbol, accessibilityDescription: nil), false)
+            return (group.title, hosts, AppIcons.symbol(symbol), false)
         case let .host(host):
             return (DomainName.unicode(host.name), hostDetail(host), hostImage(host), IPAddress(host.name) != nil)
         }
@@ -497,7 +546,7 @@ final class ConnectionListController: NSViewController, NSOutlineViewDataSource,
 
     private func hostImage(_ host: HostSummary) -> NSImage? {
         let symbol = host.direction == .incoming ? "arrow.down.left.circle" : (host.scope == .localNetwork ? "house" : "globe")
-        return NSImage(systemSymbolName: symbol, accessibilityDescription: nil)
+        return AppIcons.symbol(symbol)
     }
 
     // MARK: Choosing
@@ -802,11 +851,16 @@ final class MeterCell: NSTableCellView {
     required init?(coder: NSCoder) { fatalError("init(coder:) is not supported") }
 
     func configure(sent: Double, received: Double, help: String) {
-        self.sent = min(1, max(0, sent))
-        self.received = min(1, max(0, received))
-        toolTip = help
-        setAccessibilityLabel(help)
-        needsDisplay = true
+        let sent = min(1, max(0, sent)), received = min(1, max(0, received))
+        if sent != self.sent || received != self.received {
+            self.sent = sent
+            self.received = received
+            needsDisplay = true
+        }
+        if toolTip != help {
+            toolTip = help
+            setAccessibilityLabel(help)
+        }
     }
 
     override func draw(_ dirtyRect: NSRect) {
@@ -893,13 +947,19 @@ final class NameCell: NSTableCellView {
     required init?(coder: NSCoder) { fatalError("init(coder:) is not supported") }
 
     func configure(title text: String, detail line: String, image: NSImage?, monospaced: Bool) {
-        title.stringValue = text
-        title.font = monospaced ? Theme.codeFont(12.5) : .systemFont(ofSize: 13)
-        detail.stringValue = line
-        icon.image = image
-        icon.contentTintColor = image?.isTemplate == true ? .secondaryLabelColor : nil
-        spoken = "\(text), \(line)"
-        setAccessibilityLabel(spoken)
+        if title.stringValue != text { title.stringValue = text }
+        let font = monospaced ? Theme.codeFont(12.5) : .systemFont(ofSize: 13)
+        if title.font != font { title.font = font }
+        if detail.stringValue != line { detail.stringValue = line }
+        if icon.image !== image {
+            icon.image = image
+            icon.contentTintColor = image?.isTemplate == true ? .secondaryLabelColor : nil
+        }
+        let spoken = "\(text), \(line)"
+        if spoken != self.spoken || accessibilityLabel() != spoken {
+            self.spoken = spoken
+            setAccessibilityLabel(spoken)
+        }
     }
 
     /// The badges beside the name (none: no room taken).
@@ -921,7 +981,8 @@ final class NameCell: NSTableCellView {
             view.menuProvider = badge.menu
             view.isEmphasized = backgroundStyle == .emphasized
         }
-        badgeGap?.constant = badges.isEmpty ? 0 : 6
+        let gap: CGFloat = badges.isEmpty ? 0 : 6
+        if badgeGap?.constant != gap { badgeGap?.constant = gap }
         if !badges.isEmpty { setAccessibilityLabel(([spoken] + badges.map(\.spoken)).joined(separator: ", ")) }
     }
 
@@ -957,9 +1018,10 @@ final class ValueCell: NSTableCellView {
     required init?(coder: NSCoder) { fatalError("init(coder:) is not supported") }
 
     func configure(_ text: String, color: NSColor, centered: Bool = false) {
-        field.stringValue = text
-        field.textColor = color
-        field.alignment = centered ? .center : .right
+        if field.stringValue != text { field.stringValue = text }
+        if field.textColor != color { field.textColor = color }
+        let alignment: NSTextAlignment = centered ? .center : .right
+        if field.alignment != alignment { field.alignment = alignment }
     }
 }
 
@@ -1021,6 +1083,8 @@ final class RuleStateCell: NSTableCellView {
     private let button = NSButton()
     private var onClick: ((NSView) -> Void)?
     private(set) var ruleState: RuleState = .none
+    /// What the button shows, once it's shown something: set again only when it changes.
+    private var shown: (state: RuleState, canDecide: Bool)?
 
     init() {
         super.init(frame: .zero)
@@ -1044,6 +1108,8 @@ final class RuleStateCell: NSTableCellView {
     func configure(_ state: RuleState, canDecide: Bool = true, onClick: @escaping (NSView) -> Void) {
         ruleState = state
         self.onClick = onClick
+        if let shown, shown.state == state, shown.canDecide == canDecide { return }
+        shown = (state, canDecide)
         let configuration = NSImage.SymbolConfiguration(pointSize: 14, weight: .regular)
         button.image = NSImage(systemSymbolName: state.symbol, accessibilityDescription: state.title)?.withSymbolConfiguration(configuration)
         button.contentTintColor = state.color

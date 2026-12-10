@@ -23,4 +23,14 @@ enum AppIcons {
         cache[path] = image
         return image
     }
+
+    private static var symbols: [String: NSImage] = [:]
+
+    /// A symbol's image, made once: the same image each time, so a list that shows it again needn't draw it again.
+    static func symbol(_ name: String) -> NSImage? {
+        if let cached = symbols[name] { return cached }
+        let image = NSImage(systemSymbolName: name, accessibilityDescription: nil)
+        symbols[name] = image
+        return image
+    }
 }

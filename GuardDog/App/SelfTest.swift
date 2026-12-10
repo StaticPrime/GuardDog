@@ -71,6 +71,7 @@ enum SelfTest {
         await checkMyPlace(app, controller)
         await checkStatistics(app, controller)
         await checkChoosingSeveral(app, controller)
+        await checkLiveUpdates(app, controller)
         await checkCapture(app, controller)
         await checkRules(app, controller)
         await checkAlert(app, controller)
