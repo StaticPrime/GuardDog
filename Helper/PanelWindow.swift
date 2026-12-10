@@ -1,19 +1,18 @@
 import AppKit
 import SwiftUI
 
-/// The panel in a window of its own ("detached", with the pin in its header, or by dragging it away from the icon): it
-/// floats over other windows on every Space, and stays open until it's closed or attached to the icon again. It takes
-/// clicks without bringing GuardDog Helper forward. GuardDog Helper remembers whether it was open, and where.
+/// The panel in a window of its own, for the panel's keyboard shortcut while the icon is hidden (Settings ▸ Menu Bar):
+/// at the top right of the screen, where the panel would open under the icon, floating over other windows on every
+/// Space until it's closed (its close button, Esc, or the shortcut again). It can't be moved, and takes clicks without
+/// bringing GuardDog Helper forward.
 @MainActor
-final class DetachedPanel: NSObject, NSWindowDelegate {
-    private var window: NSPanel?
+final class PanelWindow: NSObject {
+    private(set) var window: NSPanel?
     private let content: () -> NSViewController
-    /// Called when the person closes the window.
-    var onClose: (() -> Void)?
-    /// Where the window was moved to is kept for next time (not in sample runs).
-    var savesFrame = true
-    /// What the window is called, for its saved place and the self-checks.
-    static let identifier = NSUserInterfaceItemIdentifier("GuardDogDetachedPanel")
+    /// What the window is called, for the self-checks.
+    static let identifier = NSUserInterfaceItemIdentifier("GuardDogPanelWindow")
+    /// How far the window is from the screen's right edge and the menu bar.
+    static let margin = NSSize(width: 10, height: 6)
 
     init(content: @escaping () -> NSViewController) {
         self.content = content
@@ -21,43 +20,25 @@ final class DetachedPanel: NSObject, NSWindowDelegate {
 
     var isOpen: Bool { window?.isVisible == true }
 
-    /// The window, made if need be. `contentFrame` (on the screen) puts the panel where it was when it was detached;
-    /// otherwise it opens where it was last, or at the top right of the screen.
+    /// The window, made if need be, at the top right of the screen with the menu bar.
     @discardableResult
-    func prepare(at contentFrame: NSRect? = nil) -> NSPanel {
+    func prepare() -> NSPanel {
         let panel = window ?? makeWindow()
         window = panel
-        if let contentFrame {
-            panel.setFrame(panel.frameRect(forContentRect: contentFrame), display: false)
-        } else if !panel.setFrameUsingName(Self.identifier.rawValue), let screen = NSScreen.main {
-            let size = panel.frame.size
+        if let screen = NSScreen.main ?? NSScreen.screens.first {
             let visible = screen.visibleFrame
-            panel.setFrameOrigin(NSPoint(x: visible.maxX - size.width - 16, y: visible.maxY - size.height - 8))
+            let size = panel.frame.size
+            panel.setFrameOrigin(NSPoint(x: visible.maxX - size.width - Self.margin.width, y: visible.maxY - size.height - Self.margin.height))
         }
         return panel
     }
 
-    func show(at contentFrame: NSRect? = nil) {
-        let panel = prepare(at: contentFrame)
-        panel.orderFrontRegardless()
+    func show() {
+        prepare().orderFrontRegardless()
     }
 
-    /// Puts the window away, still detached (the icon or the shortcut brings it back).
     func close() {
         window?.orderOut(nil)
-    }
-
-    /// Closes the window as its close button does: the panel is attached to the icon again.
-    func performClose() {
-        window?.performClose(nil)
-    }
-
-    func windowWillClose(_ notification: Notification) {
-        onClose?()
-    }
-
-    func windowDidMove(_ notification: Notification) {
-        if savesFrame { window?.saveFrame(usingName: Self.identifier.rawValue) }
     }
 
     private func makeWindow() -> NSPanel {
@@ -70,7 +51,9 @@ final class DetachedPanel: NSObject, NSWindowDelegate {
         panel.title = "GuardDog"
         panel.titleVisibility = .hidden
         panel.titlebarAppearsTransparent = true
-        panel.isMovableByWindowBackground = true
+        // It stays where it opens.
+        panel.isMovable = false
+        panel.isMovableByWindowBackground = false
         panel.level = .floating
         panel.isFloatingPanel = true
         panel.hidesOnDeactivate = false
@@ -89,11 +72,10 @@ final class DetachedPanel: NSObject, NSWindowDelegate {
             host.onSize = { [weak panel] size in
                 guard let panel, size.width > 0, size.height > 0 else { return }
                 let content = panel.contentRect(forFrameRect: panel.frame)
-                let next = NSRect(x: content.minX, y: content.maxY - size.height, width: size.width, height: size.height)
+                let next = NSRect(x: content.maxX - size.width, y: content.maxY - size.height, width: size.width, height: size.height)
                 panel.setFrame(panel.frameRect(forContentRect: next), display: true)
             }
         }
-        panel.delegate = self
         return panel
     }
 }
@@ -105,7 +87,7 @@ private final class FloatingPanel: NSPanel {
 
     /// Esc closes it, as it does a popover.
     override func cancelOperation(_ sender: Any?) {
-        performClose(sender)
+        orderOut(sender)
     }
 }
 

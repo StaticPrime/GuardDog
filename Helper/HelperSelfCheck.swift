@@ -6,8 +6,8 @@ import SwiftUI
 
 /// `-GDSelfCheck YES`: checks GuardDog Helper with the sample traffic, printing `HELPERCHECK PASS` or `HELPERCHECK FAIL`
 /// for each check, then `HELPERCHECK DONE` and quits: the menu bar icon's styles and colors, Deny for 5 Minutes, the
-/// blocked apps' menus, the links into GuardDog's app (caught, never opened), the sound switch, detaching and attaching
-/// the panel, and the keyboard shortcuts. Sample runs keep preferences of their own, so the person's aren't touched.
+/// blocked apps' menus, the links into GuardDog's app (caught, never opened), the sound switch, the panel staying where
+/// it opens, the icon's menu and Check for Updates…, the update check, and the keyboard shortcuts. Sample runs keep preferences of their own, so the person's aren't touched.
 @MainActor
 enum HelperSelfCheck {
     private static var passed = 0
@@ -26,7 +26,8 @@ enum HelperSelfCheck {
         checkBlockedChoices(helper)
         checkLinks(helper)
         checkSoundSwitch(helper)
-        checkDetaching(helper)
+        checkPanelStaysPut(helper)
+        checkIconMenu(helper)
         await checkPanelUnderIcon(helper)
         await checkHiddenIcon(helper)
         checkShortcuts(helper)
@@ -310,38 +311,56 @@ enum HelperSelfCheck {
         check("…and on again", helper.preferences.playsSoundRules && helper.model.preferences.playsSoundRules && HelperPreferences.load().playsSoundRules)
     }
 
-    // MARK: Detaching
+    // MARK: Where the panel is
 
-    private static func checkDetaching(_ helper: HelperDelegate) {
-        helper.detachPanel()
-        let window = helper.detached.prepare()
-        check("the pin detaches the panel into a window of its own, remembered for next time", helper.isDetached && helper.detached.isOpen)
-        check("…that floats on every Space without bringing GuardDog Helper forward",
-              window.level == .floating && window.collectionBehavior.contains(.canJoinAllSpaces) && window.styleMask.contains(.nonactivatingPanel)
-                  && !window.hidesOnDeactivate)
-        check("…showing the panel with the pin to attach it", (window.contentViewController as? PanelHostingController)?.rootView.isDetached == true)
-        // The header is where a title bar would be: a click on the pin reaches the panel, not the title bar.
-        window.contentView?.layoutSubtreeIfNeeded()
-        if let content = window.contentView, let frameView = content.superview {
-            let pin = NSPoint(x: frameView.bounds.width - 21, y: frameView.bounds.height - 21)
-            let hit = frameView.hitTest(pin)
-            check("…whose header takes clicks where a title bar would be", hit?.isDescendant(of: content) == true, String(describing: hit))
+    /// The panel stays where it opens: dragging it doesn't take it away from the icon.
+    private static func checkPanelStaysPut(_ helper: HelperDelegate) {
+        check("the panel under the icon can't be dragged away from it", !helper.popoverShouldDetach(NSPopover()))
+    }
+
+    // MARK: The icon's menu
+
+    /// A right-click on the icon: Check for Updates…, which says it's checking while it is, and says what it found.
+    private static func checkIconMenu(_ helper: HelperDelegate) {
+        let updates = helper.updates
+        let menu = helper.makeMenu()
+        check("right-clicking the icon shows Check for Updates…", menu.items.map(\.title) == ["Check for Updates…"], menu.items.map(\.title).joined(separator: ", "))
+        check("…which a copy that doesn't check for updates can't choose (a sample run checks only with a feed)",
+              (menu.items.first?.action != nil) == updates.checks)
+        updates.beginCheckingNow()
+        let busy = helper.makeMenu().items.first
+        check("…and which reads Checking for Updates… while it checks", busy?.title == "Checking for Updates…" && busy?.action == nil)
+
+        updates.checked(.upToDate, kind: .manual)
+        let installed = HelperUpdates.installedVersion ?? ""
+        check("Check for Updates… that finds nothing newer says GuardDog is up to date, with the version",
+              updates.notice?.messageText == "GuardDog is up to date" && updates.notice?.informativeText == "You have the newest version, \(installed)."
+                  && updates.notice?.window.isVisible == true && !updates.isCheckingNow,
+              updates.notice.map { "\($0.messageText) / \($0.informativeText)" } ?? "nothing said")
+        check("…and its menu item can be chosen again", helper.makeMenu().items.first?.title == "Check for Updates…")
+        updates.dismissNotice()
+        check("…OK puts it away", updates.notice == nil)
+
+        updates.beginCheckingNow()
+        updates.checked(.unanswered("offline"), kind: .manual)
+        check("one GitHub doesn't answer says so", updates.notice?.messageText == "GuardDog couldn’t check for a new version"
+              && updates.notice?.informativeText == "GitHub didn’t answer just now. Try again in a little while.",
+              updates.notice?.messageText ?? "nothing said")
+        updates.dismissNotice()
+
+        updates.beginCheckingNow()
+        updates.checked(.newer("9.9.9"), kind: .manual)
+        guard let prompt = updates.prompt else {
+            check("one that finds a newer version asks whether to install it", false)
+            return
         }
-        check("…sized to the panel, not left empty", window.frame.width >= 300 && window.frame.height >= 200, "\(window.frame)")
-        helper.hotKeyPressed(.panel)
-        check("the panel's shortcut closes the detached panel, which stays detached", !helper.detached.isOpen && helper.isDetached)
-        helper.hotKeyPressed(.panel)
-        check("…and opens it again", helper.detached.isOpen)
-        helper.attachPanel()
-        check("the pin puts the panel back under the icon", !helper.isDetached && !helper.detached.isOpen)
-        helper.closePanel()
-        helper.detachPanel()
-        window.performClose(nil)
-        check("closing the detached panel's window ends detaching", !helper.isDetached && !helper.detached.isOpen)
-        let dragged = helper.detachableWindow(for: NSPopover())
-        check("dragging the panel away from the icon detaches it into the same window", dragged === window && helper.isDetached)
-        helper.attachPanel()
-        helper.closePanel()
+        check("one that finds a newer version asks whether to install it, and the panel shows it",
+              prompt.messageText == "GuardDog 9.9.9 is available" && updates.available == "9.9.9" && updates.notice == nil)
+        updates.checked(.newer("9.9.9"), kind: .manual)
+        check("…asking again while the question is open brings that question forward, rather than a second one", updates.prompt === prompt)
+        updates.answerPrompt(update: false)
+        updates.checked(.upToDate, kind: .startup)
+        check("the panel's row goes once nothing is newer, saying nothing for a check no one asked for", updates.available == nil && updates.notice == nil)
     }
 
     /// The panel under the icon: on the screen as it opens, and growing down from the icon as what it shows grows (here,
@@ -379,10 +398,27 @@ enum HelperSelfCheck {
         hidden.save()
         check("Settings hides the icon", await waitFor { !helper.preferences.showsIcon })
         helper.hotKeyPressed(.panel)
-        check("with the icon hidden, the panel's shortcut opens the panel in its window, not detached for next time",
-              helper.detached.isOpen && !helper.isDetached)
+        check("with the icon hidden, the panel's shortcut opens the panel in a window of its own", helper.panelWindow.isOpen)
+        if let window = helper.panelWindow.window, let screen = (NSScreen.main ?? NSScreen.screens.first)?.visibleFrame {
+            check("…which can't be moved", !window.isMovable && !window.isMovableByWindowBackground)
+            check("…and sits at the top right of the screen, under the menu bar",
+                  abs(window.frame.maxX - (screen.maxX - PanelWindow.margin.width)) < 1 && abs(window.frame.maxY - (screen.maxY - PanelWindow.margin.height)) < 1,
+                  "\(window.frame) on \(screen)")
+            check("…floating on every Space without bringing GuardDog Helper forward",
+                  window.level == .floating && window.collectionBehavior.contains(.canJoinAllSpaces) && window.styleMask.contains(.nonactivatingPanel)
+                      && !window.hidesOnDeactivate)
+            check("…sized to the panel, with its close button", window.frame.width >= 300 && window.frame.height >= 200
+                  && (window.contentViewController as? PanelHostingController)?.rootView.inWindow == true, "\(window.frame)")
+            // The header is where a title bar would be: a click on the close button reaches the panel, not the title bar.
+            window.contentView?.layoutSubtreeIfNeeded()
+            if let content = window.contentView, let frameView = content.superview {
+                let close = NSPoint(x: 20, y: frameView.bounds.height - 21)
+                let hit = frameView.hitTest(close)
+                check("…whose header takes clicks where a title bar would be", hit?.isDescendant(of: content) == true, String(describing: hit))
+            }
+        }
         helper.hotKeyPressed(.panel)
-        check("…and closes it again", !helper.detached.isOpen && !helper.isDetached)
+        check("…and closes it again", !helper.panelWindow.isOpen)
         var shown = HelperPreferences.load()
         shown.showsIcon = true
         shown.save()

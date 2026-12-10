@@ -7,6 +7,15 @@ import Testing
 struct HelperSupportTests {
     // MARK: Links
 
+    @Test("the menu bar icon starts as the shield alone, with no traffic beside it, until it's changed: catches a busier default")
+    func iconStartsPlain() throws {
+        #expect(HelperPreferences().iconStyle == .glyph && !HelperPreferences().iconStyle.showsTraffic)
+        let saved = try JSONDecoder().decode(HelperPreferences.self, from: Data(#"{"showsIcon":true}"#.utf8))
+        #expect(saved.iconStyle == .glyph)
+        let chosen = try JSONDecoder().decode(HelperPreferences.self, from: Data(#"{"iconStyle":"glyphAndMeter"}"#.utf8))
+        #expect(chosen.iconStyle == .glyphAndRates)
+    }
+
     @Test("a link with a time, an app, a host and an entry reads back the same: catches a time or a name lost on the way to the app")
     func linkRoundTrip() throws {
         let range = DateInterval(start: Date(timeIntervalSince1970: 1_765_280_000), end: Date(timeIntervalSince1970: 1_765_280_010))

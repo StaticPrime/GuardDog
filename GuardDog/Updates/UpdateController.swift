@@ -87,6 +87,8 @@ final class UpdateController {
     private var isChecking = false
     /// Asked to install (`installRequested`) before a check had found the newer version: it's installed once one has.
     private var installsWhenChecked = false
+    /// GuardDog ▸ Check for Updates… is waiting for the check's answer, which it tells.
+    private var tellsWhenChecked = false
     /// The window that asked to install, where what GuardDog says about it shows.
     private weak var requestWindow: NSWindow?
     /// `guarddog://update` came while GuardDog was still opening (`installRequestedWhileOpening`), and whether an update
@@ -318,6 +320,19 @@ final class UpdateController {
             }
             return
         }
+        if tellsWhenChecked {
+            tellsWhenChecked = false
+            if let update {
+                banner.show(update)
+                offer(update)
+            } else if answered {
+                tell("\(appName) is up to date", "You have the newest version, \(currentVersion).")
+            } else {
+                let source = if case .appStore = capability { "The App Store" } else { "GitHub" }
+                tell("\(appName) couldn’t check for a new version", "\(source) didn’t answer just now. Try again in a little while.")
+            }
+            return
+        }
         let declined = defaults.string(forKey: Self.declinedKey).flatMap(AppVersion.init)
         let action = UpdatePolicy.action(for: update, automatic: automaticUpdates, declined: declined)
         if action == .install, waitsForCheck, let update {
@@ -371,6 +386,24 @@ final class UpdateController {
         if !checkAgain() { installsWhenChecked = false }
     }
 
+    /// GuardDog ▸ Check for Updates…: asks GitHub (or the App Store) now. A newer version shows in the banner, and GuardDog
+    /// asks whether to install it; otherwise it says GuardDog is up to date, or that the check went unanswered. An update
+    /// already underway is brought forward instead. What GuardDog has to say shows on `window`.
+    func checkForUpdates(in window: NSWindow?) {
+        guard hasLaunched else { return }
+        requestWindow = window
+        if updating != nil {
+            self.window?.present()
+            return
+        }
+        if case let .none(reason) = capability {
+            tell("\(appName) can’t check for updates", reason)
+            return
+        }
+        tellsWhenChecked = true
+        if !checkAgain() { tellsWhenChecked = false }
+    }
+
     /// `guarddog://update` came before GuardDog finished opening: an update that begins as it opens is the one asked for.
     func installRequestedWhileOpening() {
         guard !hasLaunched else { return }
@@ -391,6 +424,28 @@ final class UpdateController {
             }
             #endif
             begin(update, automatic: false)
+        }
+    }
+
+    /// Asks whether to install `update`, which Check for Updates… found: Update installs it as the banner's Click Here does.
+    private func offer(_ update: AvailableUpdate) {
+        log.info("Asking whether to install \(update.version.description, privacy: .public)")
+        let alert = NSAlert()
+        alert.messageText = "\(appName) \(update.version) is available"
+        let how = if case .appStore = update.source { "The App Store installs it." } else { "macOS asks for your password to install it." }
+        alert.informativeText = "You have \(appName) \(currentVersion). \(how)"
+        alert.addButton(withTitle: "Update")
+        let later = alert.addButton(withTitle: "Not Now")
+        later.keyEquivalent = "\u{1b}"
+        let answer = { [weak self] (response: NSApplication.ModalResponse) in
+            guard response == .alertFirstButtonReturn, let self, self.updating == nil else { return }
+            self.install(requested: update)
+        }
+        if let window = requestWindow, window.isVisible {
+            alert.beginSheetModal(for: window, completionHandler: answer)
+        } else {
+            NSApp.activate()
+            answer(alert.runModal())
         }
     }
 

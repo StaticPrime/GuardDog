@@ -20,8 +20,8 @@ final class HelperDelegate: NSObject, NSApplicationDelegate {
     private(set) lazy var alerts = AlertPresenter(state: state, role: .helper) { destination in AppDestination.open(destination) }
     private var statusItem: NSStatusItem?
     private let popover = NSPopover()
-    /// The panel in a window of its own, while it's detached.
-    private(set) lazy var detached = DetachedPanel { [unowned self] in self.makePanelHost(detached: true) }
+    /// The panel in a window of its own, for the panel's shortcut while the icon is hidden.
+    private(set) lazy var panelWindow = PanelWindow { [unowned self] in self.makePanelHost() }
     /// The icon's chart: the last five minutes, five seconds a bar.
     private(set) var iconHistory = RateHistory()
     /// The keyboard shortcuts that work in every app.
@@ -47,7 +47,9 @@ final class HelperDelegate: NSObject, NSApplicationDelegate {
         if let bundle = Bundle(url: FilterConnection.appBundleURL) { _ = PublicSuffixList.load(from: bundle) }
         let item = NSStatusBar.system.statusItem(withLength: NSStatusItem.squareLength)
         item.button?.target = self
-        item.button?.action = #selector(togglePanel(_:))
+        item.button?.action = #selector(iconClicked(_:))
+        // A right-click (or a Control-click) opens the icon's menu: Check for Updates….
+        item.button?.sendAction(on: [.leftMouseUp, .rightMouseUp])
         item.button?.setAccessibilityTitle("GuardDog")
         statusItem = item
         popover.behavior = .transient
@@ -57,10 +59,9 @@ final class HelperDelegate: NSObject, NSApplicationDelegate {
         // panel would resize the popover's window from below, pushing its top up past the top of the screen.
         panel.sizingOptions = [.preferredContentSize]
         popover.contentViewController = panel
-        // Dragging the panel away from the icon detaches it into a window of its own.
+        // The panel stays under the icon: it can't be dragged away.
         popover.delegate = self
-        detached.onClose = { [weak self] in self?.rememberDetached(false) }
-        detached.savesFrame = !Self.isSample
+        forgetDetaching()
         hotKeys.onPress = { [weak self] action in self?.hotKeyPressed(action) }
         follow(self, read: { helper in
             _ = helper.state.settings
@@ -80,8 +81,6 @@ final class HelperDelegate: NSObject, NSApplicationDelegate {
             MainActor.assumeIsolated { self?.myLocation.refresh() }
         }
         applyPreferences()
-        // The panel was detached when GuardDog Helper last ran: it opens as it was.
-        if isDetached { detached.show() }
         // GuardDog's Settings changed how the helper shows itself.
         DistributedNotificationCenter.default().addObserver(forName: HelperPreferences.changedNotification, object: nil, queue: .main) { [weak self] _ in
             MainActor.assumeIsolated { self?.reloadPreferences() }
@@ -110,7 +109,7 @@ final class HelperDelegate: NSObject, NSApplicationDelegate {
                 guard let self else { return }
                 self.updateIcon()
                 self.model.forgetOld()
-                if self.popover.isShown || self.detached.isOpen { self.traffic.refresh(self.link) }
+                if self.isPanelShown { self.traffic.refresh(self.link) }
             }
         }
         RunLoop.main.add(timer, forMode: .common)
@@ -322,12 +321,17 @@ final class HelperDelegate: NSObject, NSApplicationDelegate {
         button.setAccessibilityValue(status)
     }
 
-    @objc private func togglePanel(_ sender: Any?) {
-        // Detached, the panel is its window: it opens and closes there.
-        if isDetached {
-            if detached.isOpen { detached.close() } else { showDetached() }
-            return
+    /// The icon, clicked: the panel opens or closes; right-clicked (or Control-clicked), its menu opens.
+    @objc private func iconClicked(_ sender: Any?) {
+        if let event = NSApp.currentEvent,
+           event.type == .rightMouseUp || (event.type == .leftMouseUp && event.modifierFlags.contains(.control)) {
+            showMenu()
+        } else {
+            togglePanel(sender)
         }
+    }
+
+    private func togglePanel(_ sender: Any?) {
         guard let button = statusItem?.button else { return }
         if popover.isShown {
             popover.performClose(sender)
@@ -338,26 +342,14 @@ final class HelperDelegate: NSObject, NSApplicationDelegate {
         }
     }
 
-    func closePanel() { popover.performClose(nil) }
-
-    // MARK: The detached panel
-
-    private static let detachedKey = "PanelDetached"
-
-    /// Where GuardDog Helper keeps what's its own, rather than the person's preferences: sample runs keep theirs apart.
-    private static var ownDefaults: UserDefaults {
-        #if DEBUG
-        if HelperDebug.usesSampleData { return HelperDebug.sampleDefaults }
-        #endif
-        return .standard
+    /// Closes the panel, under the icon or in its window.
+    func closePanel() {
+        popover.performClose(nil)
+        panelWindow.close()
     }
 
-    /// Whether the panel is detached: it opens and closes in a window of its own rather than under the icon. Kept for
-    /// the next time GuardDog Helper starts.
-    var isDetached: Bool { Self.ownDefaults.bool(forKey: Self.detachedKey) }
-
     /// Whether the panel is open, under the icon or in its window.
-    var isPanelShown: Bool { popover.isShown || detached.isOpen }
+    var isPanelShown: Bool { popover.isShown || panelWindow.isOpen }
 
     /// Where the panel is while it's open under the icon, and the screen the icon is on (for the self-checks).
     var popoverPlacement: (window: NSRect, screen: NSRect)? {
@@ -366,40 +358,46 @@ final class HelperDelegate: NSObject, NSApplicationDelegate {
         return (window.frame, screen.frame)
     }
 
-    private func rememberDetached(_ detached: Bool) {
-        Self.ownDefaults.set(detached, forKey: Self.detachedKey)
+    /// Versions before 1.0.4 could detach the panel into a window that could be moved, and remembered it: forgotten, so
+    /// the panel opens under the icon.
+    private func forgetDetaching() {
+        #if DEBUG
+        if HelperDebug.usesSampleData { return }
+        #endif
+        UserDefaults.standard.removeObject(forKey: "PanelDetached")
+        UserDefaults.standard.removeObject(forKey: "NSWindow Frame GuardDogDetachedPanel")
     }
 
-    /// The panel's pin: the panel moves into a window of its own where it was, and stays open.
-    func detachPanel() {
-        let frame = popoverContentFrame
+    // MARK: The icon's menu
+
+    /// What a right-click on the icon shows: Check for Updates… (Checking for Updates… while it is, and not there to
+    /// choose in a copy that doesn't check).
+    func makeMenu() -> NSMenu {
+        let menu = NSMenu()
+        let checking = updates.isCheckingNow
+        let item = NSMenuItem(title: checking ? "Checking for Updates…" : "Check for Updates…",
+                              action: updates.checks && !checking ? #selector(checkForUpdates(_:)) : nil, keyEquivalent: "")
+        item.target = self
+        menu.addItem(item)
+        return menu
+    }
+
+    private func showMenu() {
+        guard let item = statusItem, let button = item.button else { return }
         popover.performClose(nil)
-        showDetached(at: frame)
+        // The menu opens from the icon as a menu bar item's does, then the icon goes back to opening the panel.
+        item.menu = makeMenu()
+        button.performClick(nil)
+        item.menu = nil
     }
 
-    /// The pin again, in the detached panel: the panel goes back under the icon (or just closes, while the icon is
-    /// hidden).
-    func attachPanel() {
-        rememberDetached(false)
-        detached.close()
-        if statusItem?.isVisible == true { togglePanel(nil) }
+    @objc private func checkForUpdates(_ sender: Any?) {
+        updates.checkNow()
     }
 
-    private func showDetached(at frame: NSRect? = nil) {
-        rememberDetached(true)
-        traffic.refresh(link)
-        detached.show(at: frame)
-    }
-
-    /// Where the popover's panel is on the screen, while it's shown.
-    private var popoverContentFrame: NSRect? {
-        guard popover.isShown, let view = popover.contentViewController?.view, let window = view.window else { return nil }
-        return window.convertToScreen(view.convert(view.bounds, to: nil))
-    }
-
-    /// The panel's view for the detached window, which follows the panel's size.
-    private func makePanelHost(detached: Bool) -> NSViewController {
-        let host = PanelHostingController(rootView: HelperPanelView(state: state, model: model, traffic: traffic, helper: self, isDetached: detached))
+    /// The panel's view for its window, which follows the panel's size.
+    private func makePanelHost() -> NSViewController {
+        let host = PanelHostingController(rootView: HelperPanelView(state: state, model: model, traffic: traffic, helper: self, inWindow: true))
         // Its size from the start (the window opens at it), and as it changes (the window follows).
         host.sizingOptions = [.intrinsicContentSize, .preferredContentSize]
         return host
@@ -407,19 +405,17 @@ final class HelperDelegate: NSObject, NSApplicationDelegate {
 
     // MARK: Keyboard shortcuts
 
-    /// A shortcut was pressed: the panel opens or closes (under the icon, or in its window while it's detached or the
-    /// icon is hidden), or GuardDog's Monitor comes forward.
+    /// A shortcut was pressed: the panel opens or closes (under the icon, or in its window while the icon is hidden), or
+    /// GuardDog's Monitor comes forward.
     func hotKeyPressed(_ action: GlobalHotKeys.Action) {
         switch action {
         case .panel:
-            if detached.isOpen {
-                detached.close()
-            } else if isDetached {
-                showDetached()
+            if panelWindow.isOpen {
+                panelWindow.close()
             } else if statusItem?.isVisible != true {
-                // No icon to open under: the panel's window, just this time.
+                // No icon to open under: the panel's window, at the top right of the screen.
                 traffic.refresh(link)
-                detached.show()
+                panelWindow.show()
             } else {
                 // In front, so the panel takes the keyboard and closes when another app is clicked.
                 if !popover.isShown { NSApp.activate() }
@@ -439,8 +435,7 @@ final class HelperDelegate: NSObject, NSApplicationDelegate {
         AppDestination.open(destination)
     }
 
-    /// Opens GuardDog's app at a link (a time, an app, a host, a blocklist entry), from the panel. A detached panel stays
-    /// open.
+    /// Opens GuardDog's app at a link (a time, an app, a host, a blocklist entry), from the panel.
     func open(_ link: AppLink) {
         closePanel()
         opensLink(link)
@@ -538,15 +533,8 @@ final class HelperDelegate: NSObject, NSApplicationDelegate {
 }
 
 extension HelperDelegate: NSPopoverDelegate {
-    /// Dragging the panel away from the icon detaches it.
-    func popoverShouldDetach(_ popover: NSPopover) -> Bool { true }
-
-    /// The window it detaches into: the panel's own, where the popover was.
-    func detachableWindow(for popover: NSPopover) -> NSWindow? {
-        rememberDetached(true)
-        traffic.refresh(link)
-        return detached.prepare(at: popoverContentFrame)
-    }
+    /// The panel stays where it opens, under the icon: dragging it doesn't take it away.
+    func popoverShouldDetach(_ popover: NSPopover) -> Bool { false }
 }
 
 /// What GuardDog Helper keeps besides the filter's state: whether the filter is reachable, and the connections denied

@@ -7,7 +7,8 @@ internal import PuggleUpdate
 /// It checks as it starts, which is when you log in, and then a day after GitHub last answered (on waking too, when the
 /// day went by while the Mac slept). A check GitHub doesn't answer (the Mac is offline, say) is tried again an hour
 /// later. The check as GuardDog Helper starts only shows a new version in its panel; a day's check also asks whether to
-/// install it, unless GuardDog Helper is asking already.
+/// install it, unless GuardDog Helper is asking already. Check for Updates…, in the panel's menu, checks at once and
+/// always asks about a new version it finds.
 public struct UpdateSchedule: Equatable, Sendable {
     /// What a check is, which decides what a new version it finds does.
     public enum Kind: Equatable, Sendable {
@@ -15,6 +16,8 @@ public struct UpdateSchedule: Equatable, Sendable {
         case startup
         /// A check a day after the last one.
         case daily
+        /// Check for Updates…, asked for in the panel's menu.
+        case manual
     }
 
     /// What GuardDog Helper does about a check's answer.
@@ -23,7 +26,8 @@ public struct UpdateSchedule: Equatable, Sendable {
         case nothing
         /// The panel shows the new version.
         case show
-        /// The panel shows the new version, and GuardDog Helper asks whether to install it.
+        /// The panel shows the new version, and GuardDog Helper asks whether to install it (or brings the question it's
+        /// asking already to the front).
         case ask
     }
 
@@ -75,10 +79,15 @@ public struct UpdateSchedule: Equatable, Sendable {
     }
 
     /// What a check of `kind` does when it found a new version (`found`) or not, while GuardDog Helper is asking about
-    /// one already (`isAsking`) or not: a day's check asks, one question at a time; the startup check only shows it.
+    /// one already (`isAsking`) or not: a day's check asks, one question at a time; the startup check only shows it;
+    /// Check for Updates… always asks, as it was asked for.
     public static func response(to kind: Kind, found: Bool, isAsking: Bool) -> Response {
         guard found else { return .nothing }
-        return kind == .daily && !isAsking ? .ask : .show
+        switch kind {
+        case .startup: return .show
+        case .daily: return isAsking ? .show : .ask
+        case .manual: return .ask
+        }
     }
 }
 

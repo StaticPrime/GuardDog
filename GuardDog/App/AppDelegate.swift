@@ -105,6 +105,11 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
 
     @objc func showAboutWindow(_ sender: Any?) { AboutWindowController.show() }
 
+    /// GuardDog ▸ Check for Updates…: what it finds shows on GuardDog's window.
+    @objc func checkForUpdates(_ sender: Any?) {
+        UpdateController.shared.checkForUpdates(in: NSApp.keyWindow ?? app.mainWindow?.window)
+    }
+
     @objc func showSettings(_ sender: Any?) { SettingsWindowController.show(app) }
 
     /// Help ▸ Uninstall GuardDog….

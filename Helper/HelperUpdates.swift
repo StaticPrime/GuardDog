@@ -6,11 +6,14 @@ import os
 /// which is when you log in, then a day after GitHub last answered, and on waking when that day went by while the Mac
 /// slept (`UpdateSchedule`). A newer version shows at the top of the panel, and GuardDog's app, if it's open, is told so
 /// it shows its banner. A day's check also asks whether to install it, one question at a time; Not Now leaves it to the
-/// next day's check. Installing is the app's work: Update opens it at `guarddog://update`.
+/// next day's check. Check for Updates…, in the panel's menu, checks at once: it asks about a new version, and otherwise
+/// says GuardDog is up to date, or that GitHub didn't answer. Installing is the app's work: Update opens it at
+/// `guarddog://update`.
 ///
 /// A copy from the App Store, or one not signed by its developer, doesn't check. Debug builds, sample runs included,
-/// check only the feed given with `-UpdateFeedURL <url>`; `-UpdateInterval <seconds>` makes the day that long, and
-/// `-UpdateDailyCheck YES` makes every check a day's, so the first one asks.
+/// check only the feed given with `-UpdateFeedURL <url>`; `-UpdateInterval <seconds>` makes the day that long,
+/// `-UpdateDailyCheck YES` makes every check a day's, so the first one asks, and `-GDCheckForUpdates YES` checks as
+/// Check for Updates… does.
 @Observable
 @MainActor
 final class HelperUpdates: NSObject {
@@ -29,8 +32,12 @@ final class HelperUpdates: NSObject {
 
     /// The newer version the last check found, shown at the top of the panel.
     private(set) var available: String?
+    /// Whether Check for Updates… is waiting for GitHub's answer: the menu says it's checking.
+    private(set) var isCheckingNow = false
     /// The question about installing it, while it's open.
     @ObservationIgnored private(set) var prompt: NSAlert?
+    /// What Check for Updates… found when there's nothing to install (up to date, or no answer), while it's shown.
+    @ObservationIgnored private(set) var notice: NSAlert?
     /// Opens GuardDog's app at `guarddog://update`. Set by GuardDog Helper.
     @ObservationIgnored var onInstall: (() -> Void)?
 
@@ -127,22 +134,34 @@ final class HelperUpdates: NSObject {
         if schedule.isDue(at: Date()) { check() } else { scheduleNext() }
     }
 
+    /// Check for Updates…, in the panel's menu: a check now, whose answer is always told. A check on its way already
+    /// (the day's, say) gives its answer as this one's.
+    func checkNow() {
+        guard feed != nil else { return }
+        isCheckingNow = true
+        // A question or a word from an earlier check makes way for this one's.
+        closeNotice()
+        if !isChecking { check() }
+    }
+
     private func check() {
         guard let feed, !isChecking else { return }
         guard let installed = Self.installedVersion else {
             log.error("GuardDog’s version couldn’t be read, so there’s nothing to compare a release with")
+            if isCheckingNow { checked(.unanswered("no installed version"), kind: .manual) }
             return
         }
         isChecking = true
         timer?.invalidate()
-        var kind = schedule.kind
-        #if DEBUG
-        if HelperDebug.defaults.bool(forKey: "UpdateDailyCheck") { kind = .daily }
-        #endif
         let session = session
         Task {
             let answer = await Self.ask(session, feed: feed, installed: installed)
             isChecking = false
+            // Check for Updates… asked while this check was on its way: its answer is told.
+            var kind = isCheckingNow ? .manual : schedule.kind
+            #if DEBUG
+            if HelperDebug.defaults.bool(forKey: "UpdateDailyCheck"), kind != .manual { kind = .daily }
+            #endif
             checked(answer, kind: kind)
         }
     }
@@ -163,16 +182,22 @@ final class HelperUpdates: NSObject {
     /// asks whether to install it. Then the next check is set.
     func checked(_ answer: Answer, kind: UpdateSchedule.Kind) {
         let now = Date()
+        if kind == .manual { isCheckingNow = false }
         switch answer {
         case let .unanswered(reason):
             log.info("No update information: \(reason, privacy: .public)")
             schedule.failed(at: now)
+            if kind == .manual { tell("GuardDog couldn’t check for a new version", "GitHub didn’t answer just now. Try again in a little while.") }
         case .upToDate:
             log.info("GuardDog is up to date")
             schedule.answered(at: now)
             available = nil
             // Updated meanwhile (from GuardDog's banner, say): a question still open is put away.
             closePrompt()
+            if kind == .manual {
+                let version = Self.installedVersion.map { ", \($0)" } ?? ""
+                tell("GuardDog is up to date", "You have the newest version\(version).")
+            }
         case let .newer(version):
             log.info("GuardDog \(version, privacy: .public) is available")
             schedule.answered(at: now)
@@ -182,7 +207,9 @@ final class HelperUpdates: NSObject {
                 DistributedNotificationCenter.default().postNotificationName(UpdateSchedule.foundNotification, object: nil, userInfo: nil,
                                                                              deliverImmediately: true)
             }
-            if UpdateSchedule.response(to: kind, found: true, isAsking: prompt != nil) == .ask { ask(version) }
+            if UpdateSchedule.response(to: kind, found: true, isAsking: prompt != nil) == .ask {
+                if let prompt, prompt.messageText == Self.question(version) { present(prompt.window) } else { closePrompt(); ask(version) }
+            }
         }
         if started { scheduleNext() }
     }
@@ -205,7 +232,7 @@ final class HelperUpdates: NSObject {
     private func ask(_ version: String) {
         guard prompt == nil else { return }
         let alert = NSAlert()
-        alert.messageText = "GuardDog \(version) is available"
+        alert.messageText = Self.question(version)
         let installed = Self.installedVersion.map { "You have GuardDog \($0). " } ?? ""
         alert.informativeText = installed + "GuardDog keeps your Mac’s connections in check, so it’s worth keeping it up to date. "
             + "macOS asks for your password to install the new version."
@@ -217,18 +244,47 @@ final class HelperUpdates: NSObject {
         later.keyEquivalent = "\u{1b}"
         later.target = self
         later.action = #selector(promptNotNow(_:))
+        prompt = alert
+        present(alert)
+    }
+
+    private static func question(_ version: String) -> String { "GuardDog \(version) is available" }
+
+    /// Says what Check for Updates… found when there's nothing to install, with OK.
+    private func tell(_ message: String, _ detail: String) {
+        closeNotice()
+        let alert = NSAlert()
+        alert.messageText = message
+        alert.informativeText = detail
+        alert.icon = NSWorkspace.shared.icon(forFile: Self.app.path)
+        let ok = alert.addButton(withTitle: "OK")
+        ok.target = self
+        ok.action = #selector(noticeOK(_:))
+        notice = alert
+        present(alert)
+    }
+
+    /// Shows a question or a word in front of every app. It doesn't stop GuardDog Helper: connection alerts still show,
+    /// and can be answered, while it waits.
+    private func present(_ alert: NSAlert) {
         alert.layout()
         let window = alert.window
-        // GuardDog Helper has no Dock icon to bring it back by: the question stays in front, on every Space.
+        // GuardDog Helper has no Dock icon to bring it back by: it stays in front, on every Space.
         window.level = .floating
         window.collectionBehavior = [.canJoinAllSpaces, .fullScreenAuxiliary]
         window.hidesOnDeactivate = false
         window.isReleasedWhenClosed = false
         window.center()
-        prompt = alert
+        present(window)
+        #if DEBUG
+        HelperDebug.snapshotPromptIfRequested(window)
+        #endif
+    }
+
+    private func present(_ window: NSWindow) {
         var takesFocus = true
         #if DEBUG
-        // Sample runs leave the person's work in front of them: the question shows without taking the keyboard.
+        // Sample runs leave the person's work in front of them: it shows without taking the keyboard.
         takesFocus = !HelperDebug.usesSampleData
         #endif
         if takesFocus {
@@ -236,9 +292,15 @@ final class HelperUpdates: NSObject {
             window.makeKeyAndOrderFront(nil)
         }
         window.orderFrontRegardless()
-        #if DEBUG
-        HelperDebug.snapshotPromptIfRequested(window)
-        #endif
+    }
+
+    @objc private func noticeOK(_ sender: Any?) {
+        closeNotice()
+    }
+
+    private func closeNotice() {
+        notice?.window.orderOut(nil)
+        notice = nil
     }
 
     @objc private func promptUpdate(_ sender: Any?) {
@@ -266,6 +328,18 @@ final class HelperUpdates: NSObject {
     /// The question's buttons, for the self-check: Update or Not Now.
     func answerPrompt(update: Bool) {
         if update { promptUpdate(nil) } else { promptNotNow(nil) }
+    }
+
+    /// The word's OK, for the self-check.
+    func dismissNotice() {
+        noticeOK(nil)
+    }
+
+    /// Check for Updates… as clicked while there's no update information to read (sample runs): the answer comes as
+    /// `checked(_:kind: .manual)` brings it.
+    func beginCheckingNow() {
+        isCheckingNow = true
+        closeNotice()
     }
     #endif
 }

@@ -88,6 +88,7 @@ enum SelfTest {
         await checkHelperRow(app)
         await checkMapPanel(app, controller)
         await checkUpdateLink(delegate, app, controller)
+        await checkCheckForUpdates(controller)
         await checkUninstall(app)
     }
 

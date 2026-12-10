@@ -42,6 +42,37 @@ extension SelfTest {
         updates.banner.clear()
     }
 
+    /// GuardDog ▸ Check for Updates…, right under About GuardDog: without a feed it says this copy can't check; with one
+    /// (`-UpdateFeedURL`), it says what it found, and asks about a newer version, which the banner shows too.
+    static func checkCheckForUpdates(_ controller: MainWindowController) async {
+        let items = NSApp.mainMenu?.items.first?.submenu?.items ?? []
+        let titles = items.map(\.title)
+        let about = titles.firstIndex(of: "About GuardDog")
+        check("GuardDog ▸ Check for Updates… sits right under About GuardDog",
+              about != nil && titles.firstIndex(of: "Check for Updates…") == about.map { $0 + 1 }, titles.joined(separator: ", "))
+        check("…and is GuardDog's own command", items.first { $0.title == "Check for Updates…" }?.action == #selector(AppDelegate.checkForUpdates(_:)))
+        guard let window = controller.window, !UserDefaults.standard.bool(forKey: "UpdateDryRun") else { return }
+        let updates = UpdateController.shared
+        let hasFeed = if case .updatesItself = updates.capability { true } else { false }
+        updates.banner.clear()
+        updates.checkForUpdates(in: window)
+        let told = await waitFor(8) { window.attachedSheet != nil }
+        let said = window.attachedSheet.map(texts) ?? []
+        let words = said.joined(separator: " | ")
+        if hasFeed {
+            let found = words.contains("is available")
+            check("Check for Updates… says what it found, and asks about a newer version shown in the banner",
+                  told && (words.contains("is up to date") || words.contains("couldn’t check") || found)
+                      && (updates.banner.visibleUpdate != nil) == found && !updates.isUpdating, words)
+        } else {
+            check("Check for Updates… in a copy that doesn't update itself says so, on GuardDog's window",
+                  told && said.contains("GuardDog can’t check for updates") && !updates.isUpdating, words)
+        }
+        await endSheet(window)
+        check("…and Not Now (or OK) installs nothing", !updates.isUpdating)
+        updates.banner.clear()
+    }
+
     /// The words in a window, as its text fields show them.
     private static func texts(_ window: NSWindow) -> [String] {
         func collect(_ view: NSView) -> [String] {

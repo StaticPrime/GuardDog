@@ -78,6 +78,13 @@ struct UpdateScheduleTests {
         #expect(UpdateSchedule.response(to: .daily, found: false, isAsking: true) == .nothing)
     }
 
+    @Test("Check for Updates… always asks about a new version, even while the question is open: catches a click that seems to do nothing")
+    func manualResponses() {
+        #expect(UpdateSchedule.response(to: .manual, found: true, isAsking: false) == .ask)
+        #expect(UpdateSchedule.response(to: .manual, found: true, isAsking: true) == .ask)
+        #expect(UpdateSchedule.response(to: .manual, found: false, isAsking: false) == .nothing)
+    }
+
     static func manifest(_ version: String, url: String = "https://github.com/StaticPrime/GuardDog/releases/download/v9/GuardDog.pkg",
                          minimumSystemVersion: String? = nil) -> Data {
         var object: [String: Any] = ["version": version, "url": url, "size": 3_795_190, "sha256": String(repeating: "ab", count: 32)]

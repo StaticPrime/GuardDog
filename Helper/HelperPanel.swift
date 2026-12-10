@@ -9,8 +9,8 @@ struct HelperPanelView: View {
     let model: HelperModel
     let traffic: HelperTraffic
     let helper: HelperDelegate
-    /// In a window of its own rather than under the icon.
-    var isDetached = false
+    /// In a window of its own rather than under the icon (the panel's shortcut, while the icon is hidden).
+    var inWindow = false
     /// How tall the part that scrolls grows before it scrolls (debug snapshots can show all of it, `-GDTall YES`).
     static var scrollHeight: CGFloat = 460
 
@@ -47,10 +47,10 @@ struct HelperPanelView: View {
 
     private var header: some View {
         HStack(spacing: 8) {
-            if isDetached {
+            if inWindow {
                 // The window's own close button, in line with the header.
                 IconButton(symbol: "xmark.circle.fill", help: "Close the Panel", size: 20, iconSize: 13, tint: Theme.textTertiary) {
-                    helper.detached.performClose()
+                    helper.closePanel()
                 }
                 .padding(.leading, -4)
             }
@@ -60,15 +60,7 @@ struct HelperPanelView: View {
             Text("GuardDog").font(.gd(14, .bold)).foregroundStyle(Theme.textPrimary)
             Spacer()
             StatusCapsule(title: statusTitle, color: statusColor)
-            // The pin: the panel in a window of its own that stays open, or back under the icon (while there's an icon).
-            if model.preferences.showsIcon {
-                IconButton(symbol: isDetached ? "pin.fill" : "pin", help: isDetached ? "Attach the Panel to the Menu Bar" : "Detach the Panel",
-                           size: 22, iconSize: 11, tint: isDetached ? Theme.accent : Theme.icon) {
-                    if isDetached { helper.attachPanel() } else { helper.detachPanel() }
-                }
-            }
         }
-        // As tall without the pin as with it.
         .frame(minHeight: 22)
         .padding(.leading, 14)
         .padding(.trailing, 10)
@@ -572,9 +564,10 @@ private struct PanelDot: View {
 #if DEBUG
 /// Launch arguments for checking GuardDog Helper by itself: `-GDSampleData YES` uses the sample traffic in place of the
 /// filter, and preferences of its own (`-GDHelperPreferences <JSON>` to start from); `-GDShowPanel YES` opens the panel;
-/// `-GDSnapshot <file name>` writes a PNG of the panel to the temporary folder and quits (`-GDDetached YES` draws it as
-/// its own window shows it; `-GDSnapshotIcons YES` draws the menu bar icon's styles instead); `-GDSelfCheck YES` checks
-/// the icon, the panel's actions and the shortcuts (`HelperSelfCheck`) and quits.
+/// `-GDSnapshot <file name>` writes a PNG of the panel to the temporary folder and quits (`-GDPanelWindow YES` draws it
+/// as its window shows it, for the shortcut while the icon is hidden; `-GDSnapshotIcons YES` draws the menu bar icon's
+/// styles instead); `-GDCheckForUpdates YES` checks as the icon's Check for Updates… does; `-GDSelfCheck YES` checks the
+/// icon, the panel's actions and the shortcuts (`HelperSelfCheck`) and quits.
 @MainActor
 enum HelperDebug {
     static var defaults: UserDefaults { .standard }
@@ -607,6 +600,9 @@ enum HelperDebug {
         if defaults.bool(forKey: "GDShowPanel") {
             DispatchQueue.main.asyncAfter(deadline: .now() + 1.5) { helper.showPanel() }
         }
+        if defaults.bool(forKey: "GDCheckForUpdates") {
+            DispatchQueue.main.asyncAfter(deadline: .now() + 1.0) { helper.updates.checkNow() }
+        }
         guard let name = defaults.string(forKey: "GDSnapshot") else { return }
         if defaults.bool(forKey: "GDTall") { HelperPanelView.scrollHeight = 2_000 }
         DispatchQueue.main.asyncAfter(deadline: .now() + 2.0) { helper.traffic.refresh(helper.currentLink) }
@@ -622,8 +618,8 @@ enum HelperDebug {
 
     /// The panel drawn in a window of its own, so it needs nothing from the window server.
     private static func snapshot(_ name: String, helper: HelperDelegate) {
-        if defaults.bool(forKey: "GDDetached") {
-            snapshotDetached(name, helper: helper)
+        if defaults.bool(forKey: "GDPanelWindow") {
+            snapshotWindow(name, helper: helper)
             return
         }
         let host = NSHostingView(rootView: HelperPanelView(state: helper.state, model: helper.model, traffic: helper.traffic, helper: helper))
@@ -638,13 +634,13 @@ enum HelperDebug {
         write(host, to: name)
     }
 
-    /// The detached panel's window as it shows, with its close button: drawn from the window's frame view.
-    private static func snapshotDetached(_ name: String, helper: HelperDelegate) {
-        let window = helper.detached.prepare()
+    /// The panel's window as it shows, with its close button: drawn from the window's frame view.
+    private static func snapshotWindow(_ name: String, helper: HelperDelegate) {
+        let window = helper.panelWindow.prepare()
         if defaults.bool(forKey: "GDDark") { window.appearance = NSAppearance(named: .darkAqua) }
         window.contentView?.layoutSubtreeIfNeeded()
         guard let frame = window.contentView?.superview else {
-            print("GDSnapshot: the detached panel has no frame view (\(window.frame), \(String(describing: window.contentView)))")
+            print("GDSnapshot: the panel's window has no frame view (\(window.frame), \(String(describing: window.contentView)))")
             exit(1)
         }
         frame.layoutSubtreeIfNeeded()
