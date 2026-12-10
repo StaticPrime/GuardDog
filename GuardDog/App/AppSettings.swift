@@ -42,12 +42,6 @@ final class AppSettings {
         }
     }
 
-    /// Whether GuardDog Helper opens at login, for the menu bar and the alerts.
-    var helperAtLogin: Bool {
-        get { preferences.helperAtLogin }
-        set { preferences.helperAtLogin = newValue }
-    }
-
     /// Whether the Monitor lists connections to the local network (the filter bar's switch starts from this).
     var showsLocalNetwork: Bool {
         get { preferences.showsLocalNetwork }

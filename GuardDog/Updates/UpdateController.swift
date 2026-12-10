@@ -15,6 +15,10 @@ import PuggleUpdate
 /// What opening GuardDog does (`onLaunch`: the main window and the Connection Manager) waits until then, and so do
 /// connection links that ask GuardDog to open something while it's still opening (`whenLaunched`), which are handed to
 /// the new version if GuardDog restarts to finish updating first.
+///
+/// GuardDog Helper checks too, when you log in and once a day (`HelperUpdates`). When it finds a newer version while
+/// GuardDog is open, GuardDog checks again and shows the banner; it never installs by itself once it's open. GuardDog
+/// Helper's Update… opens `guarddog://update`, which installs the newer version (`installRequested`).
 final class UpdateController {
     static let shared = UpdateController()
 
@@ -59,6 +63,8 @@ final class UpdateController {
 
     /// True while macOS's installer may be changing the app: the app mustn't quit then.
     private(set) var isInstalling = false
+    /// An update is underway: downloading, installing or restarting.
+    var isUpdating: Bool { updating != nil }
     /// GuardDog has finished opening: the splash screen is gone and what waited for it has happened.
     private(set) var hasLaunched = false
 
@@ -77,6 +83,16 @@ final class UpdateController {
     private var connection: NSXPCConnection?
     private var installReplied = false
     private var updating: (update: AvailableUpdate, automatic: Bool)?
+    /// A check is on its way to GitHub (or the App Store).
+    private var isChecking = false
+    /// Asked to install (`installRequested`) before a check had found the newer version: it's installed once one has.
+    private var installsWhenChecked = false
+    /// The window that asked to install, where what GuardDog says about it shows.
+    private weak var requestWindow: NSWindow?
+    /// `guarddog://update` came while GuardDog was still opening (`installRequestedWhileOpening`), and whether an update
+    /// that began as it opened has answered it since.
+    private var earlyRequest = EarlyRequest.none
+    private enum EarlyRequest { case none, waiting, answered }
 
     private init() {
         capability = Self.findCapability()
@@ -102,6 +118,13 @@ final class UpdateController {
             // Done once this copy has opened its window; kept as handoffs, should this copy restart to finish updating too.
             inheritedHandoffs = handoffs
             waitingHandoffs += handoffs
+        }
+        // GuardDog Helper found a newer version while GuardDog is open: the banner says so.
+        DistributedNotificationCenter.default().addObserver(forName: UpdateSchedule.foundNotification, object: nil, queue: .main) { [weak self] _ in
+            MainActor.assumeIsolated {
+                guard let self else { return }
+                self.checkAgain()
+            }
         }
         #if DEBUG
         if let demo = UserDefaults.standard.string(forKey: "UpdateDemo") {
@@ -232,43 +255,80 @@ final class UpdateController {
     private func checkGitHub(_ manifest: URL, trustedHosts: Set<String>) {
         let current = currentVersion
         let log = log
+        isChecking = true
         checkSession.dataTask(with: manifest) { @Sendable [weak self] data, response, error in
             var update: AvailableUpdate?
+            var answered = false
             let status = (response as? HTTPURLResponse)?.statusCode
             if let data, status == 200 {
                 do {
                     update = try UpdateManifest.decode(data).update(over: current, trustedHosts: trustedHosts)
+                    answered = true
                 } catch {
                     log.error("Update information unusable: \(String(describing: error), privacy: .public)")
                 }
             } else {
                 log.info("No update information (\(error?.localizedDescription ?? "HTTP \(status ?? 0)", privacy: .public))")
             }
-            DispatchQueue.main.async { self?.checked(update) }
+            DispatchQueue.main.async { self?.checked(update, answered: answered) }
         }.resume()
     }
 
     private func checkAppStore(_ bundleIdentifier: String) {
         let url = AppStoreLookup.url(bundleIdentifier: bundleIdentifier, country: Locale.current.region?.identifier)
         let current = currentVersion
+        isChecking = true
         checkSession.dataTask(with: url) { @Sendable [weak self] data, response, _ in
             let release = (response as? HTTPURLResponse)?.statusCode == 200 ? data.flatMap { try? AppStoreLookup.parse($0) } : nil
             let update = AppStoreLookup.update(from: release, over: current)
-            DispatchQueue.main.async { self?.checked(update) }
+            DispatchQueue.main.async { self?.checked(update, answered: release != nil) }
         }.resume()
     }
 
-    private func checked(_ update: AvailableUpdate?) {
+    /// Checks again once GuardDog is open: GuardDog Helper found a newer version, or GuardDog was asked to install one
+    /// it hasn't found yet. Says whether a check went off (or was on its way already).
+    @discardableResult
+    private func checkAgain() -> Bool {
+        guard hasLaunched, updating == nil else { return false }
+        if isChecking { return true }
+        switch capability {
+        case let .updatesItself(manifest, trustedHosts):
+            checkGitHub(manifest, trustedHosts: trustedHosts)
+        case let .appStore(bundleIdentifier):
+            checkAppStore(bundleIdentifier)
+        case .none:
+            return false
+        }
+        return true
+    }
+
+    private func checked(_ update: AvailableUpdate?, answered: Bool) {
+        isChecking = false
         if let update { log.info("Version \(update.version.description, privacy: .public) is available") }
+        if installsWhenChecked {
+            installsWhenChecked = false
+            if let update {
+                banner.show(update)
+                install(requested: update)
+            } else if answered {
+                tell("\(appName) is up to date", "You have the newest version, \(currentVersion).")
+            } else {
+                let source = if case .appStore = capability { "The App Store" } else { "GitHub" }
+                tell("\(appName) couldn’t check for a new version", "\(source) didn’t answer just now. Try again in a little while.")
+            }
+            return
+        }
         let declined = defaults.string(forKey: Self.declinedKey).flatMap(AppVersion.init)
         let action = UpdatePolicy.action(for: update, automatic: automaticUpdates, declined: declined)
         if action == .install, waitsForCheck, let update {
             waitsForCheck = false
-            begin(update, automatic: true)
+            // Asked for by the person (`guarddog://update` as GuardDog opened), it isn't an automatic one.
+            begin(update, automatic: earlyRequest == .none)
             return
         }
-        // Too late to install it as GuardDog opens (or not wanted now): the banner says it's there.
-        if action != .none, let update { banner.show(update) }
+        // Too late to install it as GuardDog opens (or not wanted now): the banner says it's there. Shown again only for
+        // another version, so checking again doesn't bring back a banner that was dismissed.
+        if action != .none, let update, banner.update != update { banner.show(update) }
         if waitsForCheck { finishLaunch() }
     }
 
@@ -285,9 +345,74 @@ final class UpdateController {
         }
     }
 
+    /// `guarddog://update`, from GuardDog Helper's Update…: installs the newer version, even one whose installation was
+    /// stopped before, since the person asked. When GuardDog hasn't found it yet (it was opened by the link, and its
+    /// check is still on its way, or found nothing as it opened), it checks first. An update already underway is
+    /// brought forward instead. What GuardDog has to say about it shows on `window`. Called once GuardDog has opened.
+    func installRequested(in window: NSWindow?) {
+        requestWindow = window
+        let answered = earlyRequest == .answered
+        earlyRequest = .none
+        if updating != nil {
+            self.window?.present()
+            return
+        }
+        // It began as GuardDog opened, and was stopped since: the banner offers it again, rather than asking at once.
+        if answered { return }
+        if case let .none(reason) = capability {
+            tell("There’s no update to install", reason)
+            return
+        }
+        if let update = banner.update {
+            install(requested: update)
+            return
+        }
+        installsWhenChecked = true
+        if !checkAgain() { installsWhenChecked = false }
+    }
+
+    /// `guarddog://update` came before GuardDog finished opening: an update that begins as it opens is the one asked for.
+    func installRequestedWhileOpening() {
+        guard !hasLaunched else { return }
+        earlyRequest = .waiting
+    }
+
+    /// Installs `update` because the person asked: GitHub's in GuardDog's own window, the App Store's in the App Store.
+    private func install(requested update: AvailableUpdate) {
+        switch update.source {
+        case let .appStore(page):
+            NSWorkspace.shared.open(page)
+        case .github:
+            #if DEBUG
+            // A sample run never installs anything: it can act an installation out (-UpdateDryRun YES), no more.
+            if DebugLaunchOptions.usesSampleData, !UserDefaults.standard.bool(forKey: "UpdateDryRun") {
+                tell("A sample run doesn’t install updates", "Version \(update.version) is shown in the banner. Add -UpdateDryRun YES to act its installation out.")
+                return
+            }
+            #endif
+            begin(update, automatic: false)
+        }
+    }
+
+    /// Says something about an update the person asked for: on the window that asked, or by itself.
+    private func tell(_ title: String, _ text: String) {
+        log.info("\(title, privacy: .public): \(text, privacy: .public)")
+        let alert = NSAlert()
+        alert.messageText = title
+        alert.informativeText = text
+        alert.addButton(withTitle: "OK")
+        if let window = requestWindow, window.isVisible {
+            alert.beginSheetModal(for: window)
+        } else {
+            NSApp.activate()
+            alert.runModal()
+        }
+    }
+
     private func begin(_ update: AvailableUpdate, automatic: Bool) {
         guard case let .github(package, size, sha256) = update.source else { return }
         log.info("Updating to \(update.version.description, privacy: .public)")
+        if earlyRequest == .waiting { earlyRequest = .answered }
         updating = (update, automatic)
         banner.isBusy = true
         let window = window ?? UpdateWindowController()
@@ -626,6 +751,14 @@ final class UpdateBanner {
         self.update = update
         isDismissed = false
     }
+
+    #if DEBUG
+    /// Forgets the newer version, as if no check had found one: for the self-test.
+    func clear() {
+        update = nil
+        isDismissed = false
+    }
+    #endif
 }
 
 /// Downloads an update's installer package, reporting how much has arrived, and checks it's the file the release

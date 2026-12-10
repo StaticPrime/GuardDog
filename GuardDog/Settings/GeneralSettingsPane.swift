@@ -67,18 +67,26 @@ struct GeneralSettings: View {
             }
             .disabled(!app.state.isLoaded)
             Section {
-                Toggle("Open GuardDog Helper at login", isOn: Binding(get: { app.settings.helperAtLogin }, set: { app.setHelperAtLogin($0) }))
+                // Read only: GuardDog Helper always runs, and only uninstalling GuardDog removes it.
                 LabeledContent("Status", value: app.helper.status.title)
-                if app.helper.status == .needsApproval {
-                    Button("Open Login Items Settings") { app.helper.openLoginItemsSettings() }
+                if let warning = app.helper.status.warning {
+                    Text(warning)
+                        .font(.gd(11.5)).foregroundStyle(Theme.warning)
+                }
+                if app.helper.status.offersLoginItems {
+                    HStack {
+                        Spacer()
+                        Button("Open Login Items Settings") { app.helper.openLoginItemsSettings() }
+                    }
                 }
             } header: {
                 Text("GuardDog Helper")
             } footer: {
-                Text("GuardDog Helper puts GuardDog’s shield in the menu bar and shows connection alerts, even while GuardDog is closed. It’s the only part of GuardDog that opens by itself at login. Without it, alerts appear only while GuardDog is open.")
+                Text(HelperRegistration.explanation)
                     .font(.gd(11.5))
                     .foregroundStyle(.secondary)
             }
+            .onAppear { app.helper.refresh() }
             Section {
                 updates
             } header: {
@@ -120,7 +128,7 @@ struct GeneralSettings: View {
     @ViewBuilder private var automaticToggle: some View {
         // Kept where the update check reads it, and `guarddog settings` too.
         Toggle("Automatic Updates", isOn: Binding(get: { app.settings.automaticUpdates }, set: { app.settings.automaticUpdates = $0 }))
-        Text("When GuardDog opens, it checks for a new version. With Automatic Updates on, it downloads the new version and installs it, then opens again. With it off, a banner at the top of the window says when a new version is available.")
+        Text("GuardDog checks for a new version when you log in, once a day, and as GuardDog opens. GuardDog Helper’s panel says when one is available, and once a day GuardDog Helper asks whether to install it. With Automatic Updates on, GuardDog also installs a new version as it opens, then opens again. With it off, a banner at the top of the window says when one is available.")
             .font(.gd(11.5)).foregroundStyle(.secondary)
     }
 }

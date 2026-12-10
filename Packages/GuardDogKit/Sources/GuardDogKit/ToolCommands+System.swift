@@ -85,27 +85,31 @@ enum SystemFiles {
 // MARK: The administrator lock
 
 extension ToolCommands {
-    /// `security status`: what Settings ▸ Security locks. Each guarddog starts locked (the filter unlocks a connection, and
-    /// each guarddog makes its own), so only root is ever unlocked here.
+    /// `security status`: what Settings ▸ Security locks, and whether guarddog asks before every change. Each guarddog
+    /// starts locked (the filter unlocks a connection, and each guarddog makes its own), so only root is ever unlocked
+    /// here.
     public struct SystemLockStatus: ToolCommand {
         static let group = CommandGroup(
             "security", topic: .security, summary: "The administrator lock: which changes need an administrator’s name and password",
             discussion: "Settings ▸ Security chooses what needs an administrator: changing rules (or only the rules for everyone), "
-                + "switching the mode, the filter or the profile, and changing other settings. Its switches are settings like the "
-                + "others, under “security.” in “guarddog settings” (security.locksRules and the rest). A locked change asks for an "
-                + "administrator with macOS’s dialog, as GuardDog does; with sudo, guarddog makes it as one.",
+                + "switching the mode, the filter or the profile, and changing other settings. From guarddog, every change needs "
+                + "one too, unless Settings ▸ Security lets the command make changes without asking (security.allowsCommandLine). "
+                + "Its switches are settings like the others, under “security.” in “guarddog settings” (security.locksRules and "
+                + "the rest). A change that needs an administrator asks for one with macOS’s dialog, as GuardDog does; with sudo, "
+                + "guarddog makes it as one.",
             defaultCommand: "status")
 
         public static let spec = CommandSpec(
             ["security", "status"], topic: .security, summary: "Show which changes need an administrator",
-            discussion: "Lists what Settings ▸ Security locks. A guarddog command that makes a locked change asks for an "
-                + "administrator’s name and password with macOS’s dialog, once for everything it changes; with sudo, guarddog makes "
-                + "locked changes as an administrator without asking. Changing Settings ▸ Security itself always needs an "
-                + "administrator.",
+            discussion: "Lists what Settings ▸ Security locks, and whether guarddog asks before every change. A guarddog command "
+                + "that makes a change needing an administrator asks for one’s name and password with macOS’s dialog, once for "
+                + "everything it changes; with sudo, guarddog makes the change as an administrator without asking. Changing "
+                + "Settings ▸ Security itself always needs an administrator.",
             examples: [CommandExample("guarddog security", "What needs an administrator"),
                        CommandExample("guarddog security --json", "The same, as JSON")],
-            json: "{\"locks\": {\"rules\": true, \"rulesForEveryone\": false, \"switching\": false, \"settings\": false}, \"isLocking\": true, "
-                + "\"asRoot\": false}; \"asRoot\" is true under sudo, which makes locked changes without asking.")
+            json: "{\"locks\": {\"rules\": true, \"rulesForEveryone\": false, \"switching\": false, \"settings\": false, "
+                + "\"commandLine\": true}, \"isLocking\": true, \"asRoot\": false}; \"commandLine\" is true while every change from "
+                + "guarddog needs an administrator, and \"asRoot\" is true under sudo, which makes changes without asking.")
 
         public init(_ input: CommandInput) throws {}
 
@@ -117,13 +121,16 @@ extension ToolCommands {
     }
 }
 
-/// The administrator lock as `security` shows it: what Settings ▸ Security locks, and whether this guarddog runs as root.
+/// The administrator lock as `security` shows it: what Settings ▸ Security locks, whether guarddog asks before every
+/// change, and whether this guarddog runs as root.
 struct SystemLockState: Encodable, Sendable {
     struct Locks: Encodable, Sendable {
         var rules: Bool
         var rulesForEveryone: Bool
         var switching: Bool
         var settings: Bool
+        /// Every change from guarddog: Settings ▸ Security doesn't let it make changes without asking.
+        var commandLine: Bool
     }
 
     var locks: Locks
@@ -140,7 +147,8 @@ struct SystemLockState: Encodable, Sendable {
             return nil
         }
         return SystemLockState(locks: Locks(rules: security.locksRules, rulesForEveryone: security.locksGlobalRules,
-                                            switching: security.locksSwitching, settings: security.locksSettings),
+                                            switching: security.locksSwitching, settings: security.locksSettings,
+                                            commandLine: !security.allowsCommandLine),
                                isLocking: security.isLocking, asRoot: until.flatMap { $0 } == .distantFuture)
     }
 
@@ -153,12 +161,16 @@ struct SystemLockState: Encodable, Sendable {
             ("Changing rules for everyone", mark(locks.rulesForEveryone)),
             ("Switching the mode, the filter or the profile", mark(locks.switching)),
             ("Changing other settings", mark(locks.settings)),
+            ("Any change from guarddog", mark(locks.commandLine)),
             ("Changing Settings ▸ Security", "Always needs an administrator"),
         ], width: nil, style: style))
         lines.append("")
         let status: String
         if asRoot {
-            status = "guarddog runs as root, so it makes locked changes as an administrator, without asking."
+            status = "guarddog runs as root, so it makes changes as an administrator, without asking."
+        } else if locks.commandLine {
+            status = "Any change from guarddog asks for an administrator’s name and password, once for each guarddog command. With "
+                + "sudo, guarddog makes it as one. GuardDog’s Settings ▸ Security can let guarddog make changes without asking."
         } else if isLocking {
             status = "A locked change asks for an administrator’s name and password, once for each guarddog command. With sudo, "
                 + "guarddog makes it as one."

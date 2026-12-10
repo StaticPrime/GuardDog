@@ -249,11 +249,7 @@ final class FilterState {
             try await unlock(prompt: prompt)
             response = try await link.send(request)
         }
-        switch response {
-        case .locked: throw FilterLinkError("The change needs an administrator.")
-        case .commandLineOff: throw FilterLinkError("The network filter doesn’t take changes from the command line.")
-        default: break
-        }
+        if case .locked = response { throw FilterLinkError("The change needs an administrator.") }
         // The filter keeps the lock open a while after each locked change, as here.
         if let until = unlockedUntil, until > Date(), until != .distantFuture, AdminLock.needsAdministrator(kinds, security: settings.security) {
             unlockedUntil = max(until, Date().addingTimeInterval(AdminLock.unlockedFor))

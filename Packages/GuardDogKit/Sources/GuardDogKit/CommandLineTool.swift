@@ -9,7 +9,7 @@ public struct CommandLineError: Error, Equatable, LocalizedError {
     public enum Kind: Equatable, Sendable {
         /// It didn't work: the filter couldn't be reached, or turned the request down for a reason of its own.
         case failure
-        /// It isn't allowed: the command is turned off, or no administrator said yes.
+        /// It isn't allowed: no administrator said yes, or none could be asked.
         case notAllowed
         /// The command was given wrongly.
         case misuse
@@ -31,9 +31,12 @@ public struct CommandLineError: Error, Equatable, LocalizedError {
 
     public var errorDescription: String? { message }
 
-    /// The filter's answer when Settings ▸ Security doesn't let the command in.
-    public static let commandLineOff = CommandLineError(.notAllowed,
-                                                        "The guarddog command is turned off. Turn it on in GuardDog ▸ Settings ▸ Security.")
+    /// A change needs an administrator, and macOS can't show its password dialog where guarddog runs: no one is at the
+    /// Mac's screen in this session (over ssh, or a script started without one).
+    public static let noAdministratorDialog = CommandLineError(
+        .notAllowed, "This change needs an administrator’s name and password, and macOS can’t ask for them here: its dialog needs the Mac’s "
+            + "screen, which this session doesn’t have (over ssh, say). Nothing changed. Run the command again with sudo to make the change "
+            + "as an administrator.")
     public static let unexpectedAnswer = CommandLineError(.failure, "GuardDog’s network filter answered something unexpected.")
 }
 

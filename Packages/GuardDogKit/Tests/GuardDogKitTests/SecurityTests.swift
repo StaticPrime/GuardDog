@@ -122,6 +122,60 @@ struct SecurityTests {
         #expect(AdminLock.prompt(for: []) == ChangeKind.settings.prompt)
     }
 
+    @Test("from guarddog, reading never needs an administrator and every change does, unless Settings ▸ Security lets it make changes without asking; root never does: catches a command locked out, or one that changes GuardDog quietly")
+    func commandLineAsks() {
+        let current = FilterSettings(mode: .ask, hasChosenMode: true)
+        let asking = current.security
+        #expect(!asking.allowsCommandLine, "asking is how GuardDog starts")
+        var letting = asking
+        letting.allowsCommandLine = true
+        let needs = { (request: FilterRequest, role: ClientRole, user: UInt32, security: SecuritySettings) in
+            AdminLock.needsAdministrator(request, kinds: AdminLock.kinds(of: request, current: current, by: user), role: role, userID: user,
+                                         security: security)
+        }
+        let hour = DateInterval(start: F.t0, duration: 3_600)
+        let reads: [FilterRequest] = [
+            .status, .snapshot, .rules, .settings, .alerts, .library, .summary, .endedRules, .backup, .backups, .dnsStatus, .access, .lock,
+            .unlock(Data()), .subscribe(true), .setReportRate(.medium), .history(HistoryQuery(interval: hour)), .log(LogQuery(interval: hour)),
+            .startCapture(CaptureRequest(target: CaptureTarget(F.safari))), .stopCapture(UUID()),
+        ]
+        for request in reads {
+            #expect(!needs(request, .commandLine, 501, asking), "\(request)")
+        }
+        var mode = current
+        mode.mode = .denySilently
+        let once = AlertAnswer(alertID: UUID(), action: .allow, remote: .any, lifetime: .once)
+        let changes: [FilterRequest] = [
+            .setSettings(mode), .addRules([F.rule()]), .deleteRules([UUID()]), .answer(once), .passAlert(UUID()), .updateSubscriptions([]),
+            .forgetHistory(.everything), .activateProfile(nil), .saveGroup(RuleGroup(name: "Mine")), .setEntriesEnabled(["ads.example"], false),
+            .forgetNetworks(["router"]), .noteWiFiName("Café"), .restoreEnded([UUID()]), .forgetEnded([UUID()]),
+        ]
+        for request in changes {
+            #expect(needs(request, .commandLine, 501, asking), "\(request)")
+            #expect(!needs(request, .commandLine, 501, letting), "let make changes: \(request)")
+            #expect(!needs(request, .app, 501, asking), "the app: \(request)")
+            #expect(!needs(request, .commandLine, 0, asking), "root: \(request)")
+        }
+
+        // Let make changes without asking, guarddog meets the lock as GuardDog does; Settings ▸ Security itself always asks.
+        var locking = letting
+        locking.locksSwitching = true
+        #expect(needs(.setSettings(mode), .commandLine, 501, locking) && needs(.setSettings(mode), .app, 501, locking))
+        var turnedOn = current
+        turnedOn.security.allowsCommandLine = true
+        #expect(needs(.setSettings(turnedOn), .commandLine, 501, letting) && needs(.setSettings(turnedOn), .app, 501, letting))
+        #expect(!needs(.setSettings(turnedOn), .commandLine, 0, asking), "root")
+        // A restore brings an administrator's authorization of its own, and a capture of others' programs has its own rules.
+        let backup = FilterBackup(created: F.t0, appVersion: "1.0.0 (1)", rules: [], library: RuleLibrary(), settings: current)
+        #expect(!needs(.restore(backup, authorization: Data()), .commandLine, 501, asking))
+        #expect(!needs(.startCapture(CaptureRequest(target: CaptureTarget(F.softwareUpdate), includesOthers: true)), .commandLine, 501, asking))
+
+        #expect(AdminLock.prompt(for: .answer(once), kinds: [], security: asking) == "GuardDog wants to answer a connection alert.")
+        #expect(AdminLock.prompt(for: .updateSubscriptions([]), kinds: [], security: asking).contains("blocklists"))
+        #expect(AdminLock.prompt(for: .setSettings(mode), kinds: [.switching], security: asking) == ChangeKind.switching.prompt)
+        #expect(AdminLock.prompt(for: .noteWiFiName(nil), kinds: [], security: asking) == ChangeKind.settings.prompt)
+    }
+
     // MARK: Verify server names
 
     @Test("with Verify server names, a name from the first bytes can't allow: other rules decide as if it had none")

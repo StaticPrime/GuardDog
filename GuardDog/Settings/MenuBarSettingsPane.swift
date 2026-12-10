@@ -8,9 +8,9 @@ struct MenuBarSettings: View {
     var body: some View {
         @Bindable var settings = app.settings
         Form {
-            if !app.settings.helperAtLogin {
+            if !app.helper.isRunning {
                 Section {
-                    Text("GuardDog Helper is off, so GuardDog isn’t in the menu bar. Turn it on in General.")
+                    Text("GuardDog Helper isn’t running, so GuardDog isn’t in the menu bar. Settings ▸ General says why.")
                         .font(.gd(11.5)).foregroundStyle(Theme.warning)
                 }
             }
@@ -55,7 +55,6 @@ struct MenuBarSettings: View {
         }
         .formStyle(.grouped)
         .frame(width: 520)
-        .disabled(!app.settings.helperAtLogin)
     }
 
     /// A shortcut's name, and the box that records it, centered on each other.

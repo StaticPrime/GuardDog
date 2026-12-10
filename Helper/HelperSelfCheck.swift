@@ -29,6 +29,7 @@ enum HelperSelfCheck {
         checkDetaching(helper)
         await checkHiddenIcon(helper)
         checkShortcuts(helper)
+        checkUpdates(helper)
         ProcessInfo.processInfo.endActivity(activity)
         print("HELPERCHECK DONE \(passed) passed, \(failed) failed")
         fflush(stdout)
@@ -80,10 +81,11 @@ enum HelperSelfCheck {
         let history = sampleHistory()
         for style in HelperPreferences.IconStyle.allCases {
             for inColor in style.showsTraffic ? [false, true] : [false] {
-                let image = MenuBarIcon.image(symbol: "shield.lefthalf.filled", description: "GuardDog: asking", style: style, inColor: inColor,
+                let image = MenuBarIcon.image(glyph: .asking, description: "GuardDog: asking", style: style, inColor: inColor,
                                               flashing: false, sent: 12_000, received: 480_000, history: history)
                 guard style.showsTraffic else {
-                    check("the Shield icon is the symbol alone, in the menu bar's color", image.isTemplate && image.size.height <= 22)
+                    check("the Shield icon is the shield alone, in the menu bar's color", image.isTemplate && image.size.height == MenuBarIcon.height
+                          && image.size.width <= 22 && image.accessibilityDescription == "GuardDog: asking", "\(image.size)")
                     continue
                 }
                 let name = "the \(style.title) icon " + (inColor ? "in color" : "in black and white")
@@ -95,25 +97,63 @@ enum HelperSelfCheck {
             }
         }
         let graphic = 21
-        let chart = tally(MenuBarIcon.image(symbol: "shield", description: "", style: .glyphAndChart, inColor: true, flashing: false,
+        let chart = tally(MenuBarIcon.image(glyph: .silent, description: "", style: .glyphAndChart, inColor: true, flashing: false,
                                             sent: 0, received: 0, history: history), fromX: graphic)
         check("the chart icon in color draws data sent above the line in orange, received below it in blue",
               chart.top.orange > 0 && chart.top.blue == 0 && chart.bottom.blue > 0 && chart.bottom.orange == 0, "\(chart)")
-        let meter = MenuBarIcon.image(symbol: "shield", description: "", style: .glyphAndBars, inColor: true, flashing: false,
+        let meter = MenuBarIcon.image(glyph: .silent, description: "", style: .glyphAndBars, inColor: true, flashing: false,
                                       sent: 2_000_000, received: 2_000_000, history: history)
         let sentBar = tally(meter, fromX: graphic, toX: graphic + 4), receivedBar = tally(meter, fromX: graphic + 6)
         check("the meter icon in color fills the sent bar in orange, the received bar in blue",
               sentBar.all.orange > 0 && sentBar.all.blue == 0 && receivedBar.all.blue > 0 && receivedBar.all.orange == 0, "\(sentBar) \(receivedBar)")
-        let quiet = tally(MenuBarIcon.image(symbol: "shield", description: "", style: .glyphAndBars, inColor: true, flashing: false,
+        let quiet = tally(MenuBarIcon.image(glyph: .silent, description: "", style: .glyphAndBars, inColor: true, flashing: false,
                                             sent: 0, received: 0, history: history), fromX: graphic)
         check("the meter's bars are empty while nothing flows", quiet.all.orange == 0 && quiet.all.blue == 0, "\(quiet)")
-        let template = tally(MenuBarIcon.image(symbol: "shield", description: "", style: .glyphAndChart, inColor: false, flashing: false,
+        let template = tally(MenuBarIcon.image(glyph: .silent, description: "", style: .glyphAndChart, inColor: false, flashing: false,
                                                sent: 0, received: 0, history: history), fromX: 0)
         check("the chart icon in black and white is drawn in black alone, for macOS to color", template.drawn > 0 && template.colored == 0,
               "\(template)")
-        let flashing = tally(MenuBarIcon.image(symbol: "shield.fill", description: "", style: .glyphAndBars, inColor: true, flashing: true,
+        let flashing = tally(MenuBarIcon.image(glyph: .asking, description: "", style: .glyphAndBars, inColor: true, flashing: true,
                                                sent: 0, received: 0, history: history), fromX: 0, toX: 18)
         check("the shield in a color icon turns red as a connection is denied", flashing.red > 0, "\(flashing)")
+        // Told apart at a glance in black or white alone: each state's shield differs from every other's by more than
+        // a few pixels, on a screen with a pixel to a point and on one with two.
+        for scale in [1, 2] {
+            let drawings = MenuBarIcon.Glyph.allCases.map { glyph in
+                opacity(MenuBarIcon.image(glyph: glyph, description: "", style: .glyph, inColor: false, flashing: false,
+                                          sent: 0, received: 0, history: history), scale: scale)
+            }
+            let tallest = drawings.map(\.rows).min() ?? 0
+            var fewest = Int.max
+            for (index, drawing) in drawings.enumerated() {
+                for other in drawings[(index + 1)...] {
+                    fewest = min(fewest, zip(drawing.alpha, other.alpha).count { abs(Int($0) - Int($1)) > 128 })
+                }
+            }
+            check("each state's shield is 16 points tall or more and looks unlike the others, \(scale) pixel\(scale == 1 ? "" : "s") a point",
+                  tallest >= 16 * scale && fewest >= 6 * scale * scale, "\(tallest) rows, \(fewest) pixels apart")
+        }
+    }
+
+    /// How opaque each of an icon's pixels is, drawn `scale` pixels to a point, and how many rows it covers.
+    private static func opacity(_ image: NSImage, scale: Int) -> (alpha: [UInt8], rows: Int) {
+        let width = Int(image.size.width) * scale, height = Int(image.size.height) * scale
+        guard let rep = NSBitmapImageRep(bitmapDataPlanes: nil, pixelsWide: width, pixelsHigh: height, bitsPerSample: 8, samplesPerPixel: 4,
+                                         hasAlpha: true, isPlanar: false, colorSpaceName: .deviceRGB, bytesPerRow: 0, bitsPerPixel: 0) else { return ([], 0) }
+        // Sized in points before its context is made, so the context draws `scale` pixels to a point.
+        rep.size = image.size
+        guard let context = NSGraphicsContext(bitmapImageRep: rep) else { return ([], 0) }
+        NSGraphicsContext.saveGraphicsState()
+        NSGraphicsContext.current = context
+        image.draw(in: NSRect(origin: .zero, size: image.size))
+        NSGraphicsContext.restoreGraphicsState()
+        var alpha: [UInt8] = [], rows = 0
+        for y in 0..<height {
+            let row = (0..<width).map { UInt8(((rep.colorAt(x: $0, y: y)?.alphaComponent ?? 0) * 255).rounded()) }
+            if row.contains(where: { $0 > 64 }) { rows += 1 }
+            alpha += row
+        }
+        return (alpha, rows)
     }
 
     /// Five minutes of made-up rates, rising and falling.
@@ -346,19 +386,80 @@ enum HelperSelfCheck {
         helper.hotKeys.set([.panel: helper.preferences.panelHotKey, .monitor: helper.preferences.monitorHotKey])
     }
 
+    // MARK: Updates
+
+    /// The update check's answers, given as GitHub would give them (a sample run checks nothing by itself): the panel's
+    /// row, the question a day's check asks, one at a time, and Update opening GuardDog at `guarddog://update`.
+    private static func checkUpdates(_ helper: HelperDelegate) {
+        let updates = helper.updates
+        check("a sample run checks for updates only when given a feed", !updates.checks)
+        // Where GuardDog is installed, its Info.plist gives the check the version installed and where updates come from.
+        let installed = "/Applications/GuardDog.app/Contents/Info.plist"
+        let info = NSDictionary(contentsOf: URL(fileURLWithPath: installed))
+        check("the sandbox lets GuardDog Helper read the installed GuardDog's version and update feed",
+              !FileManager.default.fileExists(atPath: installed) || (info?["CFBundleShortVersionString"] != nil && info?["PuggleUpdateURL"] != nil))
+        check("the version installed is known", HelperUpdates.installedVersion != nil)
+        let plain = panelHeight(helper)
+        updates.checked(.newer("9.9.9"), kind: .startup)
+        let withRow = panelHeight(helper)
+        check("the check as GuardDog Helper starts shows a newer version at the top of the panel, and asks nothing",
+              updates.available == "9.9.9" && updates.prompt == nil && withRow > plain + 20, "\(plain) → \(withRow) points high")
+
+        updates.checked(.newer("9.9.9"), kind: .daily)
+        guard let prompt = updates.prompt else {
+            check("a day's check asks whether to install it", false)
+            return
+        }
+        check("a day's check asks whether to install it, in front", prompt.messageText == "GuardDog 9.9.9 is available" && prompt.window.isVisible,
+              prompt.messageText)
+        check("…with Update, then Not Now", prompt.buttons.map(\.title) == ["Update", "Not Now"], prompt.buttons.map(\.title).joined(separator: ", "))
+        check("…saying which version is installed, and that macOS asks for the password",
+              prompt.informativeText.contains("You have GuardDog ") && prompt.informativeText.contains("password"), prompt.informativeText)
+        check("…without stopping GuardDog Helper: alerts still show while it waits, and it stays in front of other apps",
+              NSApp.modalWindow == nil && prompt.window.level == .floating && !prompt.window.hidesOnDeactivate)
+        updates.checked(.newer("9.9.9"), kind: .daily)
+        check("another day's check while it asks doesn't ask again", updates.prompt === prompt)
+        updates.answerPrompt(update: false)
+        check("Not Now puts the question away; the panel still shows the version",
+              updates.prompt == nil && !prompt.window.isVisible && updates.available == "9.9.9")
+
+        links.removeAll()
+        updates.checked(.newer("9.9.9"), kind: .daily)
+        check("the next day's check asks again", updates.prompt != nil)
+        updates.answerPrompt(update: true)
+        check("Update puts it away and opens GuardDog at guarddog://update",
+              updates.prompt == nil && links.map(\.url.absoluteString) == ["guarddog://update"], links.map(\.url.absoluteString).joined(separator: ", "))
+        links.removeAll()
+        updates.install()
+        check("the panel's Update… opens GuardDog at guarddog://update too", links.map(\.url.absoluteString) == ["guarddog://update"])
+
+        updates.checked(.unanswered("offline"), kind: .daily)
+        check("a check GitHub doesn't answer leaves the panel as it was, and asks nothing", updates.available == "9.9.9" && updates.prompt == nil)
+        updates.checked(.newer("9.9.9"), kind: .daily)
+        updates.checked(.upToDate, kind: .daily)
+        check("one that finds nothing newer takes the row away, and a question still open",
+              updates.available == nil && updates.prompt == nil && panelHeight(helper) == plain)
+    }
+
+    /// How high the panel is, laid out as it shows under the icon.
+    private static func panelHeight(_ helper: HelperDelegate) -> CGFloat {
+        NSHostingView(rootView: HelperPanelView(state: helper.state, model: helper.model, traffic: helper.traffic, helper: helper)).fittingSize.height
+    }
+
     // MARK: The icon sheet
 
-    /// The menu bar icon's styles, in black and white and in color, as the filter asks, flashes after a denial, is off,
-    /// and waits for an answer, on a window's background: for `-GDSnapshot <name> -GDSnapshotIcons YES`.
+    /// The menu bar icon's styles, in black and white and in color, as the filter asks, decides silently, flashes after a
+    /// denial, is off, and waits for an answer, on a window's background: for `-GDSnapshot <name> -GDSnapshotIcons YES`.
     static func iconSheet(dark: Bool) -> NSView {
         let history = sampleHistory()
-        let states: [(title: String, symbol: String, flashing: Bool)] = [("Asking", "shield.lefthalf.filled", false), ("Denied", "shield", true),
-                                                                       ("Off", "shield.slash", false), ("Waiting", "exclamationmark.shield.fill", false)]
+        let states: [(title: String, glyph: MenuBarIcon.Glyph, flashing: Bool)] = [("Asking", .asking, false), ("Silently", .silent, false),
+                                                                                  ("Denied", .silent, true), ("Off", .off, false),
+                                                                                  ("Waiting", .waiting, false)]
         var rows: [IconSheet.Row] = []
         for style in HelperPreferences.IconStyle.allCases {
             for inColor in style.showsTraffic ? [false, true] : [false] {
                 let icons = states.map { state in
-                    IconSheet.Icon(image: MenuBarIcon.image(symbol: state.symbol, description: state.title, style: style, inColor: inColor,
+                    IconSheet.Icon(image: MenuBarIcon.image(glyph: state.glyph, description: state.title, style: style, inColor: inColor,
                                                            flashing: state.flashing, sent: 23_400, received: 1_480_000, history: history),
                                    flashing: state.flashing)
                 }

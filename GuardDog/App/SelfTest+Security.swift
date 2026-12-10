@@ -69,6 +69,7 @@ extension SelfTest {
         let settings = NSApp.windows.first { $0.identifier?.rawValue == "GuardDogSettings" }
         let tabs = settings?.contentViewController as? NSTabViewController
         check("Settings ▸ Security opens", settings?.isVisible == true && tabs?.tabViewItems[tabs?.selectedTabViewItemIndex ?? 0].label == "Security")
+        await checkCommandLineSection(tabs?.tabViewItems[SettingsWindowController.Pane.security.rawValue].viewController?.view)
         settings?.close()
         check("the install command links the tool from inside GuardDog", SecuritySettingsPane.installCommand.contains("Contents/Helpers/guarddog")
               && SecuritySettingsPane.installCommand.hasSuffix("/usr/local/bin/guarddog"))
@@ -81,18 +82,139 @@ extension SelfTest {
         check("Help ▸ Uninstall GuardDog… is there, without a key equivalent", uninstall?.title == "Uninstall GuardDog…" && uninstall?.keyEquivalent == "")
     }
 
-    /// Last of all: it takes the sample filter away.
+    /// Settings ▸ Security's Command Line section: the switch that lets the guarddog command make changes without
+    /// asking, the footer saying it asks otherwise, and the line that puts it in place, shown only while
+    /// /usr/local/bin/guarddog doesn't lead to this GuardDog's tool (a sample run's never does: it isn't in
+    /// /Applications).
+    static func checkCommandLineSection(_ pane: NSView?) async {
+        let tool = "/Applications/GuardDog.app/Contents/Helpers/guarddog"
+        check("the command's install line shows unless /usr/local/bin/guarddog leads to this GuardDog’s tool",
+              SecuritySettingsPane.isLink(to: tool, destination: tool)
+                  && SecuritySettingsPane.isLink(to: tool, destination: "../../../Applications/GuardDog.app/Contents/Helpers/guarddog")
+                  && !SecuritySettingsPane.isLink(to: tool, destination: nil)
+                  && !SecuritySettingsPane.isLink(to: tool, destination: "/Users/someone/Applications/GuardDog.app/Contents/Helpers/guarddog"))
+        var info = stat()
+        let isLink = lstat(SecuritySettingsPane.linkPath, &info) == 0 && (info.st_mode & S_IFMT) == S_IFLNK
+        let destination = try? FileManager.default.destinationOfSymbolicLink(atPath: SecuritySettingsPane.linkPath)
+        check("GuardDog can read where /usr/local/bin/guarddog leads, in its sandbox", !isLink || destination != nil,
+              "a link: \(isLink), leads to \(destination ?? "nothing")")
+
+        guard let pane else {
+            check("Settings ▸ Security’s Command Line section shows", false)
+            return
+        }
+        let heardAlready = asksLikeVoiceOver(true)
+        defer { asksLikeVoiceOver(heardAlready) }
+        let shown = await waitFor(3) {
+            let texts = heardTexts(in: pane)
+            let says = { (text: String) in texts.contains { $0.contains(text) } }
+            return says(SecuritySettingsPane.commandLineToggle) && says(SecuritySettingsPane.commandLineFooter) && !says("Allow the guarddog command")
+                && says(SecuritySettingsPane.installIntro) == !SecuritySettingsPane.isInstalled
+        }
+        check("Settings ▸ Security lets the guarddog command make changes without asking, says it asks otherwise, and offers the install line "
+              + "while /usr/local/bin/guarddog doesn’t lead to this GuardDog", shown,
+              heardTexts(in: pane).filter { $0.localizedCaseInsensitiveContains("guarddog") }.joined(separator: " | "))
+    }
+
+    /// Takes the place of removing GuardDog Helper's launch agent, which sample runs don't have: counts the times it's
+    /// asked, keeps what the administrator stand-in had been asked by then, and fails as it's told to.
+    @MainActor
+    final class StandInRemover {
+        let administrator: StandInAdministrator
+        var asked: [[String]] = []
+        var failure: (any Error)?
+
+        init(administrator: StandInAdministrator) { self.administrator = administrator }
+
+        func remove() async throws {
+            asked.append(administrator.asked)
+            if let failure { throw failure }
+        }
+    }
+
+    /// Last of all: it takes the sample filter away, and GuardDog Helper's launch agent, as a stand-in acts it out.
     static func checkUninstall(_ app: AppModel) async {
         let administrator = StandInAdministrator()
         administrator.install(on: app.state)
         await app.state.lockNow()
-        let outcome = await Uninstaller(app: app).run(erasing: true)
+        let remover = StandInRemover(administrator: administrator)
+        check("sample runs leave GuardDog Helper’s launch agent alone", Uninstaller(app: app).removeHelper == nil)
+
+        remover.failure = CancellationError()
+        let closed = await Uninstaller(app: app, removeHelper: remover.remove).run(erasing: false)
+        check("closing the password dialog for GuardDog Helper stops uninstalling: nothing more is removed",
+              closed == nil && remover.asked.count == 1 && app.setup.link != nil, "\(remover.asked.count) asked")
+        remover.failure = nil
+
+        let outcome = await Uninstaller(app: app) {
+            try await remover.remove()
+            app.helper.pretend(.notInstalled)
+        }.run(erasing: true)
         check("uninstalling deletes the rules with an administrator's say-so", outcome?.erased == true && administrator.asked == [ChangeKind.erasing.prompt],
               administrator.asked.joined(separator: " | "))
         check("uninstalling removes everything it should", outcome?.problems.isEmpty == true, outcome?.problems.joined(separator: " ") ?? "canceled")
         check("the network filter is gone and not reconnected", app.setup.state == .notInstalled && app.setup.link == nil)
-        check("GuardDog Helper no longer opens at login", app.helper.status == .off && !app.settings.helperAtLogin)
+        check("GuardDog Helper is removed, once the rules are deleted", remover.asked.count == 2 && remover.asked.last == [ChangeKind.erasing.prompt]
+              && app.helper.status == .notInstalled, "\(remover.asked), \(app.helper.status)")
         check("the DNS proxy is out of macOS's settings", app.dnsProxy.standing == .off)
+
+        remover.failure = HelperAgentRemover.Failure(errorDescription: "The self-test says no.")
+        let failed = await Uninstaller(app: app, removeHelper: remover.remove).run(erasing: false)
+        check("a GuardDog Helper that couldn’t be removed is named among the problems",
+              failed?.problems.first == "GuardDog Helper is still installed: The self-test says no.", failed?.problems.joined(separator: " ") ?? "canceled")
+    }
+
+    /// Settings ▸ General's GuardDog Helper section, as each status shows it (the sample pretends each in turn): read only,
+    /// with a warning while the helper isn't running as it should, the way to Login Items where it's switched back on, and
+    /// the line saying only uninstalling GuardDog removes it. Menu Bar and Notifications say so while it isn't running.
+    static func checkHelperRow(_ app: AppModel) async {
+        let heardAlready = asksLikeVoiceOver(true)
+        defer {
+            app.helper.pretend(.running)
+            asksLikeVoiceOver(heardAlready)
+        }
+        let button = "Open Login Items Settings"
+        let warnings = HelperRegistration.Status.allCases.compactMap(\.warning)
+        let paneView = { (pane: SettingsWindowController.Pane) -> NSView? in
+            SettingsWindowController.show(app, pane: pane)
+            let window = NSApp.windows.first { $0.identifier?.rawValue == "GuardDogSettings" }
+            return (window?.contentViewController as? NSTabViewController)?.tabViewItems[pane.rawValue].viewController?.view
+        }
+        guard let general = paneView(.general) else {
+            check("Settings ▸ General opens", false)
+            return
+        }
+        for status in HelperRegistration.Status.allCases {
+            app.helper.pretend(status)
+            let shown = await waitFor(3) {
+                let texts = heardTexts(in: general)
+                let says = { (text: String) in texts.contains { $0.contains(text) } }
+                return says(status.title) && says(HelperRegistration.explanation) && !says("Open GuardDog Helper at login")
+                    && warnings.allSatisfy { says($0) == ($0 == status.warning) } && says(button) == status.offersLoginItems
+            }
+            let what = switch status {
+            case .running: "and nothing to do"
+            case .switchedOff: "a warning, and the way to switch it on again in Login Items"
+            case .notRunning: "a note that macOS opens it again, and the way to Login Items"
+            case .notInstalled: "a note to install GuardDog with its installer"
+            }
+            check("Settings ▸ General shows GuardDog Helper’s status, with no switch, and that only uninstalling removes it: \(status.title), \(what)",
+                  shown, heardTexts(in: general).filter { !$0.isEmpty }.prefix(40).joined(separator: " | "))
+        }
+
+        let notes: [(SettingsWindowController.Pane, String)] = [
+            (.menuBar, "GuardDog Helper isn’t running, so GuardDog isn’t in the menu bar"),
+            (.notifications, "GuardDog Helper isn’t running, so sounds and notifications come only while GuardDog is open"),
+        ]
+        for (pane, note) in notes {
+            guard let view = paneView(pane) else { continue }
+            app.helper.pretend(.notRunning)
+            let says = await waitFor(3) { heardTexts(in: view).contains { $0.contains(note) } }
+            app.helper.pretend(.running)
+            let quiet = await waitFor(3) { !heardTexts(in: view).contains { $0.contains(note) } }
+            check("Settings ▸ \(pane.title) says when GuardDog Helper isn’t running, and not while it runs", says && quiet)
+        }
+        NSApp.windows.first { $0.identifier?.rawValue == "GuardDogSettings" }?.close()
     }
 }
 

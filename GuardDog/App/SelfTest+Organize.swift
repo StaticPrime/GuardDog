@@ -134,11 +134,19 @@ extension SelfTest {
 
         let stranger = "02:42:ac:11:00:02"
         let panel = { NSApp.windows.first { $0.identifier?.rawValue == "GuardDogNewNetwork" } }
+        // GuardDog Helper asks about a network while it runs; the app asks only while it doesn't.
+        let passerBy = "02:42:ac:11:00:03"
+        app.helper.pretend(.running)
+        link.joinNetwork(passerBy)
+        let remembered = await waitFor { state.library.networks.contains { $0.id == passerBy } }
+        let asked = await waitFor(1) { panel()?.isVisible == true }
+        check("while GuardDog Helper runs, it asks about a network not seen before, not the app", remembered && !asked)
+        try? await state.forgetNetworks([passerBy])
+        app.helper.pretend(.notRunning)
         link.joinNetwork(stranger)
         check("a network not seen before is remembered", await waitFor { state.library.networks.contains { $0.id == stranger } })
-        if !app.settings.helperAtLogin {
-            check("and asked about, the helper being off", await waitFor { panel()?.isVisible == true })
-        }
+        check("…and the app asks about it, while GuardDog Helper isn’t running", await waitFor { panel()?.isVisible == true })
+        app.helper.pretend(.running)
         panel()?.close()
         if var network = state.library.networks.first(where: { $0.id == stranger }) {
             network.name = "Self-Test Network"

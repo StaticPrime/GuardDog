@@ -2,9 +2,10 @@ import AppKit
 import GuardDogKit
 import SwiftUI
 
-/// Where in GuardDog's app something is shown, for the helper to open it there (`guarddog://<destination>`).
+/// Where in GuardDog's app something is shown, for the helper to open it there (`guarddog://<destination>`). `update`
+/// installs the newer version GuardDog Helper found (see `UpdateController.installRequested`).
 enum AppDestination: String, CaseIterable {
-    case monitor, rules, review, settings, groups, blocklists, profiles, networks, dns
+    case monitor, rules, review, settings, groups, blocklists, profiles, networks, dns, update
 
     var url: URL { URL(string: "guarddog://\(rawValue)")! }
 

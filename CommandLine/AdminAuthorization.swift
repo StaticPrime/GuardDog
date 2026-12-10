@@ -6,6 +6,8 @@ import Security
 /// (Shared/AdminAuthorization.swift), which this target doesn't compile, except that it returns what the body gives.
 nonisolated enum AdminAuthorization {
     struct Canceled: Error {}
+    /// macOS couldn't show its dialog: no one is at the Mac's screen in this session.
+    struct NoDialog: Error {}
 
     enum Failure: Error, LocalizedError {
         case refused(OSStatus)
@@ -17,8 +19,16 @@ nonisolated enum AdminAuthorization {
         }
     }
 
+    /// Whether macOS can show its password dialog for this process: its security session reaches the Mac's screen. One
+    /// started over ssh, or by a script with no one logged in at the Mac, doesn't.
+    static var canAsk: Bool {
+        var attributes = SessionAttributeBits()
+        guard SessionGetInfo(callerSecuritySession, nil, &attributes) == errSessionSuccess else { return true }
+        return attributes.contains(.sessionHasGraphicAccess)
+    }
+
     /// Asks for an administrator's name and password, then runs `body` with the authorization, which lasts until
-    /// `body` is done. Throws `Canceled` when the person cancels.
+    /// `body` is done. Throws `Canceled` when the person cancels, and `NoDialog` when macOS can't ask.
     static func run<Result: Sendable>(right: String, prompt: String,
                                       _ body: @concurrent @Sendable (Data) async throws -> Result) async throws -> Result {
         let holder = try await Task.detached { try Holder(right: right, prompt: prompt) }.value
@@ -55,6 +65,7 @@ nonisolated enum AdminAuthorization {
             guard status == errAuthorizationSuccess else {
                 free()
                 if status == errAuthorizationCanceled { throw Canceled() }
+                if status == errAuthorizationInteractionNotAllowed { throw NoDialog() }
                 throw Failure.refused(status)
             }
             var form = AuthorizationExternalForm()

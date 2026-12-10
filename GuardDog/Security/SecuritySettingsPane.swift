@@ -3,11 +3,15 @@ import GuardDogKit
 import SwiftUI
 
 /// Settings ▸ Security: which changes need an administrator, whether names an app gives only in its connection may
-/// allow it, whether people see each other's connections, and the `guarddog` command.
+/// allow it, whether people see each other's connections, and whether the `guarddog` command asks before it changes
+/// anything.
 struct SecuritySettingsPane: View {
     let app: AppModel
     private var settings: FilterSettingsBindings { FilterSettingsBindings(app: app) }
     private var security: SecuritySettings { app.state.settings.security }
+    /// Whether /usr/local/bin/guarddog leads to this GuardDog's tool: read as the pane shows, and again each time GuardDog
+    /// comes to the front (after the line was run in Terminal, say).
+    @State private var isLinked = Self.isInstalled
 
     var body: some View {
         Form {
@@ -68,31 +72,33 @@ struct SecuritySettingsPane: View {
                     .foregroundStyle(.secondary)
             }
             Section {
-                Toggle("Allow the guarddog command", isOn: settings[\.security.allowsCommandLine])
-                VStack(alignment: .leading, spacing: 6) {
-                    Text("To use it in Terminal, run this there once:")
-                    HStack(alignment: .top, spacing: 8) {
-                        Text(Self.installCommand)
-                            .font(.code(11))
-                            .textSelection(.enabled)
-                            .frame(maxWidth: .infinity, alignment: .leading)
-                        Button {
-                            NSPasteboard.general.clearContents()
-                            NSPasteboard.general.setString(Self.installCommand, forType: .string)
-                        } label: {
-                            Image(systemName: "doc.on.doc")
+                Toggle(Self.commandLineToggle, isOn: settings[\.security.allowsCommandLine])
+                if !isLinked {
+                    VStack(alignment: .leading, spacing: 6) {
+                        Text(Self.installIntro)
+                        HStack(alignment: .top, spacing: 8) {
+                            Text(Self.installCommand)
+                                .font(.code(11))
+                                .textSelection(.enabled)
+                                .frame(maxWidth: .infinity, alignment: .leading)
+                            Button {
+                                NSPasteboard.general.clearContents()
+                                NSPasteboard.general.setString(Self.installCommand, forType: .string)
+                            } label: {
+                                Image(systemName: "doc.on.doc")
+                            }
+                            .buttonStyle(.borderless)
+                            .help("Copy the command")
+                            .accessibilityLabel("Copy the install command")
                         }
-                        .buttonStyle(.borderless)
-                        .help("Copy the command")
-                        .accessibilityLabel("Copy the install command")
+                        .padding(8)
+                        .background(RoundedRectangle(cornerRadius: 6).fill(Theme.hover))
                     }
-                    .padding(8)
-                    .background(RoundedRectangle(cornerRadius: 6).fill(Theme.hover))
                 }
             } header: {
                 Text("Command Line")
             } footer: {
-                Text("guarddog does in Terminal what GuardDog does in its windows: it shows the status, connections, traffic, the log and DNS, and changes the mode, rules, alerts, profiles, blocklists and every setting. guarddog help lists its commands, and --json writes JSON for scripts. GuardDog can’t put it where Terminal finds it by itself, hence the command. With this off, guarddog works only with sudo.")
+                Text(Self.commandLineFooter)
                     .font(.gd(11.5))
                     .foregroundStyle(.secondary)
             }
@@ -101,6 +107,7 @@ struct SecuritySettingsPane: View {
         .frame(width: 520)
         .disabled(!app.state.isLoaded)
         .task { await app.state.refreshAccess() }
+        .onReceive(NotificationCenter.default.publisher(for: NSApplication.didBecomeActiveNotification)) { _ in isLinked = Self.isInstalled }
     }
 
     private func statusText(at now: Date) -> String {
@@ -109,8 +116,29 @@ struct SecuritySettingsPane: View {
         return "Unlocked until \(until.formatted(date: .omitted, time: .shortened))"
     }
 
+    /// The Command Line section's switch, its footer, and what's said over the install line (which the self-test looks
+    /// for).
+    static let commandLineToggle = "Let the guarddog command make changes without asking"
+    static let commandLineFooter = "The guarddog command is installed with GuardDog at /usr/local/bin/guarddog. Anyone can use it to look, and it asks for an administrator’s password before it changes anything, unless this is on. guarddog help lists its commands."
+    static let installIntro = "/usr/local/bin/guarddog doesn’t lead to this copy of GuardDog. To put it in place, run this once in Terminal:"
+
     /// Where the command is, inside GuardDog.
     static var toolPath: String { Bundle.main.bundleURL.appending(path: "Contents/Helpers/guarddog").path }
+
+    /// Where GuardDog's installer puts the command: a link to the tool inside GuardDog, where Terminal finds it.
+    static let linkPath = "/usr/local/bin/guarddog"
+
+    /// Whether /usr/local/bin/guarddog is a link to this GuardDog's tool.
+    static var isInstalled: Bool {
+        isLink(to: toolPath, destination: try? FileManager.default.destinationOfSymbolicLink(atPath: linkPath))
+    }
+
+    /// Whether a link in /usr/local/bin leading to `destination` (nil: there's no link) leads to the tool at `tool`.
+    static func isLink(to tool: String, destination: String?) -> Bool {
+        guard let destination, !destination.isEmpty else { return false }
+        let folder = URL(fileURLWithPath: (linkPath as NSString).deletingLastPathComponent, isDirectory: true)
+        return URL(fileURLWithPath: destination, relativeTo: folder).standardizedFileURL.path == URL(fileURLWithPath: tool).standardizedFileURL.path
+    }
 
     /// What links the command where Terminal finds it (/usr/local/bin, which may not exist yet on a new Mac).
     static var installCommand: String {

@@ -1,7 +1,7 @@
 import Foundation
 
-/// Settings ▸ Security: what needs an administrator, whether the `guarddog` command may reach the filter, how far a
-/// name read from a connection's first bytes is trusted, and whether other people's connections are shown.
+/// Settings ▸ Security: what needs an administrator, whether the `guarddog` command may make changes without one, how
+/// far a name read from a connection's first bytes is trusted, and whether other people's connections are shown.
 public struct SecuritySettings: Codable, Hashable, Sendable {
     /// Changing rules, groups, blocklists and profiles (and answering an alert with a rule).
     public var locksRules: Bool
@@ -9,7 +9,10 @@ public struct SecuritySettings: Codable, Hashable, Sendable {
     public var locksSwitching: Bool
     /// Every other setting.
     public var locksSettings: Bool
-    /// Whether the `guarddog` command may talk to the filter at all.
+    /// Whether the `guarddog` command may make changes without an administrator, as GuardDog's app does; off, every change
+    /// from it asks for one (`AdminLock.needsAdministrator(_:kinds:role:userID:security:)`). Anyone may use it to look
+    /// either way. Its key is the one it had when it said whether the command might be used at all, so a stored value
+    /// keeps its meaning: on, changes go through without asking.
     public var allowsCommandLine: Bool
     /// A name read from a connection's first bytes (which the app writes itself) that no DNS answer gave the address
     /// can deny a connection, but never allow it.
@@ -156,7 +159,8 @@ public enum AdminLock {
     }
 
     /// Whether these changes need an administrator. Changing Settings ▸ Security always does, so no one can lock
-    /// others out, turn the lock off, or let the command line in without one; so does deleting everything.
+    /// others out, turn the lock off, or let the `guarddog` command make changes without asking, without one; so does
+    /// deleting everything.
     public static func needsAdministrator(_ kinds: Set<ChangeKind>, security: SecuritySettings) -> Bool {
         kinds.contains { kind in
             switch kind {
@@ -166,6 +170,40 @@ public enum AdminLock {
             case .settings: security.locksSettings
             case .security, .erasing: true
             }
+        }
+    }
+
+    /// Whether a request changes something: what `kinds(of:)` found it changes (`kinds`), and what the lock leaves
+    /// alone: answering an alert (once, too) or passing it to the fallback, downloading subscriptions now, and a Wi-Fi
+    /// name noted, which can switch the profile. A restore brings an administrator's authorization of its own, and a
+    /// capture has its own rules (`CapturePolicy`), so neither counts here.
+    public static func changesSomething(_ request: FilterRequest, kinds: Set<ChangeKind>) -> Bool {
+        guard kinds.isEmpty else { return true }
+        switch request {
+        case .answer, .passAlert, .updateSubscriptions, .noteWiFiName: return true
+        default: return false
+        }
+    }
+
+    /// Whether a request needs an administrator's say-so, from a client in `role` run as `userID`. Root is an
+    /// administrator, so it never does. For everyone else, what Settings ▸ Security locks does; and from the `guarddog`
+    /// command, so no other program the person runs can change GuardDog through it quietly, every change does, unless
+    /// Settings ▸ Security lets the command make changes without asking. Reading never does.
+    public static func needsAdministrator(_ request: FilterRequest, kinds: Set<ChangeKind>, role: ClientRole?, userID: UInt32?,
+                                          security: SecuritySettings) -> Bool {
+        guard userID != 0 else { return false }
+        if needsAdministrator(kinds, security: security) { return true }
+        return role == .commandLine && !security.allowsCommandLine && changesSomething(request, kinds: kinds)
+    }
+
+    /// What the administrator dialog says for a request that needs one: the locked change that most needs saying, or,
+    /// for a change only the `guarddog` command asks about, what it does.
+    public static func prompt(for request: FilterRequest, kinds: Set<ChangeKind>, security: SecuritySettings) -> String {
+        guard kinds.isEmpty else { return prompt(for: kinds, security: security) }
+        switch request {
+        case .answer, .passAlert: return "GuardDog wants to answer a connection alert."
+        case .updateSubscriptions: return "GuardDog wants to update its blocklists and subscribed groups."
+        default: return prompt(for: kinds, security: security)
         }
     }
 

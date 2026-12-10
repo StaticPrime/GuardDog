@@ -63,13 +63,13 @@ final class FilterClientSession: NSObject, FilterServiceXPC, @unchecked Sendable
     private var unlockedUntil: Date?
     /// The user the client runs as, as macOS says (not as the client says).
     let userID: uid_t
-    /// Whether the client is GuardDog's widget extension, by its signature.
-    private let isWidgetCode: Bool
+    /// What the client is signed as, which tells GuardDog's widgets and its command-line tool from the rest.
+    private let signingID: String?
 
     init(connection: NSXPCConnection) {
         self.connection = connection
         userID = connection.effectiveUserIdentifier
-        isWidgetCode = Self.signingIdentifier(ofProcess: connection.processIdentifier) == GuardDogBundles.widgetsIdentifier
+        signingID = Self.signingIdentifier(ofProcess: connection.processIdentifier)
     }
 
     /// The identifier a running process is signed with. macOS has already checked that the client is one of GuardDog's
@@ -102,8 +102,10 @@ final class FilterClientSession: NSObject, FilterServiceXPC, @unchecked Sendable
             reply(XPCCodec.encode(FilterResponse.failure("The filter didn’t understand the hello.")))
             return
         }
-        // GuardDog's widgets get a widget's say, whatever they call themselves.
-        if isWidgetCode { hello.role = .widget }
+        // GuardDog's widgets get a widget's say, and its command-line tool the command line's, whatever they call
+        // themselves.
+        if signingID == GuardDogBundles.widgetsIdentifier { hello.role = .widget }
+        if signingID == GuardDogBundles.commandLineIdentifier { hello.role = .commandLine }
         lock.withLock { storedGreeting = hello }
         FilterService.shared.add(self)
         log.info("Hello from the \(hello.role.rawValue, privacy: .public), version \(hello.version, privacy: .public)")
@@ -251,15 +253,12 @@ final class FilterClientSession: NSObject, FilterServiceXPC, @unchecked Sendable
         }
     }
 
-    /// Whether the request may go ahead: the command line only when Settings ▸ Security allows it, and a locked change
-    /// only from a client an administrator unlocked (each locked change keeps it unlocked a while longer). Answers for
-    /// the filter when it may not.
+    /// Whether the request may go ahead: a change that needs an administrator (one Settings ▸ Security locks, or from
+    /// the `guarddog` command any change, unless Settings ▸ Security lets it make changes without asking) only from a
+    /// client an administrator unlocked, or root; each such change keeps it unlocked a while longer. Anyone may read.
+    /// Answers for the filter when it may not.
     private func admit(_ request: FilterRequest, from hello: ClientHello, reply: @Sendable (Data) -> Void) -> Bool {
         let settings = core.currentSettings
-        if hello.role == .commandLine, !settings.security.allowsCommandLine, userID != 0 {
-            reply(XPCCodec.encode(FilterResponse.commandLineOff))
-            return false
-        }
         // GuardDog's widgets only read, and switch the filter and its mode (`WidgetAccess`).
         if hello.role == .widget, !WidgetAccess.allows(request, current: settings) {
             log.info("A widget's request was turned down")
@@ -270,10 +269,11 @@ final class FilterClientSession: NSObject, FilterServiceXPC, @unchecked Sendable
         let rules = settings.security.locksGlobalRules
             ? Dictionary(core.currentRules.map { ($0.id, $0) }, uniquingKeysWith: { first, _ in first }) : [:]
         let kinds = AdminLock.kinds(of: request, current: settings, by: userID) { rules[$0] }
-        guard AdminLock.needsAdministrator(kinds, security: settings.security) else { return true }
+        guard AdminLock.needsAdministrator(request, kinds: kinds, role: hello.role, userID: userID, security: settings.security) else { return true }
         guard isAdministrator else {
-            log.info("A locked change (\(kinds.map(\.rawValue).sorted().joined(separator: ", "), privacy: .public)) waits for an administrator")
-            reply(XPCCodec.encode(FilterResponse.locked(AdminLock.prompt(for: kinds, security: settings.security))))
+            let what = kinds.isEmpty ? "a change" : kinds.map(\.rawValue).sorted().joined(separator: ", ")
+            log.info("A change from the \(hello.role.rawValue, privacy: .public) (\(what, privacy: .public)) waits for an administrator")
+            reply(XPCCodec.encode(FilterResponse.locked(AdminLock.prompt(for: request, kinds: kinds, security: settings.security))))
             return false
         }
         lock.withLock {

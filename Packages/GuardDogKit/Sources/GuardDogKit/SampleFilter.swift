@@ -207,19 +207,21 @@ public final class SampleFilter {
 
     // MARK: Answering
 
-    /// Answers a request from a client run by `userID`, as the filter would: Settings ▸ Security's lock applied, DNS
-    /// servers' passwords kept here, and what the history has up to `now`. A change answers `ok`, `locked` or why it
-    /// failed; what it did comes with `drained()`, and a stopped capture's last batch with `takeFollowUp()`. Testing a DNS
-    /// server answers at once.
-    public func answer(_ request: FilterRequest, userID: uid_t, now: Date = Date()) -> FilterResponse {
+    /// Answers a request from a client in `role` run by `userID`, as the filter would: Settings ▸ Security's lock
+    /// applied (and, for the `guarddog` command, its asking before any change), DNS servers' passwords kept here, and
+    /// what the history has up to `now`. A change answers `ok`, `locked` or why it failed; what it did comes with
+    /// `drained()`, and a stopped capture's last batch with `takeFollowUp()`. Testing a DNS server answers at once.
+    public func answer(_ request: FilterRequest, userID: uid_t, role: ClientRole = .app, now: Date = Date()) -> FilterResponse {
         // As the filter does: DNS servers' passwords stay here, and a server sent back without one keeps it.
         let request = request.keepingDNSPasswords(from: core.currentSettings)
-        // Settings ▸ Security's lock, as the filter applies it.
+        // Settings ▸ Security, as the filter applies it.
         let current = core.currentSettings
         let rules = Dictionary(core.currentRules.map { ($0.id, $0) }, uniquingKeysWith: { first, _ in first })
         let kinds = AdminLock.kinds(of: request, current: current, by: userID) { rules[$0] }
-        if AdminLock.needsAdministrator(kinds, security: current.security) {
-            guard let until = unlockedUntil, until > now else { return .locked(AdminLock.prompt(for: kinds, security: current.security)) }
+        if AdminLock.needsAdministrator(request, kinds: kinds, role: role, userID: userID, security: current.security) {
+            guard let until = unlockedUntil, until > now else {
+                return .locked(AdminLock.prompt(for: request, kinds: kinds, security: current.security))
+            }
             unlockedUntil = max(until, now.addingTimeInterval(AdminLock.unlockedFor))
         }
         do {
@@ -286,7 +288,7 @@ public final class SampleFilter {
             case .lock:
                 unlockedUntil = nil
                 return .access(unlockedUntil: nil)
-            case .access: return .access(unlockedUntil: unlockedUntil)
+            case .access: return .access(unlockedUntil: userID == 0 ? .distantFuture : unlockedUntil)
             case .erase: core.restore(FilterBackup(created: now, appVersion: "1.0.0 (1)", rules: [], library: RuleLibrary(), settings: FilterSettings()))
             case let .restore(backup, _): core.restore(backup)
             case let .restoreBackup(name, _):

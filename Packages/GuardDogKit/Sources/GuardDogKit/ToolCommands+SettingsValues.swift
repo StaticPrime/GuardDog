@@ -27,8 +27,8 @@ struct SettingsValues: Sendable {
     /// How an alert answers by itself once it's turned on, as GuardDog's Settings window turns it on.
     static let autoAnswerStart = AutoAnswer(after: 60, action: .deny)
 
-    /// Every setting as it is. The filter is asked first, so Settings ▸ Security's "Allow the guarddog command" holds
-    /// for the person's own preferences too, and a filter that can't be reached stops the command.
+    /// Every setting as it is. The filter is asked first, so whether Settings ▸ Security has guarddog ask before every
+    /// change is known for the person's own preferences too, and a filter that can't be reached stops the command.
     static func read(_ context: CommandContext, filter: FilterConnection) async throws -> SettingsValues {
         let settings = try await filter.settings()
         let library = try await filter.library()
@@ -170,8 +170,8 @@ struct SettingsValues: Sendable {
         }
     }
 
-    /// Refuses a change guarddog can't make: GuardDog Helper opening at login, or the person's own preferences when
-    /// they can't be reached (under sudo).
+    /// Refuses a change guarddog can't make: a setting only GuardDog's Settings window changes, or the person's own
+    /// preferences when they can't be reached (under sudo).
     func checkChangeable(_ item: SettingsItem) throws {
         if let reason = item.readOnlyReason { throw Self.readOnly(item, reason) }
         if item.storage.isPersonal, let personalProblem { throw personalProblem }

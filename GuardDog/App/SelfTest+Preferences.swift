@@ -68,14 +68,14 @@ extension SelfTest {
                                           installedApps: { [] })
         let status = await GuardDogTool.run(["settings", "set", "monitor.rateUnit", "bits", "monitor.showsLocalNetwork", "off",
                                              "general.automaticUpdates", "off"], environment: environment)
-        check("guarddog settings set changes GuardDog’s own choices", status == 0, console.text)
+        check("guarddog settings set changes GuardDog’s own choices, once an administrator says yes, as guarddog asks before every change",
+              status == 0 && channel.administratorAsked == 1, "\(channel.administratorAsked) asked. \(console.text)")
         check("…and GuardDog reads them as they’re announced, the Monitor’s filter bar following", await waitFor {
             settings.rateUnit == .bits && !settings.showsLocalNetwork && !settings.automaticUpdates && !app.monitor.showsLocalNetwork
         }, "\(settings.rateUnit), local network \(settings.showsLocalNetwork), updates \(settings.automaticUpdates)")
-        let helperAtLogin = saved.preferences.helperAtLogin
-        let refused = await GuardDogTool.run(["settings", "set", "general.helperAtLogin", helperAtLogin ? "off" : "on"], environment: environment)
-        check("…but not whether GuardDog Helper opens at login, which only Settings changes",
-              refused == 2 && settings.helperAtLogin == helperAtLogin && AppPreferences.load(from: DebugLaunchOptions.sampleDefaults).helperAtLogin == helperAtLogin,
+        let refused = await GuardDogTool.run(["settings", "set", "general.helperAtLogin", "off"], environment: environment)
+        check("…but GuardDog Helper opening at login is no longer a setting: it always runs",
+              refused != 0 && SettingsTable.item("general.helperAtLogin") == nil && !SettingsTable.items.contains { $0.readOnlyReason != nil },
               console.text)
         settings.preferences = saved.preferences
         settings.automaticUpdates = saved.automaticUpdates
@@ -100,23 +100,28 @@ nonisolated private final class SelfTestConsole: ToolConsole, @unchecked Sendabl
     func readInput() -> Data { Data() }
 }
 
-/// A sample filter of its own, reached as `guarddog` reaches the real one, for the commands the self-test runs.
+/// A sample filter of its own, reached as `guarddog` reaches the real one and answering it as the command line, for the
+/// commands the self-test runs. A stand-in administrator says yes when asked, and is counted.
 nonisolated private final class SelfTestChannel: FilterChannel, @unchecked Sendable {
     private let lock = NSLock()
     private let filter = SampleFilter(presenter: nil)
+    private var asked = 0
     let events = AsyncStream<[FilterEvent]> { $0.finish() }
 
     init() {
         _ = filter.start()
     }
 
+    var administratorAsked: Int { lock.withLock { asked } }
+
     func call(_ request: FilterRequest) async throws -> FilterResponse {
-        lock.withLock { filter.answer(request, userID: getuid()) }
+        lock.withLock { filter.answer(request, userID: getuid(), role: .commandLine) }
     }
 
     func asAdministrator<Result: Sendable>(right: String, prompt: String,
                                            _ body: @concurrent @Sendable (Data) async throws -> Result) async throws -> Result {
-        throw CommandLineError(.notAllowed, "No administrator’s authorization was given, so nothing changed.")
+        lock.withLock { asked += 1 }
+        return try await body(Data("administrator".utf8))
     }
 }
 #endif

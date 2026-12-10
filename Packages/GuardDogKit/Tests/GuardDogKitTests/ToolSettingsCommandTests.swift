@@ -153,8 +153,8 @@ struct ToolSettingsCommandTests {
         #expect(mode["value"] as? String == "ask" && mode["default"] as? String == "allowSilently" && mode["pane"] as? String == "general")
         #expect(mode["choices"] as? [String] == ["ask", "allowSilently", "denySilently"])
         #expect((mode["summary"] as? String)?.isEmpty == false && mode["readOnly"] == nil)
-        let helperAtLogin = try #require(json.first { $0["key"] as? String == "general.helperAtLogin" })
-        #expect(helperAtLogin["readOnly"] as? Bool == true && helperAtLogin["value"] as? Bool == true)
+        // GuardDog Helper always runs: whether it opens at login is no longer a setting.
+        #expect(!keys.contains("general.helperAtLogin") && json.allSatisfy { $0["readOnly"] == nil })
         let profile = try #require(json.first { $0["key"] as? String == "activeProfileID" })
         #expect(profile["value"] is NSNull && profile["default"] is NSNull)
         #expect(json.first { $0["key"] as? String == "menuBar.iconStyle" }?["pane"] as? String == "menu-bar")
@@ -282,17 +282,36 @@ struct ToolSettingsCommandTests {
         #expect(updates.output == "general.automaticUpdates is now off.\n")
         #expect(preferences.bool(forKey: AppPreferences.automaticUpdatesKey) == false)
 
-        let readOnly = await ToolHarness.run("settings set general.helperAtLogin off", sample: sample, preferences: preferences)
-        #expect(readOnly.status == 2)
-        #expect(readOnly.error == "general.helperAtLogin can’t be changed with guarddog. \(SettingsTable.helperAtLoginReason)\n")
+        let gone = await ToolHarness.run("settings set general.helperAtLogin off", sample: sample, preferences: preferences)
+        #expect(gone.status != 0 && Self.storedApp(preferences)["helperAtLogin"] == nil)
 
-        // The filter is asked first, so a guarddog that isn't allowed changes nothing of the person's own either.
-        let announced = preferences.announcements.count
+        // While guarddog asks before every change, the person's own settings ask an administrator too, before anything is
+        // written; one dialog does for the filter's and the person's together. Reading never asks.
         sample.allowsCommandLine = false
-        let off = await ToolHarness.run("settings set menuBar.showsIcon off", sample: sample, preferences: preferences)
-        #expect(off.status == 2 && off.error.contains("turned off"))
-        #expect(Self.helper(preferences).showsIcon && preferences.announcements.count == announced)
-        #expect(await ToolHarness.run("settings get menuBar.showsIcon", sample: sample, preferences: preferences).status == 2)
+        let asked = sample.administratorAsked
+        #expect(await ToolHarness.run("settings get menuBar.showsIcon", sample: sample, preferences: preferences).status == 0)
+        #expect(sample.administratorAsked == asked)
+        let mine = await ToolHarness.run("settings set menuBar.showsIcon off", sample: sample, preferences: preferences)
+        #expect(mine.status == 0, "\(mine.error)")
+        #expect(sample.administratorAsked == asked + 1 && !Self.helper(preferences).showsIcon)
+        sample.relock()
+        let both = await ToolHarness.run("settings set menuBar.showsIcon on mode deny", sample: sample, preferences: preferences)
+        #expect(both.status == 0, "\(both.error)")
+        #expect(sample.administratorAsked == asked + 2 && Self.helper(preferences).showsIcon && sample.settings.mode == .denySilently)
+    }
+
+    @Test("while guarddog asks before every change, the person's own settings aren't written unless an administrator says yes: catches a quiet change through guarddog")
+    func personalAsks() async throws {
+        let sample = SampleChannel(now: ToolHarness.now, administratorSaysYes: false, allowsCommandLine: false)
+        let preferences = MemoryPreferences()
+        let refused = await ToolHarness.run("settings set menuBar.showsIcon off", sample: sample, preferences: preferences)
+        #expect(refused.status == 2 && refused.error.contains("No administrator"))
+        #expect(sample.administratorAsked == 1)
+        #expect(Self.helper(preferences).showsIcon && preferences.announcements.isEmpty)
+        let dry = await ToolHarness.run("settings set menuBar.showsIcon off --dry-run", sample: sample, preferences: preferences)
+        #expect(dry.status == 0 && sample.administratorAsked == 1, "a dry run changes nothing, so it asks nothing")
+        let read = await ToolHarness.run("settings --pane menu-bar", sample: sample, preferences: preferences)
+        #expect(read.status == 0 && sample.administratorAsked == 1)
     }
 
     @Test("a dry run says what would change and changes nothing, the person's own included: catches dry runs that write")
@@ -529,7 +548,7 @@ struct ToolSettingsPreferencesTests {
             shared.set(Data(#"{"mapStyle":"satellite"}"#.utf8), forKey: AppPreferences.key)
             let read = AppPreferences.load(from: shared, earlier: own)
             #expect(read.meterStyle == .total && !read.showsLocalNetwork && read.myLocation == [8.54, 47.37])
-            #expect(read.mapStyle == .satellite && read.rateUnit == .bytes && read.helperAtLogin)
+            #expect(read.mapStyle == .satellite && read.rateUnit == .bytes)
             // Kept whole: read once, never again.
             own.set("bits", forKey: "MonitorRateUnit")
             own.removeObject(forKey: "MonitorMeterStyle")
@@ -547,6 +566,10 @@ struct ToolSettingsPreferencesTests {
         #expect(json["myLocation"] is NSNull)
         let odd = try JSONDecoder().decode(AppPreferences.self, from: Data(#"{"myLocation":[400,10],"meterStyle":"sideways","rateUnit":"bits"}"#.utf8))
         #expect(odd.myLocation == nil && odd.meterStyle == .rate && odd.rateUnit == .bits)
+        // Whether GuardDog Helper opened at login, kept by an earlier version, is left unread, and isn't written again.
+        let earlier = try JSONDecoder().decode(AppPreferences.self, from: Data(#"{"helperAtLogin":false,"rateUnit":"bits"}"#.utf8))
+        let rewritten = try #require(try JSONSerialization.jsonObject(with: JSONEncoder().encode(earlier)) as? [String: Any])
+        #expect(earlier.rateUnit == .bits && rewritten["helperAtLogin"] == nil)
         // GuardDog Helper's: what can't be read takes its default; the icon's rates keep their first name.
         let helper = try JSONDecoder().decode(HelperPreferences.self, from: Data(#"{"iconStyle":"glyphAndMeter","soundVolume":"loud"}"#.utf8))
         #expect(helper.iconStyle == .glyphAndRates && helper.soundVolume == 0.7)

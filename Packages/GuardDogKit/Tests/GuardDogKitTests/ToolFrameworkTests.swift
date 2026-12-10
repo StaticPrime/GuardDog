@@ -345,20 +345,61 @@ struct ToolCoreCommandTests {
         #expect(refusing.settings.mode == .ask)
     }
 
-    @Test("the command turned off in Settings ▸ Security says so, exit status 2; with --json, the error is JSON")
-    func turnedOff() async throws {
-        let off = ScriptedChannel { _ in .commandLineOff }
-        let run = await ToolHarness.run("mode", channel: off)
-        #expect(run.status == 2)
-        #expect(run.error.contains("Settings ▸ Security"))
-        let json = await ToolHarness.run("mode --json", channel: off)
+    @Test("as it starts, guarddog reads without asking, and a change asks an administrator once for the command, then goes through: catches a command that's locked out, or changes GuardDog quietly")
+    func asksBeforeChanging() async throws {
+        let sample = SampleChannel(allowsCommandLine: false)
+        #expect(await ToolHarness.run("mode", sample: sample).output.hasPrefix("Ask: "))
+        for line in ["status", "filter", "rules", "log", "settings get mode", "security", "dns", "profiles"] {
+            let run = await ToolHarness.run(line, sample: sample)
+            #expect(run.status == 0, "\(line): \(run.error)")
+        }
+        #expect(sample.administratorAsked == 0, "reading asks no one")
+
+        let changed = await ToolHarness.run("mode deny", sample: sample)
+        #expect(changed.status == 0, "\(changed.error)")
+        #expect(sample.administratorAsked == 1 && sample.settings.mode == .denySilently)
+        #expect(sample.requests.contains { if case .unlock = $0 { true } else { false } }, "the filter checks the administrator's say-so")
+
+        // Let make changes without asking, guarddog changes what the lock doesn't cover as GuardDog does, and asks for what it does.
+        sample.relock()
+        sample.allowsCommandLine = true
+        _ = await ToolHarness.run("mode ask", sample: sample)
+        #expect(sample.administratorAsked == 1 && sample.settings.mode == .ask)
+        sample.change { $0.security.locksSwitching = true }
+        _ = await ToolHarness.run("mode allow", sample: sample)
+        #expect(sample.administratorAsked == 2 && sample.settings.mode == .allowSilently)
+    }
+
+    @Test("a change no administrator says yes to changes nothing, exit status 2; with --json, the error is JSON")
+    func refused() async throws {
+        let sample = SampleChannel(administratorSaysYes: false, allowsCommandLine: false)
+        let run = await ToolHarness.run("mode deny", sample: sample)
+        #expect(run.status == 2 && run.error.contains("No administrator"))
+        #expect(sample.settings.mode == .ask)
+        let json = await ToolHarness.run("mode deny --json", sample: sample)
         let object = try JSONSerialization.jsonObject(with: Data(json.error.utf8)) as? [String: [String: Any]]
         #expect(object?["error"]?["kind"] as? String == "notAllowed")
         #expect(object?["error"]?["exitStatus"] as? Int == 2)
         #expect(json.output.isEmpty)
+        #expect(CommandLineError.noAdministratorDialog.exitCode == 2 && CommandLineError.noAdministratorDialog.message.contains("sudo"))
     }
 
-    @Test("against the sample filter: its mode shown and set, a lock asked of an administrator, the command turned off")
+    @Test("with sudo, guarddog changes without asking, whatever Settings ▸ Security says: catches root asked for a password")
+    func rootNeverAsks() async throws {
+        let sample = SampleChannel(allowsCommandLine: false, userID: 0)
+        sample.change {
+            $0.security.locksSwitching = true
+            $0.security.locksRules = true
+        }
+        let mode = await ToolHarness.run("mode deny", sample: sample)
+        #expect(mode.status == 0, "\(mode.error)")
+        let rule = await ToolHarness.run("rules add deny any --host root.example", sample: sample)
+        #expect(rule.status == 0, "\(rule.error)")
+        #expect(sample.administratorAsked == 0)
+        #expect(sample.settings.mode == .denySilently && sample.rules.contains { $0.remote == .hosts(["root.example"]) })
+    }
+
+    @Test("against the sample filter: its mode shown and set, a lock asked of an administrator")
     func sample() async throws {
         let sample = SampleChannel()
         #expect(await ToolHarness.run("mode", sample: sample).output.hasPrefix("Ask: "))
@@ -367,10 +408,6 @@ struct ToolCoreCommandTests {
         #expect(locked.status == 0, "\(locked.error)")
         #expect(sample.administratorAsked == 1)
         #expect(sample.settings.mode == .denySilently)
-        sample.allowsCommandLine = false
-        let off = await ToolHarness.run("filter", sample: sample)
-        #expect(off.status == 2)
-        #expect(off.error.contains("Settings ▸ Security"))
     }
 
     @Test("help: the overview, a command's, an unknown one's, and every command as JSON")

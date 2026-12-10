@@ -26,6 +26,8 @@ final class HelperDelegate: NSObject, NSApplicationDelegate {
     private(set) var iconHistory = RateHistory()
     /// The keyboard shortcuts that work in every app.
     let hotKeys = GlobalHotKeys()
+    /// The update check: as GuardDog Helper starts, then once a day.
+    let updates = HelperUpdates()
     /// Roughly where the Mac is, for the map, while Settings asks for it.
     private let myLocation = MyLocation()
     private var link: FilterLink?
@@ -87,6 +89,8 @@ final class HelperDelegate: NSObject, NSApplicationDelegate {
         if HelperDebug.defaults.string(forKey: "GDSnapshot") != nil { chimes.chimes.isSilent = true }
         #endif
         connect()
+        updates.onInstall = { [weak self] in self?.installUpdate() }
+        updates.start()
         let meterTimer = Timer(timeInterval: 1, repeats: true) { [weak self] _ in
             MainActor.assumeIsolated {
                 guard let self else { return }
@@ -276,32 +280,33 @@ final class HelperDelegate: NSObject, NSApplicationDelegate {
 
     // MARK: The menu bar
 
-    /// The icon: a shield half filled while GuardDog asks, plain while it decides silently, slashed while the filter is
-    /// off, with an exclamation mark while a connection waits for an answer, and dimmed while the filter can't be reached.
+    /// The icon: the shield with its paw print, filled while GuardDog asks, outlined while it decides silently, slashed
+    /// while the filter is off, with a dot in its corner while a connection waits for an answer, and dimmed while the
+    /// filter can't be reached.
     func updateIcon() {
         guard let button = statusItem?.button else { return }
-        let symbol: String
+        let glyph: MenuBarIcon.Glyph
         let status: String
         let settings = state.settings
         if model.connection != .connected {
-            symbol = "shield"
+            glyph = .silent
             status = "the network filter isn’t reachable"
         } else if !state.alerts(for: .helper).isEmpty {
-            symbol = "exclamationmark.shield.fill"
+            glyph = .waiting
             status = "a connection is waiting for your answer"
         } else if !settings.filterSwitch.isOn(at: Date()) {
-            symbol = "shield.slash"
+            glyph = .off
             status = "the filter is off"
         } else if state.mode == .ask {
-            symbol = "shield.lefthalf.filled"
+            glyph = .asking
             status = "asking about new connections"
         } else {
-            symbol = "shield"
+            glyph = .silent
             status = state.mode.title.lowercased()
         }
         let description = "GuardDog: \(status)"
         let flashing = (flashUntil ?? .distantPast) > Date()
-        button.image = MenuBarIcon.image(symbol: symbol, description: description, style: preferences.iconStyle, inColor: preferences.iconInColor,
+        button.image = MenuBarIcon.image(glyph: glyph, description: description, style: preferences.iconStyle, inColor: preferences.iconInColor,
                                          flashing: flashing, sent: traffic.rate.sent, received: traffic.rate.received, history: iconHistory)
         // A template image is tinted red by its button; one in color draws its shield red itself.
         button.contentTintColor = flashing ? .systemRed : nil
@@ -432,6 +437,21 @@ final class HelperDelegate: NSObject, NSApplicationDelegate {
 
     /// How links open: in GuardDog's app (the self-checks catch them instead).
     var opensLink: (AppLink) -> Void = { $0.open() }
+
+    /// Update…, in the panel or the question a day's update check asks: GuardDog's app opens and installs the new version
+    /// (`guarddog://update`).
+    func installUpdate() {
+        closePanel()
+        #if DEBUG
+        // A sample run's GuardDog would open on the real filter rather than the sample: the link is only shown.
+        if HelperDebug.usesSampleData, !HelperDebug.defaults.bool(forKey: "GDSelfCheck") {
+            print("GuardDog Helper: a sample run, so \(AppLink(.update).url) isn’t opened")
+            fflush(stdout)
+            return
+        }
+        #endif
+        opensLink(AppLink(.update))
+    }
 
     /// The panel's chart, clicked: the Monitor shows the time framed, on the same five minutes.
     func showInMonitor(_ range: DateInterval) {

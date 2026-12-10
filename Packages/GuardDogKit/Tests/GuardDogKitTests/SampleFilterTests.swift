@@ -137,6 +137,35 @@ struct SampleFilterTests {
         }
     }
 
+    @Test("the guarddog command reads freely; its changes wait for an administrator unless Settings ▸ Security lets it make them without asking, and root's never wait: catches the sample answering the command line unlike the filter")
+    func commandLine() {
+        let now = Date()
+        let filter = Self.started(at: now)
+        let rule = Self.rule()
+        guard case .status = filter.answer(.status, userID: Self.person, role: .commandLine, now: now),
+              case .rules = filter.answer(.rules, userID: Self.person, role: .commandLine, now: now) else {
+            Issue.record("the command line couldn't read the rules")
+            return
+        }
+        #expect(filter.answer(.addRules([rule]), userID: Self.person, role: .commandLine, now: now) == .locked(ChangeKind.rules.prompt))
+        #expect(filter.answer(.addRules([rule]), userID: Self.person, role: .app, now: now) == .ok, "the app isn't asked")
+        #expect(filter.answer(.deleteRules([rule.id]), userID: 0, role: .commandLine, now: now) == .ok, "root isn't asked")
+        #expect(filter.answer(.access, userID: 0, role: .commandLine, now: now) == .access(unlockedUntil: .distantFuture))
+
+        _ = filter.answer(.unlock(Data([1])), userID: Self.person, role: .commandLine, now: now)
+        #expect(filter.answer(.addRules([rule]), userID: Self.person, role: .commandLine, now: now) == .ok)
+        _ = filter.answer(.lock, userID: Self.person, role: .commandLine, now: now)
+
+        guard case var .settings(settings) = filter.answer(.settings, userID: Self.person, now: now) else {
+            Issue.record("no settings")
+            return
+        }
+        settings.security.allowsCommandLine = true
+        _ = filter.answer(.setSettings(settings), userID: 0, now: now)
+        #expect(filter.answer(.deleteRules([rule.id]), userID: Self.person, role: .commandLine, now: now) == .ok)
+        #expect(!Self.rules(filter).contains { $0.id == rule.id })
+    }
+
     @Test("the sample has three backups of its own, newest first, and puts one back by its name: catches a Backups list with nothing to restore")
     func backups() {
         let filter = Self.started()

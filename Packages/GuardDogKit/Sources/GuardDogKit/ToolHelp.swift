@@ -15,8 +15,10 @@ public enum ToolHelp {
         2026-12-01 or 2026-12-01T09:30. Rules, profiles, groups and blocklists are named by their name, or by the ID \
         their list shows.
 
-        guarddog works only while Settings ▸ Security ▸ Allow the guarddog command is on in GuardDog. A change that \
-        Settings ▸ Security locks asks for an administrator; run guarddog with sudo to make it as one.
+        Anyone can use guarddog to look. A command that changes something asks for an administrator’s name and \
+        password first, with macOS’s dialog, unless GuardDog’s Settings ▸ Security ▸ Let the guarddog command make \
+        changes without asking is on; then only what Settings ▸ Security locks asks, as in GuardDog. With sudo, \
+        guarddog makes changes as an administrator, without the dialog (over ssh, say).
 
         Exit status: 0 when it worked, 1 when it failed, 2 when it isn’t allowed or was given wrongly.
         """

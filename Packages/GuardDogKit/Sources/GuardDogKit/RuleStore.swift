@@ -147,6 +147,7 @@ public enum FactoryRules {
     public static let macOSLocalIncomingID = UUID(uuidString: "6775A7D0-0002-4000-8000-000000000002")!
     public static let updateCheckID = UUID(uuidString: "6775A7D0-0003-4000-8000-000000000003")!
     public static let iCloudID = UUID(uuidString: "6775A7D0-0004-4000-8000-000000000004")!
+    public static let helperUpdateCheckID = UUID(uuidString: "6775A7D0-0005-4000-8000-000000000005")!
 
     /// iCloud's servers: mail, contacts, calendars, photos, iCloud Drive, Keychain and the apps that keep their data in
     /// iCloud, as Apple lists them for networks that limit where Macs may connect.
@@ -159,9 +160,19 @@ public enum FactoryRules {
                         path: "/Applications/GuardDog.app/Contents/MacOS/GuardDog", cdhash: nil, bundleID: GuardDogBundles.appIdentifier)
     }
 
+    /// GuardDog Helper, inside GuardDog's app, as signed by `teamID`.
+    public static func guardDogHelper(teamID: String?) -> ProcessIdentity {
+        ProcessIdentity(signingID: GuardDogBundles.helperIdentifier, teamID: teamID, signer: .developerID,
+                        path: "/Applications/GuardDog.app/Contents/Library/LoginItems/GuardDog Helper.app/Contents/MacOS/GuardDog Helper",
+                        cdhash: nil, bundleID: GuardDogBundles.helperIdentifier)
+    }
+
+    /// The servers GuardDog's update check reaches: GitHub, where its releases are, and where GitHub keeps their files.
+    static let updateDomains = ["github.com", "githubusercontent.com"]
+
     /// macOS's background services may connect anywhere; on the local network, they may be reached too (AirDrop, screen
     /// sharing and the like). They may reach iCloud, in a group of its own, so iCloud keeps working with the first group
-    /// off. GuardDog may check GitHub for a new version of itself.
+    /// off. GuardDog and GuardDog Helper may check GitHub for a new version of GuardDog.
     public static func all(teamID: String?, now: Date = Date()) -> [Rule] {
         [
             Rule(id: macOSServicesID, process: .macOSServices, direction: .outgoing, action: .allow, origin: .factory,
@@ -171,8 +182,25 @@ public enum FactoryRules {
             Rule(id: iCloudID, process: .macOSServices, direction: .outgoing, remote: .domains(iCloudDomains), action: .allow,
                  origin: .factory, name: "iCloud", created: now, groupID: FactoryGroups.iCloudServicesID),
             Rule(id: updateCheckID, process: .program(ProgramMatch(identity: guardDog(teamID: teamID))), direction: .outgoing,
-                 remote: .domains(["github.com", "githubusercontent.com"]), ports: .single(443), transport: .tcp, action: .allow,
+                 remote: .domains(updateDomains), ports: .single(443), transport: .tcp, action: .allow,
                  origin: .factory, name: "GuardDog’s update check", created: now),
+            helperUpdateCheck(teamID: teamID, now: now),
         ]
+    }
+
+    /// GuardDog Helper may check GitHub for a new version of GuardDog, as it starts and once a day.
+    static func helperUpdateCheck(teamID: String?, isEnabled: Bool = true, now: Date) -> Rule {
+        Rule(id: helperUpdateCheckID, process: .program(ProgramMatch(identity: guardDogHelper(teamID: teamID))), direction: .outgoing,
+             remote: .domains(updateDomains), ports: .single(443), transport: .tcp, action: .allow, isEnabled: isEnabled,
+             origin: .factory, name: "GuardDog Helper’s update check", created: now)
+    }
+
+    /// The rules that came with a newer GuardDog than the one that made `rules`, which join them: GuardDog Helper's update
+    /// check joins a set that has GuardDog's own and not this one, signed by the same team and on or off as GuardDog's
+    /// is. A new set gets every factory rule from the start (GuardDog's first run gives it them), so nothing joins it.
+    static func rulesJoining(_ rules: [Rule], now: Date) -> [Rule] {
+        guard !rules.contains(where: { $0.id == helperUpdateCheckID }),
+              let app = rules.first(where: { $0.id == updateCheckID && $0.origin == .factory }) else { return [] }
+        return [helperUpdateCheck(teamID: app.process.program?.identity.teamID, isEnabled: app.isEnabled, now: now)]
     }
 }

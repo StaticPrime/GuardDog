@@ -65,7 +65,6 @@ nonisolated final class FilterClient: FilterChannel, @unchecked Sendable {
         let reply = try await exchange(timeout: FilterXPC.helloTimeout) { proxy, done in proxy.hello(XPCCodec.encode(hello), reply: done) }
         switch try decode(reply) {
         case .status: break
-        case .commandLineOff: throw CommandLineError.commandLineOff
         case let .failure(message): throw CommandLineError(.failure, message)
         default: throw CommandLineError.unexpectedAnswer
         }
@@ -81,14 +80,18 @@ nonisolated final class FilterClient: FilterChannel, @unchecked Sendable {
     }
 
     /// Asks for an administrator's authorization for `right` with macOS's dialog, and runs `body` with it. Run as root
-    /// (with sudo), the tool needs none for the changes Settings ▸ Security locks: the filter takes root as an
-    /// administrator.
+    /// (with sudo), the tool needs none for the changes the filter asks an administrator for: it takes root as one.
+    /// Where macOS can't show the dialog (no one is at the Mac's screen in this session: over ssh, say), it says to use
+    /// sudo instead.
     func asAdministrator<Result: Sendable>(right: String, prompt: String,
                                            _ body: @concurrent @Sendable (Data) async throws -> Result) async throws -> Result {
+        guard getuid() == 0 || AdminAuthorization.canAsk else { throw CommandLineError.noAdministratorDialog }
         do {
             return try await AdminAuthorization.run(right: right, prompt: prompt, body)
         } catch is AdminAuthorization.Canceled {
             throw CommandLineError(.notAllowed, "No administrator’s authorization was given, so nothing changed.")
+        } catch is AdminAuthorization.NoDialog {
+            throw CommandLineError.noAdministratorDialog
         } catch let error as AdminAuthorization.Failure {
             throw CommandLineError(.notAllowed, "\(error.localizedDescription) Nothing changed. Run the command with sudo to make the change as an administrator.")
         }

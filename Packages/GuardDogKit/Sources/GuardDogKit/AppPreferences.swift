@@ -5,9 +5,6 @@ import Foundation
 /// reaches them, and read again by the app when they change. What the windows remember by themselves (the sidebar, the
 /// layout, the inspector, the order) stays in the app's own defaults.
 public struct AppPreferences: Codable, Equatable, Sendable {
-    /// GuardDog Helper opens at login, for the menu bar and the alerts. Only GuardDog changes it: it registers the helper
-    /// with macOS.
-    public var helperAtLogin = true
     /// The Monitor lists connections to the local network (the filter bar's switch starts from this).
     public var showsLocalNetwork = true
     /// What the list's traffic meters show.
@@ -23,14 +20,14 @@ public struct AppPreferences: Codable, Equatable, Sendable {
     public init() {}
 
     public enum CodingKeys: String, CodingKey, CaseIterable {
-        case helperAtLogin, showsLocalNetwork, meterStyle, rateUnit, myLocation, mapStyle
+        case showsLocalNetwork, meterStyle, rateUnit, myLocation, mapStyle
     }
 
-    /// Reads preferences kept by any version: what can't be read takes its default.
+    /// Reads preferences kept by any version: what can't be read takes its default, and what's no longer a choice
+    /// (whether GuardDog Helper opened at login, before it always did) is left unread.
     public init(from decoder: Decoder) throws {
         let values = try decoder.container(keyedBy: CodingKeys.self)
         let defaults = AppPreferences()
-        helperAtLogin = (try? values.decodeIfPresent(Bool.self, forKey: .helperAtLogin)) ?? defaults.helperAtLogin
         showsLocalNetwork = (try? values.decodeIfPresent(Bool.self, forKey: .showsLocalNetwork)) ?? defaults.showsLocalNetwork
         meterStyle = (try? values.decodeIfPresent(MeterStyle.self, forKey: .meterStyle)) ?? defaults.meterStyle
         rateUnit = (try? values.decodeIfPresent(RateUnit.self, forKey: .rateUnit)) ?? defaults.rateUnit
@@ -40,7 +37,6 @@ public struct AppPreferences: Codable, Equatable, Sendable {
 
     public func encode(to encoder: Encoder) throws {
         var values = encoder.container(keyedBy: CodingKeys.self)
-        try values.encode(helperAtLogin, forKey: .helperAtLogin)
         try values.encode(showsLocalNetwork, forKey: .showsLocalNetwork)
         try values.encode(meterStyle, forKey: .meterStyle)
         try values.encode(rateUnit, forKey: .rateUnit)
@@ -67,8 +63,8 @@ public struct AppPreferences: Codable, Equatable, Sendable {
 
     /// Where GuardDog kept each choice before, in its own defaults.
     public static let earlierKeys: [CodingKeys: String] = [
-        .helperAtLogin: "HelperAtLogin", .showsLocalNetwork: "MonitorShowsLocalNetwork", .meterStyle: "MonitorMeterStyle",
-        .rateUnit: "MonitorRateUnit", .myLocation: "MonitorMyLocation", .mapStyle: "MonitorMapStyle",
+        .showsLocalNetwork: "MonitorShowsLocalNetwork", .meterStyle: "MonitorMeterStyle", .rateUnit: "MonitorRateUnit",
+        .myLocation: "MonitorMyLocation", .mapStyle: "MonitorMapStyle",
     ]
 
     /// The preferences kept in `defaults`. A choice they don't hold yet (GuardDog kept it in its own defaults before, or
@@ -84,7 +80,6 @@ public struct AppPreferences: Codable, Equatable, Sendable {
         for field in missing {
             guard let old = earlierKeys[field] else { continue }
             switch field {
-            case .helperAtLogin: if let value = earlier.object(forKey: old) as? Bool { preferences.helperAtLogin = value }
             case .showsLocalNetwork: if let value = earlier.object(forKey: old) as? Bool { preferences.showsLocalNetwork = value }
             case .meterStyle: if let value = earlier.string(forKey: old).flatMap(MeterStyle.init) { preferences.meterStyle = value }
             case .rateUnit: if let value = earlier.string(forKey: old).flatMap(RateUnit.init) { preferences.rateUnit = value }

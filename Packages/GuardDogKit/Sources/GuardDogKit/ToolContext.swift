@@ -5,7 +5,7 @@ import Foundation
 
 /// The way to GuardDog's network filter: over XPC from the command-line tool, or straight to the sample filter in tests.
 public protocol FilterChannel: AnyObject, Sendable {
-    /// Sends a request and returns the filter's answer as it is: `.locked`, `.commandLineOff` and `.failure` included.
+    /// Sends a request and returns the filter's answer as it is: `.locked` and `.failure` included.
     func call(_ request: FilterRequest) async throws -> FilterResponse
     /// What the filter sends once subscribed (`.subscribe(true)`), batch by batch; it ends when the connection does.
     var events: AsyncStream<[FilterEvent]> { get }
@@ -27,10 +27,14 @@ public protocol PreferencesStore: AnyObject, Sendable {
     func announce(_ notification: String)
 }
 
-/// The filter, as commands ask it things: each answer checked, and a change Settings ▸ Security locks asked of an
-/// administrator, then sent again.
-public final class FilterConnection: Sendable {
+/// The filter, as commands ask it things: each answer checked, and a change that needs an administrator (one Settings ▸
+/// Security locks, or any change while the `guarddog` command asks before it changes anything) asked of one, then sent
+/// again.
+public final class FilterConnection: @unchecked Sendable {
     public let channel: any FilterChannel
+    private let lock = NSLock()
+    /// Whether an administrator unlocked this connection: the filter lets its changes through for a while after.
+    private var unlocked = false
 
     public init(channel: any FilterChannel) {
         self.channel = channel
@@ -40,22 +44,39 @@ public final class FilterConnection: Sendable {
     public var events: AsyncStream<[FilterEvent]> { channel.events }
 
     /// Sends a request and returns the answer. A change the filter says needs an administrator is asked of one (once),
-    /// and sent again; the command being turned off, and the filter's own failures, are thrown.
+    /// and sent again; the filter's own failures are thrown.
     public func send(_ request: FilterRequest) async throws -> FilterResponse {
         let response = try await channel.call(request)
         guard case let .locked(prompt) = response else { return try checked(response) }
         let channel = channel
         let retried = try await channel.asAdministrator(right: AdminLock.right, prompt: prompt) { authorization in
-            switch try await channel.call(.unlock(authorization)) {
-            case .access: break
-            case .commandLineOff: throw CommandLineError.commandLineOff
-            case let .failure(message): throw CommandLineError(.notAllowed, message)
-            default: throw CommandLineError.unexpectedAnswer
-            }
+            try await Self.unlock(channel, with: authorization)
             return try await channel.call(request)
         }
+        lock.withLock { unlocked = true }
         if case .locked = retried { throw CommandLineError(.notAllowed, "The change still needs an administrator, so nothing changed.") }
         return try checked(retried)
+    }
+
+    /// Has an administrator unlock this connection, as a change the filter says needs one does: asked with macOS's
+    /// dialog, unless one already said yes during this command. For what guarddog changes itself rather than through
+    /// the filter (the person's own preferences), while Settings ▸ Security has the command ask before every change.
+    public func unlock(prompt: String) async throws {
+        guard !lock.withLock({ unlocked }) else { return }
+        let channel = channel
+        try await channel.asAdministrator(right: AdminLock.right, prompt: prompt) { authorization in
+            try await Self.unlock(channel, with: authorization)
+        }
+        lock.withLock { unlocked = true }
+    }
+
+    /// Hands the filter an administrator's authorization, which it checks.
+    private static func unlock(_ channel: any FilterChannel, with authorization: Data) async throws {
+        switch try await channel.call(.unlock(authorization)) {
+        case .access: break
+        case let .failure(message): throw CommandLineError(.notAllowed, message)
+        default: throw CommandLineError.unexpectedAnswer
+        }
     }
 
     /// Sends a request whose answer is `ok`.
@@ -96,20 +117,17 @@ public final class FilterConnection: Sendable {
         try await channel.asAdministrator(right: right, prompt: prompt, body)
     }
 
-    /// Turns the command being turned off, and the filter's failures, into errors.
+    /// Turns the filter's failures into errors.
     private func checked(_ response: FilterResponse) throws -> FilterResponse {
-        switch response {
-        case .commandLineOff: throw CommandLineError.commandLineOff
-        case let .failure(message): throw CommandLineError(.failure, message)
-        default: return response
-        }
+        if case let .failure(message) = response { throw CommandLineError(.failure, message) }
+        return response
     }
 }
 
 /// Everything outside a command that it may use: the real ones from the command-line tool, made-up ones in tests.
 public struct ToolEnvironment: Sendable {
     public var console: any ToolConsole
-    /// Connects to the filter and says hello; throws when it can't be reached or the command is turned off.
+    /// Connects to the filter and says hello; throws when it can't be reached.
     public var connect: @Sendable () async throws -> any FilterChannel
     /// Where the person's preferences are kept; nil when they can't be reached.
     public var preferences: (any PreferencesStore)?

@@ -28,8 +28,7 @@ struct CommandLineToolBasicsTests {
         #expect(CommandLineError(.failure, "").exitCode == 1)
         #expect(CommandLineError(.notAllowed, "").exitCode == 2)
         #expect(CommandLineError(.misuse, "").exitCode == 2)
-        #expect(CommandLineError.commandLineOff.message == "The guarddog command is turned off. Turn it on in GuardDog ▸ Settings ▸ Security.")
-        #expect(CommandLineError.commandLineOff.exitCode == 2)
+        #expect(CommandLineError.noAdministratorDialog.exitCode == 2)
     }
 }
 

@@ -34,7 +34,6 @@ struct ProfileSettings: View {
                     app.actions.run("The setting couldn’t be changed.") { try await state.change { $0.unknownNetwork = choice.unknownAction } }
                 }), profiles: state.library.profiles, offersAsk: true)
                 Toggle("Name networks by their Wi-Fi name", isOn: $settings.helper.showsWiFiNames)
-                    .disabled(!app.settings.helperAtLogin)
                 HStack {
                     Spacer()
                     Button("Show Networks…") { open(.networks) }

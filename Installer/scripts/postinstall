@@ -1,0 +1,125 @@
+#!/bin/sh
+# GuardDog's installer runs this as root once it has put GuardDog.app in /Applications. It installs GuardDog Helper's
+# launch agent, which the app carries in its Resources, in /Library/LaunchAgents: launchd then opens the helper for
+# everyone who logs in, and opens it again whenever it quits, for as long as GuardDog is installed. It also opens the
+# helper at once for everyone logged in, in place of the one a version before 1.0.2 registered from inside the app and
+# of the one the previous install opened, so an update runs the new helper. And it links /usr/local/bin/guarddog to the
+# app's command-line tool, so Terminal finds the guarddog command. What it does goes to /var/log/install.log. It always
+# ends well: GuardDog is installed whatever becomes of its helper and its command.
+#
+# macOS's installer passes the package, the install location and the volume it installed on ($3, / for the startup
+# disk). To try it without root:
+#
+#   GUARDDOG_POSTINSTALL_DRY_RUN=1 GUARDDOG_POSTINSTALL_APP=path/to/GuardDog.app Installer/scripts/postinstall
+#
+# A dry run installs the launch agent and the link in a new temporary folder instead of the volume, and prints the
+# commands that would change anything else instead of running them. GUARDDOG_POSTINSTALL_APP, heeded in a dry run only,
+# names the app to take the launch agent from and to look for the tool in; without it, that's the one in /Applications.
+PATH=/bin:/sbin:/usr/bin:/usr/sbin
+export PATH
+
+LABEL=com.pugglesoft.GuardDog.HelperAgent
+LEGACY_LABEL=com.pugglesoft.GuardDog.Helper
+# Where the command-line tool is once GuardDog is installed, whichever volume this is.
+TOOL=/Applications/GuardDog.app/Contents/Helpers/guarddog
+say() { echo "GuardDog postinstall: $*"; }
+
+volume=${3:-/}
+volume=${volume%/}
+app="$volume/Applications/GuardDog.app"
+root=$volume
+dry_run=false
+if [ "${GUARDDOG_POSTINSTALL_DRY_RUN:-}" = 1 ]; then
+    dry_run=true
+    app=${GUARDDOG_POSTINSTALL_APP:-$app}
+    temporary=${TMPDIR:-/tmp}
+    root=$(mktemp -d "${temporary%/}/GuardDog-postinstall.XXXXXX") || exit 0
+    say "a dry run: the launch agent and the link go in $root, and the commands that would change anything else are only shown"
+fi
+agent="$root/Library/LaunchAgents/$LABEL.plist"
+
+# Runs a command that changes macOS, or in a dry run shows it. `quietly` also leaves out what the command says.
+act() {
+    if $dry_run; then echo "    would run: $*"; else "$@"; fi
+}
+quietly() {
+    if $dry_run; then echo "    would run: $*"; else "$@" > /dev/null 2>&1; fi
+}
+
+# 1. The launch agent, from the app just installed, root's and readable by all, as launchd requires. It's put in place
+#    in one step, so launchd never reads half of it.
+install_agent() {
+    source="$app/Contents/Resources/$LABEL.plist"
+    if ! plutil -lint -s "$source" > /dev/null 2>&1; then
+        say "$source is missing or isn't a property list, so GuardDog Helper isn't set to open"
+        return 1
+    fi
+    say "installing $agent"
+    rm -f "$agent.new"
+    if ! { mkdir -p "${agent%/*}" && cp "$source" "$agent.new" && chmod 0644 "$agent.new" \
+            && act chown root:wheel "$agent.new" && mv -f "$agent.new" "$agent"; }; then
+        rm -f "$agent.new"
+        say "$agent couldn't be installed, so GuardDog Helper isn't set to open"
+        return 1
+    fi
+}
+
+# 2. The guarddog command: a link in /usr/local/bin, which macOS's shells look in (/etc/paths), made if it isn't there
+#    (it isn't on a new Mac with Apple silicon). Only a link is replaced: a file or folder someone else put there stays.
+install_command() {
+    if [ ! -x "$app/Contents/Helpers/guarddog" ]; then
+        say "the app has no command-line tool, so the guarddog command isn't linked"
+        return 1
+    fi
+    bin="$root/usr/local/bin"
+    link="$bin/guarddog"
+    if [ ! -d "$bin" ]; then
+        say "making $bin"
+        if ! { mkdir -p "$bin" && chmod 0755 "$bin" && act chown root:wheel "$bin"; }; then
+            say "$bin couldn't be made, so the guarddog command isn't linked"
+            return 1
+        fi
+    fi
+    if [ -L "$link" ] || [ ! -e "$link" ]; then
+        say "linking $link to $TOOL"
+        ln -sfh "$TOOL" "$link" || { say "$link couldn't be linked"; return 1; }
+    else
+        say "$link is already there and isn't a link, so it's left as it is: the guarddog command is $TOOL"
+    fi
+}
+
+# 3. The helper, opened now for everyone logged in to the Mac (each session's loginwindow runs as its user). Anyone who
+#    logs in later gets it from launchd. On another volume, it opens when someone logs in to a Mac started from it.
+open_helper() {
+    if [ -n "$volume" ]; then
+        say "installed on $volume, not the startup disk: GuardDog Helper opens at the next login on a Mac started from it"
+        return 0
+    fi
+    users=$(ps -axo uid=,comm= | awk '$1 != 0 && $2 ~ /\/loginwindow$/ { print $1 }' | sort -un)
+    [ -n "$users" ] || say "nobody is logged in: GuardDog Helper opens when someone logs in"
+    for uid in $users; do
+        say "user $uid: stopping GuardDog Helper and opening this version's"
+        # launchd answers an error for a helper that isn't there, which is fine.
+        quietly launchctl bootout "gui/$uid/$LEGACY_LABEL"
+        quietly launchctl bootout "gui/$uid/$LABEL"
+        # launchd can still be letting the old helper go for a moment, so it's asked again.
+        opened=false
+        for _ in 1 2 3; do
+            if act launchctl bootstrap "gui/$uid" "$agent"; then
+                opened=true
+                break
+            fi
+            sleep 1
+        done
+        if $opened; then
+            say "user $uid: GuardDog Helper is open"
+        else
+            say "user $uid: launchd didn't open GuardDog Helper now, so it opens at their next login"
+        fi
+    done
+}
+
+if install_agent; then agent_installed=true; else agent_installed=false; fi
+install_command
+if $agent_installed; then open_helper; fi
+exit 0

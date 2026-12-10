@@ -75,11 +75,17 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
     }
 
     /// `guarddog://monitor`, `rules`, `review` or `settings`: GuardDog Helper's buttons and alerts open the window there,
-    /// and its panel at a time, an app, a host or a blocklist entry (see `AppLink`).
+    /// and its panel at a time, an app, a host or a blocklist entry (see `AppLink`). `guarddog://update` installs the newer
+    /// version GuardDog Helper found. Links that come while GuardDog is still opening wait until it has.
     func application(_ application: NSApplication, open urls: [URL]) {
         for url in urls {
             guard let link = AppLink(url: url), link.appDestination != nil else { continue }
-            if UpdateController.shared.hasLaunched { app.open(link) } else { pendingLink = link }
+            if UpdateController.shared.hasLaunched {
+                app.open(link)
+            } else {
+                pendingLink = link
+                if link.appDestination == .update { UpdateController.shared.installRequestedWhileOpening() }
+            }
         }
     }
 

@@ -18,6 +18,7 @@ struct HelperPanelView: View {
         VStack(alignment: .leading, spacing: 0) {
             header
             Divider()
+            if let version = helper.updates.available { updateRow(version) }
             if model.connection == .connected, state.isLoaded {
                 ScrollView {
                     VStack(alignment: .leading, spacing: 14) {
@@ -72,6 +73,31 @@ struct HelperPanelView: View {
         .padding(.leading, 14)
         .padding(.trailing, 10)
         .padding(.vertical, 10)
+    }
+
+    /// A newer version of GuardDog, found by the update check (`HelperUpdates`): Update… opens GuardDog, which installs it.
+    private func updateRow(_ version: String) -> some View {
+        HStack(spacing: 8) {
+            Image(systemName: "arrow.down.circle.fill")
+                .font(.system(size: 15))
+                .foregroundStyle(Theme.accent)
+                .accessibilityHidden(true)
+            Text("GuardDog \(version) is available")
+                .font(.gd(12, .medium))
+                .foregroundStyle(Theme.onSelection)
+                .lineLimit(1)
+            Spacer(minLength: 6)
+            Button("Update…") { helper.updates.install() }
+                .controlSize(.small)
+                .help("Open GuardDog to install version \(version)")
+                .accessibilityLabel("Update GuardDog to version \(version)")
+        }
+        .padding(.leading, 10)
+        .padding(.trailing, 7)
+        .padding(.vertical, 6)
+        .background(RoundedRectangle(cornerRadius: 8, style: .continuous).fill(Theme.selection))
+        .padding(.horizontal, 14)
+        .padding(.top, 12)
     }
 
     private var statusTitle: String {
@@ -310,17 +336,8 @@ struct HelperPanelView: View {
                 helper.open(state.reviewCount > 0 ? .review : .rules)
             }
             PanelButton(title: "Settings", symbol: "gearshape") { helper.open(.settings) }
+            // No Quit: GuardDog Helper always runs, and only uninstalling GuardDog removes it.
             Spacer()
-            Menu {
-                Button("Quit GuardDog Helper") { NSApp.terminate(nil) }
-            } label: {
-                Image(systemName: "ellipsis.circle")
-            }
-            .menuStyle(.borderlessButton)
-            .menuIndicator(.hidden)
-            .fixedSize()
-            .help("GuardDog Helper opens again when you log in. Settings ▸ General can turn it off.")
-            .accessibilityLabel("More")
         }
         .padding(.horizontal, 10)
         .padding(.vertical, 8)

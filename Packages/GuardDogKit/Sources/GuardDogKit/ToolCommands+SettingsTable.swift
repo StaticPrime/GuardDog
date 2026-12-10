@@ -142,9 +142,6 @@ public struct SettingsItem: Sendable {
 
 /// Every setting `guarddog settings` reaches.
 public enum SettingsTable {
-    /// Why `guarddog settings` can't change GuardDog Helper opening at login.
-    public static let helperAtLoginReason = "Only GuardDog’s Settings ▸ General changes it, as it registers GuardDog Helper with macOS."
-
     /// The sounds an alert can play as it appears: GuardDog's own that sound once, and macOS's.
     static let alertSounds: [OptionSpec.Choice] = RuleSound.tones.filter { !$0.followsTraffic }.map { OptionSpec.Choice($0.id, $0.title) }
         + RuleSound.system.map { OptionSpec.Choice($0.id, $0.title) }
@@ -159,8 +156,6 @@ public enum SettingsTable {
         .filter("fallback", .general, "What happens to a connection that would be asked about while no one can answer",
                 choices: words(FallbackAction.self, \.title)),
         .filter("hasChosenMode", .general, "Whether the mode was chosen: off, GuardDog asks for it again when it opens"),
-        .app("helperAtLogin", .general, "GuardDog Helper opens at login, for the menu bar and the alerts; only GuardDog’s Settings window "
-             + "changes it", kind: .readOnly(helperAtLoginReason)),
         SettingsItem(key: "general.automaticUpdates", storage: .updates, path: AppPreferences.automaticUpdatesKey, pane: .general,
                      summary: "GuardDog installs a new version as it opens; off, a banner says when there is one"),
 
@@ -241,7 +236,8 @@ public enum SettingsTable {
         .filter("security.verifiesServerNames", .security, "A name only a connection’s first bytes give can deny it, never allow it, unless DNS agrees"),
         .filter("security.allowsGUIScripting", .security, "Alerts take clicks and keys other programs make up (scripts, remote control)"),
         .filter("security.hidesOtherUsers", .security, "Each person sees only their own programs’ connections, and macOS’s"),
-        .filter("security.allowsCommandLine", .security, "The guarddog command may be used; off, it works only with sudo"),
+        .filter("security.allowsCommandLine", .security, "The guarddog command makes changes without asking; off, each change asks for an "
+                + "administrator (or sudo)"),
 
         // Advanced
         .filter("advanced.marksNewRulesForReview", .advanced, "Rules made by answering alerts are listed under To Review"),
@@ -256,10 +252,9 @@ public enum SettingsTable {
     /// The setting kept at `path` in `storage`.
     public static func item(_ storage: SettingsStorage, path: String) -> SettingsItem? { byPlace["\(storage.rawValue):\(path)"] }
 
-    /// The settings `reset --all` (and a reset of a pane or a group) leaves as they are, unless named: GuardDog Helper
-    /// opening at login (only GuardDog changes it), whether the mode was chosen (the setup would ask again), and the
-    /// guarddog command being allowed (it would lock guarddog out).
-    public static let keptByResets: Set<String> = ["general.helperAtLogin", "hasChosenMode", "security.allowsCommandLine"]
+    /// The settings `reset --all` (and a reset of a pane or a group) leaves as they are, unless named: whether the mode
+    /// was chosen (the setup would ask again).
+    public static let keptByResets: Set<String> = ["hasChosenMode"]
 
     /// The settings kept whole in each place, rather than walked into: a keyboard shortcut, the panel's widgets.
     static func whole(_ storage: SettingsStorage) -> Set<String> {

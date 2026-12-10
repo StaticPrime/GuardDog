@@ -18,6 +18,7 @@
 		474400000000000000000099 /* UpdateInstaller.xpc in Embed XPC Services */ = {isa = PBXBuildFile; fileRef = 474400000000000000000013 /* UpdateInstaller.xpc */; settings = {ATTRIBUTES = (RemoveHeadersOnCopy, ); }; };
 		47440000000000000000009A /* GuardDogKit in Frameworks */ = {isa = PBXBuildFile; productRef = 474400000000000000000086 /* GuardDogKit */; };
 		47440000000000000000009B /* guarddog in Embed Command-Line Tool */ = {isa = PBXBuildFile; fileRef = 474400000000000000000017 /* guarddog */; settings = {ATTRIBUTES = (CodeSignOnCopy, ); }; };
+		47440000000000000000009C /* com.pugglesoft.GuardDog.HelperAgent.plist in Resources */ = {isa = PBXBuildFile; fileRef = 474400000000000000000018 /* com.pugglesoft.GuardDog.HelperAgent.plist */; };
 		4744000000000000000000CE /* GuardDogWidgets.appex in Embed Foundation Extensions */ = {isa = PBXBuildFile; fileRef = 4744000000000000000000C7 /* GuardDogWidgets.appex */; settings = {ATTRIBUTES = (RemoveHeadersOnCopy, ); }; };
 		4744000000000000000000CF /* GuardDogKit in Frameworks */ = {isa = PBXBuildFile; productRef = 474400000000000000000087 /* GuardDogKit */; };
 /* End PBXBuildFile section */
@@ -138,6 +139,7 @@
 		474400000000000000000015 /* Release.xcconfig */ = {isa = PBXFileReference; lastKnownFileType = text.xcconfig; path = Release.xcconfig; sourceTree = "<group>"; };
 		474400000000000000000016 /* com.pugglesoft.GuardDog.Helper.plist */ = {isa = PBXFileReference; lastKnownFileType = text.plist.xml; path = com.pugglesoft.GuardDog.Helper.plist; sourceTree = "<group>"; };
 		474400000000000000000017 /* guarddog */ = {isa = PBXFileReference; explicitFileType = "compiled.mach-o.executable"; includeInIndex = 0; path = guarddog; sourceTree = BUILT_PRODUCTS_DIR; };
+		474400000000000000000018 /* com.pugglesoft.GuardDog.HelperAgent.plist */ = {isa = PBXFileReference; lastKnownFileType = text.plist.xml; path = com.pugglesoft.GuardDog.HelperAgent.plist; sourceTree = "<group>"; };
 		4744000000000000000000C7 /* GuardDogWidgets.appex */ = {isa = PBXFileReference; explicitFileType = "wrapper.app-extension"; includeInIndex = 0; path = GuardDogWidgets.appex; sourceTree = BUILT_PRODUCTS_DIR; };
 /* End PBXFileReference section */
 
@@ -169,6 +171,13 @@
 				Info.plist,
 			);
 			target = 474400000000000000000060 /* UpdateInstaller */;
+		};
+		47440000000000000000002D /* Exceptions for "UpdateInstaller" folder in "GuardDog" target */ = {
+			isa = PBXFileSystemSynchronizedBuildFileExceptionSet;
+			membershipExceptions = (
+				HelperAgentRemoving.swift,
+			);
+			target = 474400000000000000000030 /* GuardDog */;
 		};
 		4744000000000000000000C5 /* Exceptions for "Shared" folder in "GuardDogWidgets" target */ = {
 			isa = PBXFileSystemSynchronizedBuildFileExceptionSet;
@@ -223,6 +232,7 @@
 			isa = PBXFileSystemSynchronizedRootGroup;
 			exceptions = (
 				474400000000000000000028 /* Exceptions for "UpdateInstaller" folder in "UpdateInstaller" target */,
+				47440000000000000000002D /* Exceptions for "UpdateInstaller" folder in "GuardDog" target */,
 			);
 			path = UpdateInstaller;
 			sourceTree = "<group>";
@@ -348,6 +358,7 @@
 			isa = PBXGroup;
 			children = (
 				474400000000000000000016 /* com.pugglesoft.GuardDog.Helper.plist */,
+				474400000000000000000018 /* com.pugglesoft.GuardDog.HelperAgent.plist */,
 			);
 			path = LaunchAgents;
 			sourceTree = "<group>";
@@ -581,6 +592,7 @@
 			isa = PBXResourcesBuildPhase;
 			buildActionMask = 2147483647;
 			files = (
+				47440000000000000000009C /* com.pugglesoft.GuardDog.HelperAgent.plist in Resources */,
 			);
 			runOnlyForDeploymentPostprocessing = 0;
 		};

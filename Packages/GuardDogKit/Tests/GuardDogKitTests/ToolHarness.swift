@@ -205,8 +205,9 @@ enum ToolHarness {
 
 /// GuardDog's sample filter, reached as guarddog reaches the real one: the sample's rules, settings, profiles, groups,
 /// blocklists, networks, alerts, a week of history, backups and DNS lookups, all made up and kept in memory, and
-/// answered as the filter answers (Settings ▸ Security's lock included). Time stands still at `now` until `run(seconds:)`
-/// moves it on; what the sample does meanwhile goes to a subscriber in batches, as the filter sends them.
+/// answered as the filter answers the command line (Settings ▸ Security's lock, and its asking before any change from
+/// guarddog, included). Time stands still at `now` until `run(seconds:)` moves it on; what the sample does meanwhile goes
+/// to a subscriber in batches, as the filter sends them.
 final class SampleChannel: FilterChannel, @unchecked Sendable {
     private let lock = NSLock()
     private let filter: SampleFilter
@@ -214,20 +215,27 @@ final class SampleChannel: FilterChannel, @unchecked Sendable {
     private var sent: [FilterRequest] = []
     private var asked = 0
     private var subscribed = false
-    private var allowsCommand = true
     /// Whether an administrator says yes when asked.
     let administratorSaysYes: Bool
+    /// Who guarddog runs as: the person running the tests, or root (0) for sudo.
+    let userID: uid_t
     let events: AsyncStream<[FilterEvent]>
     private let sink: AsyncStream<[FilterEvent]>.Continuation
 
     /// The sample, started at `now` (a whole second, by default this one) in `mode`, with its own rules or `rules`.
+    /// `allowsCommandLine`: Settings ▸ Security lets guarddog make changes without asking, as most tests want, so a
+    /// change asks only when the lock covers it; off, every change asks. `userID`: who guarddog runs as.
     init(now: Date = Date(timeIntervalSince1970: Date().timeIntervalSince1970.rounded(.down)), mode: FilterMode = .ask, rules: [Rule]? = nil,
-         administratorSaysYes: Bool = true) {
+         administratorSaysYes: Bool = true, allowsCommandLine: Bool = true, userID: uid_t = getuid()) {
         time = now
         filter = SampleFilter(mode: mode, presenter: .app, rules: rules, now: now)
         filter.start(now: now)
+        var settings = filter.core.currentSettings
+        settings.security.allowsCommandLine = allowsCommandLine
+        filter.core.setSettings(settings)
         _ = filter.drained(now: now)
         self.administratorSaysYes = administratorSaysYes
+        self.userID = userID
         (events, sink) = AsyncStream.makeStream(of: [FilterEvent].self)
     }
 
@@ -237,26 +245,27 @@ final class SampleChannel: FilterChannel, @unchecked Sendable {
     var requests: [FilterRequest] { lock.withLock { sent } }
     var administratorAsked: Int { lock.withLock { asked } }
 
-    /// Settings ▸ Security's "Allow the guarddog command": on, unless a test turns it off.
+    /// Settings ▸ Security's "Let the guarddog command make changes without asking", as the sample has it: on unless the
+    /// sample was made without it, or a test turns it off.
     var allowsCommandLine: Bool {
-        get { lock.withLock { allowsCommand } }
-        set { lock.withLock { allowsCommand = newValue } }
+        get { settings.security.allowsCommandLine }
+        set { change { $0.security.allowsCommandLine = newValue } }
     }
 
-    /// Asks the sample straight, as a test sets something up or looks at what a command did: nothing counted, and a
-    /// locked change let through (as an administrator's would be, the lock closed again after).
+    /// Asks the sample straight, as a test sets something up or looks at what a command did: as root, from the app, so
+    /// nothing is counted and a locked change goes through.
     @discardableResult
     func answer(_ request: FilterRequest) -> FilterResponse {
         lock.withLock {
-            var response = filter.answer(request, userID: 0, now: time)
-            if case .locked = response {
-                _ = filter.answer(.unlock(Data("test".utf8)), userID: 0, now: time)
-                response = filter.answer(request, userID: 0, now: time)
-                _ = filter.answer(.lock, userID: 0, now: time)
-            }
+            let response = filter.answer(request, userID: 0, now: time)
             forward(filter.drained(now: time) + filter.takeFollowUp())
             return response
         }
+    }
+
+    /// Ends an administrator's say-so, as a new guarddog's connection starts without one.
+    func relock() {
+        lock.withLock { _ = filter.answer(.lock, userID: 0, now: time) }
     }
 
     var rules: [Rule] { lock.withLock { filter.core.currentRules } }
@@ -287,12 +296,11 @@ final class SampleChannel: FilterChannel, @unchecked Sendable {
     func call(_ request: FilterRequest) async throws -> FilterResponse {
         lock.withLock {
             sent.append(request)
-            guard allowsCommand else { return .commandLineOff }
             if case let .subscribe(on) = request {
                 subscribed = on
                 return .ok
             }
-            let response = filter.answer(request, userID: getuid(), now: time)
+            let response = filter.answer(request, userID: userID, role: .commandLine, now: time)
             forward(filter.drained(now: time) + filter.takeFollowUp())
             return response
         }

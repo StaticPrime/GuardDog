@@ -582,7 +582,8 @@ extension FilterCore {
             if library.profile(newSettings.activeProfileID) == nil { newSettings.activeProfileID = nil }
             newSettings.hasChosenMode = true
             settings = newSettings
-            rules = backup.rules + FactoryGroups.rulesJoining(backup.rules, added: addedGroups, hadFactoryGroups: hadFactoryGroups, now: now)
+            let joiningGroups = FactoryGroups.rulesJoining(backup.rules, added: addedGroups, hadFactoryGroups: hadFactoryGroups, now: now)
+            rules = backup.rules + joiningGroups + FactoryRules.rulesJoining(backup.rules + joiningGroups, now: now)
             listContents = listContents.filter { id, _ in library.blocklist(id) != nil }
             listGeneration += 1
             ended = []

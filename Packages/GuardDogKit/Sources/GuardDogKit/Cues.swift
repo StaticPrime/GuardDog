@@ -1,7 +1,7 @@
 import Foundation
 
 /// A notification or sound rule covered a connection once the deciding rules were done with it: GuardDog Helper (or the
-/// app, while the helper is off) shows the notification or plays the sound. The filter only says so; whether to, and
+/// app, while the helper isn't running) shows the notification or plays the sound. The filter only says so; whether to, and
 /// how loud, is each person's to set.
 public struct ConnectionCue: Codable, Sendable, Equatable {
     public enum Kind: Codable, Sendable, Equatable {

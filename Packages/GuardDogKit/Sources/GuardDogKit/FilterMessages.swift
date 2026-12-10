@@ -255,8 +255,6 @@ public enum FilterResponse: Codable, Sendable, Equatable {
     /// The change needs an administrator (Settings ▸ Security): ask one, send `unlock`, and send the change again. Says
     /// what the change is, for the dialog.
     case locked(String)
-    /// The `guarddog` command isn't allowed (Settings ▸ Security).
-    case commandLineOff
     /// What this client may do: unlocked until a time, or not (nil).
     case access(unlockedUntil: Date?)
     case ok

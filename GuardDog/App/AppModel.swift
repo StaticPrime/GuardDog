@@ -12,6 +12,7 @@ final class AppModel {
     /// Where this Mac's public address puts it, for the map's lines while no place is chosen.
     let myPlace: MyPlace
     let state = FilterState()
+    /// GuardDog Helper: whether it runs, and where its launch agent stands.
     let helper: HelperRegistration
     /// GuardDog's DNS proxy, as macOS has it set.
     let dnsProxy: DNSProxySetup
@@ -55,9 +56,9 @@ final class AppModel {
             if old.showsLocalNetwork != new.showsLocalNetwork { self?.monitor.showsLocalNetwork = new.showsLocalNetwork }
         }
         monitor.needsReview = { [weak state] id in state?.rule(id)?.needsReview == true }
-        // GuardDog Helper shows the New Network alert; while it's turned off, the app does.
+        // GuardDog Helper shows the New Network alert; while it isn't running, the app does.
         state.onNotice = { [weak self] notice in
-            guard let self, !settings.helperAtLogin, case let .newNetwork(network) = notice else { return }
+            guard let self, case let .newNetwork(network) = notice, !helper.isRunning else { return }
             NewNetworkPanel.show(network, state: state)
         }
         setup.onConnected = { [weak self] link in self?.connected(link) }
@@ -123,11 +124,15 @@ final class AppModel {
         case .dns:
             showMainWindow()
             monitor.sidebar = .dns
+        case .update:
+            // GuardDog Helper's Update…: the window with its banner, and the update's own window over it.
+            showMainWindow()
+            UpdateController.shared.installRequested(in: mainWindow?.window)
         }
     }
 
-    /// Connected to the filter: hear what happens, and start from what it knows. GuardDog Helper is turned on (unless
-    /// it was turned off in Settings), and the first time the filter runs, GuardDog asks how it should start.
+    /// Connected to the filter: hear what happens, and start from what it knows. The first time the filter runs, GuardDog
+    /// asks how it should start.
     private func connected(_ link: FilterLink) {
         link.onEvents = { [weak self] events in
             guard let self else { return }
@@ -150,7 +155,6 @@ final class AppModel {
             }
             await state.attach(link)
             if state.isLoaded { await followDNSSetting() }
-            if settings.helperAtLogin { helper.register() }
             if state.isLoaded, !state.settings.hasChosenMode { mainWindow?.chooseStartingMode() }
         }
     }
@@ -227,11 +231,5 @@ final class AppModel {
             guard !dns.exceptions.contains(domain) else { return }
             dns.exceptions.append(domain)
         }
-    }
-
-    /// Settings ▸ General ▸ GuardDog Helper.
-    func setHelperAtLogin(_ on: Bool) {
-        settings.helperAtLogin = on
-        if on { helper.register() } else { helper.unregister() }
     }
 }

@@ -9,6 +9,15 @@ public enum GuardDogBundles {
     /// GuardDog's widgets: an app extension inside the app (`Contents/PlugIns/GuardDogWidgets.appex`).
     public static let widgetsIdentifier = "com.pugglesoft.GuardDog.Widgets"
 
+    /// GuardDog Helper's launch agent. GuardDog's installer puts it in /Library/LaunchAgents, so launchd opens the helper
+    /// for everyone who logs in to the Mac and opens it again whenever it quits. Only uninstalling GuardDog removes it.
+    public static let helperAgentLabel = "com.pugglesoft.GuardDog.HelperAgent"
+    public static let helperAgentPath = "/Library/LaunchAgents/com.pugglesoft.GuardDog.HelperAgent.plist"
+    /// The launch agent that versions before 1.0.2 registered from inside the app (`Contents/Library/LaunchAgents`),
+    /// which could be turned off. GuardDog takes that registration back, and a helper launched under this label quits at
+    /// once, leaving the installed agent's helper to run.
+    public static let legacyHelperAgentLabel = "com.pugglesoft.GuardDog.Helper"
+
     /// The key in the filter's Info.plist (in its `NetworkExtension` dictionary) that names its XPC service.
     public static let machServiceKey = "NEMachServiceName"
 

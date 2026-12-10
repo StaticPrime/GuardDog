@@ -21,14 +21,16 @@ enum SecuritySession {
 }
 
 /// The update installer: an XPC service inside the app, outside its sandbox, that installs an update the app has
-/// downloaded (see `UpdateInstalling`). It accepts connections only from the app it's inside, signed by the same team.
+/// downloaded (see `UpdateInstalling`), and in GuardDog also removes GuardDog Helper's launch agent when GuardDog is
+/// uninstalled (see `HelperAgentRemoving`). It accepts connections only from the app it's inside, signed by the same
+/// team.
 final class UpdateInstallerDelegate: NSObject, NSXPCListenerDelegate {
     func listener(_ listener: NSXPCListener, shouldAcceptNewConnection connection: NSXPCConnection) -> Bool {
         if let team = CodeSigning.teamID, let service = Bundle.main.bundleIdentifier {
             let app = service.hasSuffix(".UpdateInstaller") ? String(service.dropLast(".UpdateInstaller".count)) : service
             connection.setCodeSigningRequirement(#"identifier "\#(app)" and anchor apple generic and certificate leaf[subject.OU] = "\#(team)""#)
         }
-        connection.exportedInterface = UpdateInstallerService.installingInterface
+        connection.exportedInterface = HelperAgentRemovingService.interface
         connection.remoteObjectInterface = UpdateInstallerService.observingInterface
         connection.exportedObject = PackageInstaller(connection: connection)
         connection.resume()
@@ -181,7 +183,7 @@ final class PackageInstaller: NSObject, UpdateInstalling, @unchecked Sendable {
         }
     }
 
-    private static func run(_ tool: String, _ arguments: [String]) -> (status: Int32, output: String) {
+    static func run(_ tool: String, _ arguments: [String]) -> (status: Int32, output: String) {
         let process = Process()
         process.executableURL = URL(fileURLWithPath: tool)
         process.arguments = arguments
@@ -196,7 +198,7 @@ final class PackageInstaller: NSObject, UpdateInstalling, @unchecked Sendable {
 
     /// Runs AppleScript's `do shell script … with administrator privileges`, which asks for an administrator's
     /// password and then runs the command as root. AppleScript runs on the main thread; this one waits for it.
-    private static func runAsAdministrator(_ source: String) -> (number: Int?, message: String?) {
+    static func runAsAdministrator(_ source: String) -> (number: Int?, message: String?) {
         let result = Outcome()
         DispatchQueue.main.sync {
             var error: NSDictionary?

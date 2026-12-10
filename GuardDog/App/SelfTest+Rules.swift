@@ -15,7 +15,8 @@ extension SelfTest {
         check("every sample rule is listed, with the subscribed group's", state.rules.count == sample.count + subscribed && subscribed == 2
               && sample.allSatisfy { rule in state.rule(rule.id) != nil },
               "\(state.rules.count) of \(sample.count) + \(subscribed): " + state.rules.filter { rule in !sample.contains { $0.id == rule.id } }.map { "\($0.sentence) [\($0.origin)]" }.joined(separator: "; "))
-        check("the factory rules are there", [FactoryRules.macOSServicesID, FactoryRules.macOSLocalIncomingID, FactoryRules.updateCheckID].allSatisfy { state.rule($0) != nil })
+        check("the factory rules are there", [FactoryRules.macOSServicesID, FactoryRules.macOSLocalIncomingID, FactoryRules.updateCheckID,
+                                              FactoryRules.helperUpdateCheckID].allSatisfy { state.rule($0) != nil })
         check("one rule is to review and one lasts a while", state.reviewCount == 1 && state.temporaryCount == 1,
               "\(state.reviewCount) to review, \(state.temporaryCount) temporary")
 

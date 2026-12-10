@@ -1,0 +1,30 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<!DOCTYPE plist PUBLIC "-//Apple//DTD PLIST 1.0//EN" "http://www.apple.com/DTDs/PropertyList-1.0.dtd">
+<plist version="1.0">
+<dict>
+	<key>Label</key>
+	<string>com.pugglesoft.GuardDog.HelperAgent</string>
+	<key>Program</key>
+	<string>/Applications/GuardDog.app/Contents/Library/LoginItems/GuardDog Helper.app/Contents/MacOS/GuardDog Helper</string>
+	<key>AssociatedBundleIdentifiers</key>
+	<array>
+		<string>com.pugglesoft.GuardDog</string>
+	</array>
+	<key>RunAtLoad</key>
+	<true/>
+	<key>KeepAlive</key>
+	<dict>
+		<key>PathState</key>
+		<dict>
+			<key>/Applications/GuardDog.app/Contents/Library/LoginItems/GuardDog Helper.app/Contents/MacOS/GuardDog Helper</key>
+			<true/>
+		</dict>
+	</dict>
+	<key>ThrottleInterval</key>
+	<integer>5</integer>
+	<key>LimitLoadToSessionType</key>
+	<string>Aqua</string>
+	<key>ProcessType</key>
+	<string>Interactive</string>
+</dict>
+</plist>

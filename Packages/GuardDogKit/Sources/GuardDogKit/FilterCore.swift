@@ -154,8 +154,9 @@ public final class FilterCore: @unchecked Sendable {
         var library = library
         let hadFactoryGroups = library.groups.contains { $0.kind == .factory }
         let addedGroups = library.addFactoryGroups(now: clock())
-        // A factory group that came with a newer GuardDog brings its rules.
-        let joining = FactoryGroups.rulesJoining(rules, added: addedGroups, hadFactoryGroups: hadFactoryGroups, now: clock())
+        // A factory group that came with a newer GuardDog brings its rules, and so does a factory rule that did.
+        let joiningGroups = FactoryGroups.rulesJoining(rules, added: addedGroups, hadFactoryGroups: hadFactoryGroups, now: clock())
+        let joining = joiningGroups + FactoryRules.rulesJoining(rules + joiningGroups, now: clock())
         // Rules that come with GuardDog, kept before their group existed, are filed in it.
         self.rules = (rules + joining).map { rule in
             var rule = rule
@@ -174,10 +175,8 @@ public final class FilterCore: @unchecked Sendable {
         self.entryUse = entryUse
         compiled = CompiledRules([])
         sessions = environment.loginSessions()
-        if hadFactoryGroups, !addedGroups.isEmpty {
-            libraryChanged = true
-            rulesChanged = !joining.isEmpty
-        }
+        if hadFactoryGroups, !addedGroups.isEmpty { libraryChanged = true }
+        rulesChanged = !joining.isEmpty
         reindex()
         lock.withLock {
             compiled = CompiledRules(self.rules.filter { self.applies($0) })

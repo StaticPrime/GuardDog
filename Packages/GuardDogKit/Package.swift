@@ -12,7 +12,8 @@ let package = Package(
         .library(name: "PuggleUpdate", targets: ["PuggleUpdate"]),
     ],
     targets: [
-        .target(name: "GuardDogKit"),
+        // GuardDog Helper's update check reads a release's update.json as the app does (`UpdateCheck`).
+        .target(name: "GuardDogKit", dependencies: ["PuggleUpdate"]),
         .target(name: "PuggleUpdate"),
         // Turns the offline data Tools/fetch-data.sh downloads into the forms GuardDog reads.
         .executableTarget(name: "guarddog-data", dependencies: ["GuardDogKit"]),

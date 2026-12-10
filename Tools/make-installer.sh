@@ -1,6 +1,7 @@
 #!/bin/bash
-# Builds build/GuardDog.pkg, an installer that puts GuardDog.app in /Applications for all users, and
-# build/GuardDog.dSYM.zip, the debug symbols of the app and its network filter, for reading crash reports from that build.
+# Builds build/GuardDog.pkg, an installer that puts GuardDog.app in /Applications for all users and installs the launch
+# agent that keeps GuardDog Helper open for everyone who logs in, and build/GuardDog.dSYM.zip, the debug symbols of the
+# app and its network filter, for reading crash reports from that build.
 #
 #   Tools/make-installer.sh
 #
@@ -59,11 +60,14 @@ fi
 APP="$WORK/GuardDog.xcarchive/Products/Applications/GuardDog.app"
 codesign --verify --strict --deep "$APP"
 
-# What must be inside: the network filter, the helper and the launch agent that starts it, the update installer, the
+# What must be inside: the network filter, the helper and the launch agents that start it, the update installer, the
 # command-line tool, and the widgets.
 FILTER="$APP/Contents/Library/SystemExtensions/com.pugglesoft.GuardDog.Filter.systemextension"
 HELPER="$APP/Contents/Library/LoginItems/GuardDog Helper.app"
 AGENT="$APP/Contents/Library/LaunchAgents/com.pugglesoft.GuardDog.Helper.plist"
+HELPER_AGENT_LABEL=com.pugglesoft.GuardDog.HelperAgent
+HELPER_AGENT="$APP/Contents/Resources/$HELPER_AGENT_LABEL.plist"
+SCRIPTS="$PWD/Installer/scripts"
 INSTALLER_SERVICE="$APP/Contents/XPCServices/UpdateInstaller.xpc"
 TOOL="$APP/Contents/Helpers/guarddog"
 TOOL_IDENTIFIER=com.pugglesoft.GuardDog.cli
@@ -71,9 +75,28 @@ WIDGETS="$APP/Contents/PlugIns/GuardDogWidgets.appex"
 WIDGETS_IDENTIFIER=com.pugglesoft.GuardDog.Widgets
 [ -d "$FILTER" ] || fail "the app has no network filter ($FILTER)"
 [ -d "$HELPER" ] || fail "the app has no helper ($HELPER)"
+# The launch agent versions before 1.0.2 registered from inside the app: the app needs it to take that registration
+# back.
 [ -f "$AGENT" ] || fail "the app has no launch agent for its helper ($AGENT)"
 PROGRAM=$(/usr/libexec/PlistBuddy -c "Print :BundleProgram" "$AGENT" 2>/dev/null) || fail "the helper's launch agent names no program"
 [ -x "$APP/$PROGRAM" ] || fail "the helper's launch agent starts $PROGRAM, which isn't in the app"
+# The launch agent the installer's postinstall script puts in /Library/LaunchAgents, which keeps the helper open for
+# everyone, from GuardDog in /Applications. The archive keeps the app in Products/Applications, so the program it names
+# is found from there.
+[ -f "$HELPER_AGENT" ] || fail "the app has no launch agent for the installer to install ($HELPER_AGENT)"
+plutil -lint -s "$HELPER_AGENT" > /dev/null || fail "the installer's launch agent isn't a property list ($HELPER_AGENT)"
+[ "$(/usr/libexec/PlistBuddy -c "Print :Label" "$HELPER_AGENT" 2>/dev/null)" = "$HELPER_AGENT_LABEL" ] \
+    || fail "the installer's launch agent isn't labelled $HELPER_AGENT_LABEL"
+HELPER_PROGRAM=$(/usr/libexec/PlistBuddy -c "Print :Program" "$HELPER_AGENT" 2>/dev/null) || fail "the installer's launch agent names no program"
+case "$HELPER_PROGRAM" in
+    /Applications/GuardDog.app/*) ;;
+    *) fail "the installer's launch agent starts $HELPER_PROGRAM, which isn't in /Applications/GuardDog.app" ;;
+esac
+[ -x "$(dirname "$APP")/${HELPER_PROGRAM#/Applications/}" ] || fail "the installer's launch agent starts $HELPER_PROGRAM, which isn't in the app"
+plutil -extract KeepAlive.PathState xml1 -o - "$HELPER_AGENT" 2>/dev/null | grep -qF "<key>$HELPER_PROGRAM</key>" \
+    || fail "the installer's launch agent doesn't keep the helper open while $HELPER_PROGRAM is there"
+[ -x "$SCRIPTS/postinstall" ] || fail "the installer has no postinstall script to install the launch agent ($SCRIPTS/postinstall)"
+sh -n "$SCRIPTS/postinstall" || fail "the installer's postinstall script doesn't parse"
 # The update installer service installs updates, which the app's sandbox can't: it must be there, and not sandboxed
 # itself.
 [ -d "$INSTALLER_SERVICE" ] || fail "the app has no update installer service ($INSTALLER_SERVICE)"
@@ -84,7 +107,7 @@ fi
 [ "$(/usr/libexec/PlistBuddy -c "Print :XPCService:JoinExistingSession" "$INSTALLER_SERVICE/Contents/Info.plist" 2>/dev/null)" = "true" ] \
     || fail "the update installer service doesn't join the app's session, so macOS couldn't ask for the password"
 # The filter lets the command-line tool in by the identifier in its signature, which comes from the Info.plist built
-# into it.
+# into it. The postinstall script links /usr/local/bin/guarddog to it, as the guarddog command.
 signed_identifier() { codesign -dv "$1" 2>&1 | sed -n 's/^Identifier=//p'; }
 [ -x "$TOOL" ] || fail "the app has no command-line tool ($TOOL)"
 [ "$(signed_identifier "$TOOL")" = "$TOOL_IDENTIFIER" ] \
@@ -218,7 +241,8 @@ if [ -n "${DEVELOPER_ID_APPLICATION:-}" ]; then
 fi
 
 # 3. The app package. Installers normally update any other copy of an app they find on the disk
-#    (in a build folder, say) instead of installing it where they should, so relocation is turned off.
+#    (in a build folder, say) instead of installing it where they should, so relocation is turned off. Its postinstall
+#    script installs the launch agent that keeps GuardDog Helper open (Installer/scripts).
 echo "Packaging…"
 ditto "$APP" "$WORK/root/GuardDog.app"
 pkgbuild --quiet --analyze --root "$WORK/root" "$WORK/components.plist"
@@ -228,7 +252,7 @@ while plutil -extract "$index" xml1 -o /dev/null "$WORK/components.plist" 2>/dev
     index=$((index + 1))
 done
 pkgbuild --quiet --root "$WORK/root" --component-plist "$WORK/components.plist" --install-location /Applications \
-    --identifier "$IDENTIFIER" --version "$VERSION" "$WORK/packages/GuardDogApp.pkg"
+    --scripts "$SCRIPTS" --identifier "$IDENTIFIER" --version "$VERSION" "$WORK/packages/GuardDogApp.pkg"
 
 # 4. The installer: the startup disk only, macOS $MIN_OS or later, and Macs with Apple silicon only (Installer refuses
 #    any other Mac). Signed when there's a Developer ID.
@@ -263,6 +287,11 @@ if [ -n "${DEVELOPER_ID_INSTALLER:-}" ]; then
 else
     productbuild --quiet --distribution "$WORK/Distribution.xml" --package-path "$WORK/packages" "$OUTPUT"
 fi
+# The installer must carry the postinstall script as it is in Installer/scripts, or GuardDog Helper wouldn't open.
+pkgutil --expand "$OUTPUT" "$WORK/expanded"
+cmp -s "$SCRIPTS/postinstall" "$WORK/expanded/GuardDogApp.pkg/Scripts/postinstall" \
+    && [ -x "$WORK/expanded/GuardDogApp.pkg/Scripts/postinstall" ] \
+    || fail "the installer doesn't carry the postinstall script that installs GuardDog Helper's launch agent"
 
 # 5. Notarization: Apple checks the installer and the app inside it, then the ticket is stapled to the
 #    installer so Gatekeeper accepts it even offline.

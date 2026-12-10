@@ -6,9 +6,20 @@
 	<true/>
 	<key>com.apple.security.personal-information.location</key>
 	<true/>
+	<!-- The update check: GitHub's update.json for the newest release, as GuardDog Helper starts and once a day. -->
+	<key>com.apple.security.network.client</key>
+	<true/>
 	<key>com.apple.security.application-groups</key>
 	<array>
 		<string>$(GUARDDOG_TEAM_ID).com.pugglesoft.GuardDog</string>
+	</array>
+	<!-- macOS's app sandbox lets an app ask for only a few of macOS's own authorization rights, and refuses any other at
+	     once (-60005) without showing the password dialog. These two are GuardDog's own: the administrator's say-so for
+	     the changes the lock covers, and for restoring a backup. The app and GuardDog Helper ask for them; the filter
+	     checks them. -->
+	<key>com.apple.security.temporary-exception.sbpl</key>
+	<array>
+		<string>(allow authorization-right-obtain (right-name "com.pugglesoft.GuardDog.change") (right-name "com.pugglesoft.GuardDog.restore"))</string>
 	</array>
 </dict>
 </plist>

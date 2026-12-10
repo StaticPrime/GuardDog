@@ -73,9 +73,9 @@ struct NotificationSettings: View {
                     .font(.gd(11.5))
                     .foregroundStyle(.secondary)
             }
-            if !app.settings.helperAtLogin {
+            if !app.helper.isRunning {
                 Section {
-                    Text("GuardDog Helper is off, so sounds and notifications come only while GuardDog’s window is open. Turn the helper on in General.")
+                    Text("GuardDog Helper isn’t running, so sounds and notifications come only while GuardDog is open. Settings ▸ General says why.")
                         .font(.gd(11.5)).foregroundStyle(Theme.warning)
                 }
             }

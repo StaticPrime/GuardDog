@@ -2,14 +2,28 @@ import AppKit
 import GuardDogKit
 import os
 
-/// Help ▸ Uninstall GuardDog…: what GuardDog added to macOS comes out (the network filter and DNS proxy settings, the
-/// system extension, GuardDog Helper at login) and, if the person asks, the rules, settings and history. Deleting the
-/// app alone would leave the filter behind. GuardDog can't move itself to the Trash from its sandbox, so the Finder
-/// shows it for the person to.
+/// Help ▸ Uninstall GuardDog…: what GuardDog added to macOS comes out (GuardDog Helper's launch agent, the network
+/// filter and DNS proxy settings, the system extension) and, if the person asks, the rules, settings and history. It's
+/// the only way to stop GuardDog Helper. Deleting the app alone would leave the filter and the helper behind. GuardDog
+/// can't move itself to the Trash from its sandbox, so the Finder shows it for the person to.
 @MainActor
 struct Uninstaller {
     let app: AppModel
+    /// Takes GuardDog Helper's launch agent out of macOS, asking for an administrator's password. Sample runs have none
+    /// to take out, so they skip it, unless the self-test stands in for it.
+    let removeHelper: (@MainActor () async throws -> Void)?
     private let log = Logger(subsystem: "com.pugglesoft.GuardDog", category: "Setup")
+
+    init(app: AppModel, removeHelper: (@MainActor () async throws -> Void)? = nil) {
+        self.app = app
+        if let removeHelper {
+            self.removeHelper = removeHelper
+        } else if app.isSample {
+            self.removeHelper = nil
+        } else {
+            self.removeHelper = { try await HelperAgentRemover.remove() }
+        }
+    }
 
     /// What uninstalling came to.
     struct Outcome: Equatable {
@@ -24,7 +38,7 @@ struct Uninstaller {
     func confirm(in window: NSWindow?) {
         let alert = NSAlert()
         alert.messageText = "Uninstall GuardDog?"
-        alert.informativeText = "GuardDog removes its network filter and DNS proxy from macOS, and GuardDog Helper stops opening at login. macOS asks for an administrator’s password to remove the filter. Then the Finder shows GuardDog for you to move it to the Trash."
+        alert.informativeText = "GuardDog removes GuardDog Helper, its network filter and its DNS proxy from macOS. macOS asks for an administrator’s password to remove GuardDog Helper and the filter. Then the Finder shows GuardDog for you to move it to the Trash."
         alert.showsSuppressionButton = true
         alert.suppressionButton?.title = "Also delete GuardDog’s rules, settings and history"
         alert.suppressionButton?.state = .off
@@ -42,8 +56,9 @@ struct Uninstaller {
         if let window { alert.beginSheetModal(for: window, completionHandler: done) } else { done(alert.runModal()) }
     }
 
-    /// Removes it all, step by step, going on past what fails. Nil when the person closed the administrator dialog for
-    /// deleting the rules: then nothing was removed.
+    /// Removes it all, step by step, going on past what fails. Nil when the person closed an administrator dialog before
+    /// anything was removed: the one for deleting the rules, or the one for removing GuardDog Helper when the rules were
+    /// kept. Closed once the rules are deleted, the helper's goes on, and the outcome says the helper is still installed.
     func run(erasing: Bool) async -> Outcome? {
         var outcome = Outcome()
         if erasing {
@@ -56,9 +71,18 @@ struct Uninstaller {
                 outcome.problems.append("The rules, settings and history weren’t deleted: \(error.localizedDescription)")
             }
         }
-        app.setHelperAtLogin(false)
-        if app.helper.status == .on || app.helper.status == .needsApproval {
-            outcome.problems.append("GuardDog Helper is still set to open at login. Turn it off in System Settings ▸ General ▸ Login Items & Extensions.")
+        if let removeHelper {
+            do {
+                try await removeHelper()
+            } catch is CancellationError {
+                // Nothing was removed yet: nothing more is. With the rules already deleted, uninstalling goes on, so the
+                // person is told what happened, and the helper is named as still installed.
+                guard outcome.erased else { return nil }
+                outcome.problems.append("GuardDog Helper is still installed: the administrator’s password wasn’t given.")
+            } catch {
+                outcome.problems.append("GuardDog Helper is still installed: \(error.localizedDescription)")
+            }
+            app.helper.refresh()
         }
         do {
             try await app.dnsProxy.remove()

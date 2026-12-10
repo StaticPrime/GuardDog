@@ -202,6 +202,7 @@ private struct LockState: Decodable {
         var rulesForEveryone: Bool
         var switching: Bool
         var settings: Bool
+        var commandLine: Bool
     }
 
     var locks: Locks
@@ -851,7 +852,15 @@ struct ToolSystemLogTests {
 
         let state = try await ToolHarness.run("security status --json", sample: sample).decoded(LockState.self)
         #expect(state.locks.rules && state.locks.switching && !state.locks.settings && !state.locks.rulesForEveryone)
-        #expect(state.isLocking && !state.asRoot)
+        #expect(state.isLocking && !state.asRoot && !state.locks.commandLine)
+
+        // As GuardDog starts: every change from guarddog asks.
+        sample.allowsCommandLine = false
+        let asking = await ToolHarness.run("security", sample: sample)
+        #expect(asking.output.split(separator: "\n").first { $0.hasPrefix("  Any change from guarddog") }?.hasSuffix("Needs an administrator") == true)
+        #expect(asking.output.hasSuffix("\n\nAny change from guarddog asks for an administrator’s name and password, once for each guarddog "
+            + "command. With sudo, guarddog makes it as one. GuardDog’s Settings ▸ Security can let guarddog make changes without asking.\n"))
+        #expect(try await ToolHarness.run("security --json", sample: sample).decoded(LockState.self).locks.commandLine)
     }
 
     @Test("as root, guarddog is never locked: the status says so, and nothing is asked")
@@ -865,7 +874,7 @@ struct ToolSystemLogTests {
             }
         }
         let status = await ToolHarness.run("security", channel: channel)
-        #expect(status.output.hasSuffix("\n\nguarddog runs as root, so it makes locked changes as an administrator, without asking.\n"))
+        #expect(status.output.hasSuffix("\n\nguarddog runs as root, so it makes changes as an administrator, without asking.\n"))
         let state = try await ToolHarness.run("security --json", channel: channel).decoded(LockState.self)
         #expect(state.asRoot)
         #expect(channel.administratorAsked == 0)
@@ -982,14 +991,14 @@ struct ToolSystemAboutTests {
         #expect(installed.programs.map(\.source) == ["installed"])
         #expect(installed.programs.first?.bundleID == "com.apple.Safari")
 
-        let off = ScriptedChannel { _ in .commandLineOff }
+        let off = ScriptedChannel { _ in .failure("GuardDog’s network filter isn’t turned on.") }
         let report = try await ToolHarness.run("about mDNSResponder --json", channel: off).decoded(AboutReport.self)
         #expect(report.programs.map(\.source) == ["disk"])
         #expect(report.programs.first?.path == "/usr/sbin/mDNSResponder")
         let unknown = await ToolHarness.run("about NoSuchThing42", channel: off)
         #expect(unknown.status == 1)
         #expect(unknown.error.hasPrefix("GuardDog knows nothing about “NoSuchThing42”"))
-        #expect(unknown.error.contains("(GuardDog’s network filter couldn’t be asked what it has seen: The guarddog command is turned off."))
+        #expect(unknown.error.contains("(GuardDog’s network filter couldn’t be asked what it has seen: GuardDog’s network filter isn’t turned on."))
     }
 
     @Test("a name GuardDog knows nothing about is a failure that says what to give; no name is misuse")

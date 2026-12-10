@@ -2,7 +2,7 @@ import Foundation
 
 // Every setting from the command line: the filter's, and the person's own preferences. `guarddog settings` lists every
 // setting in GuardDog's Settings window, pane by pane; `get` shows some with what they do and the words they take;
-// `set` changes them and `reset` puts them back. The filter's go through the filter, as Settings ▸ Security allows;
+// `set` changes them and `reset` puts them back. The filter's go through the filter, as Settings ▸ Security says;
 // GuardDog Helper's and GuardDog's own are written to the defaults they share with guarddog, and they're told to read
 // them again.
 
@@ -16,8 +16,10 @@ extension ToolCatalog {
                       discussion: "Each setting has a key: the network filter’s keep the ones they always had (mode, dns.isOn, "
                           + "security.locksRules), and GuardDog Helper’s and GuardDog’s own start with their pane (menuBar.iconStyle, "
                           + "monitor.mapStyle). “guarddog settings” lists them all, pane by pane.\n\n"
-                          + "The filter’s settings are changed through the filter, so what Settings ▸ Security locks asks for an "
-                          + "administrator. GuardDog Helper’s and GuardDog’s own are each person’s, so they’re changed without sudo, "
+                          + "A change asks for an administrator’s name and password first, unless Settings ▸ Security lets guarddog "
+                          + "make changes without asking (security.allowsCommandLine); then only what Settings ▸ Security locks asks, as "
+                          + "in GuardDog. The filter’s settings are changed through the filter, and with sudo, guarddog changes them as "
+                          + "an administrator. GuardDog Helper’s and GuardDog’s own are each person’s, so they’re changed without sudo, "
                           + "and GuardDog and GuardDog Helper pick a change up straight away.",
                       defaultCommand: "list")]
     }
@@ -129,8 +131,7 @@ extension ToolCommands {
                 + "Some take more: a profile by its name; a time for filterSwitch (15m, or off until 2026-12-09 18:00); a country or "
                 + "a place for monitor.myLocation; a keyboard shortcut such as ⌃⌥G or control-option-g; the panel’s widgets as a "
                 + "list (denied, blocked, trafficRing wide); none to empty a list or a choice. Choosing monitor.myLocation turns "
-                + "Location Services off for the map, as the Settings window does. general.helperAtLogin is changed only in "
-                + "GuardDog’s Settings window.",
+                + "Location Services off for the map, as the Settings window does.",
             usage: "<key> <value> [<key> <value>…]",
             arguments: [.required("key", "The setting’s key: mode, dns.isOn, menuBar.iconStyle"),
                         .variadic("value", "Its value; then more keys and values, to change several")],
@@ -200,11 +201,10 @@ extension ToolCommands {
             ["settings", "reset"], topic: .settings, summary: "Put settings back as they start",
             discussion: "Name settings by their keys, a pane of GuardDog’s Settings window, or the first part of some keys (dns, "
                 + "menuBar) for every one under it; or give --all for every setting, which asks first. A pane, a group or --all "
-                + "leave three as they are, unless named: general.helperAtLogin (only GuardDog’s Settings window changes it), "
-                + "hasChosenMode (GuardDog would ask for the mode again) and security.allowsCommandLine (it would turn guarddog off).",
+                + "leave hasChosenMode as it is, unless named: GuardDog would ask for the mode again.",
             usage: "<key>… | --all",
             arguments: [.variadic("key", "A setting’s key, a pane, or the first part of some keys", optional: true)],
-            options: [.flag("all", "Every setting, but the three above")],
+            options: [.flag("all", "Every setting, but hasChosenMode")],
             examples: [CommandExample("guarddog settings reset menuBar.iconStyle", "The menu bar icon as it starts: the shield alone"),
                        CommandExample("guarddog settings reset notifications", "Every notification and sound setting"),
                        CommandExample("guarddog settings reset --all --dry-run", "See what putting every setting back would change")],
@@ -402,9 +402,15 @@ struct SettingsChange {
         for note in notes(changed) { context.output.note(note) }
     }
 
-    /// Writes each change where it's kept: the filter's through the filter (an administrator asked, when Settings ▸
-    /// Security locks it), the person's own in the defaults GuardDog shares, telling GuardDog and GuardDog Helper.
+    /// Writes each change where it's kept: the filter's through the filter (an administrator asked, when it says one
+    /// is needed), the person's own in the defaults GuardDog shares, telling GuardDog and GuardDog Helper. While
+    /// Settings ▸ Security has guarddog ask before every change, the person's own ask an administrator too, first, so
+    /// nothing changes unless one says yes.
     private func write(_ context: CommandContext, filter: FilterConnection) async throws {
+        let changesPersonal = after.helper != before.helper || after.app != before.app || after.automaticUpdates != before.automaticUpdates
+        if changesPersonal, !before.filter.security.allowsCommandLine, context.environment.userID != 0 {
+            try await filter.unlock(prompt: ChangeKind.settings.prompt)
+        }
         if after.filter != before.filter {
             var settings = after.filter
             // The profile that's on is switched as GuardDog switches it: the filter doesn't take it with the rest.
@@ -473,7 +479,7 @@ struct SettingsChange {
             notes.append("The profile “\(profile.name)” is on, and sets the mode to \(mode.title) while it is.")
         }
         if before.filter.security.allowsCommandLine, !after.filter.security.allowsCommandLine {
-            notes.append("The guarddog command is off now: it works only with sudo, until it’s allowed again in GuardDog ▸ Settings ▸ Security.")
+            notes.append("guarddog asks for an administrator before each change again, as it starts.")
         }
         if changed.contains(where: { $0.key == "monitor.usesLocationServices" }), before.helper.usesLocationServices,
            !after.helper.usesLocationServices, !named.contains(where: { $0.key == "monitor.usesLocationServices" }) {

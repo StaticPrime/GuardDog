@@ -151,8 +151,8 @@ struct ToolRulesListTests {
         #expect(run.status == 0, "\(run.error)")
         let lines = run.output.split(separator: "\n").map(String.init)
         #expect(lines.first?.hasPrefix("ID        App") == true)
-        #expect(lines.count == 19)
-        #expect(lines.last == "17 rules.")
+        #expect(lines.count == 20)
+        #expect(lines.last == "18 rules.")
         #expect(lines.contains { $0.contains("PuggleDocs") && $0.contains("github.com") && $0.hasSuffix("to review") })
         #expect(lines.contains { $0.contains("video.example.org") && $0.hasSuffix("in “Presenting”") })
         #expect(lines.contains { $0.contains("pugglesoft.com") && $0.hasSuffix("group “Work Tools”") })
@@ -160,9 +160,9 @@ struct ToolRulesListTests {
         #expect(lines.contains { $0.contains("sync-tool") && $0.contains("Sound") && $0.contains("Both") })
 
         let json = try RulesSample.object(await RulesSample.run("rules list --json", sample))
-        #expect(json["total"] as? Int == 17)
+        #expect(json["total"] as? Int == 18)
         let rules = try #require(json["rules"] as? [[String: Any]])
-        #expect(rules.count == 17)
+        #expect(rules.count == 18)
         func rule(_ code: String) throws -> [String: Any] {
             try #require(rules.first { $0["id"] as? String == RulesSample.id(code).uuidString })
         }
@@ -220,7 +220,7 @@ struct ToolRulesListTests {
         #expect(newer < older)
 
         let narrowed = await RulesSample.run("rules list --app Terminal", sample)
-        #expect(narrowed.output.hasSuffix("3 of 17 rules.\n"))
+        #expect(narrowed.output.hasSuffix("3 of 18 rules.\n"))
         #expect(await RulesSample.run("rules list --disabled", sample).output == "No rules match. Run “guarddog rules” to see them all.\n")
         #expect(await RulesSample.run("rules list --action hide", sample).output == "No rules match. Run “guarddog rules” to see them all.\n")
         await RulesSample.refusals([
@@ -302,7 +302,7 @@ struct ToolRulesAddTests {
         #expect(rule.origin == .user)
         #expect(rule.isEnabled && !rule.needsReview)
         #expect(rule.profileID == nil && rule.groupID == nil)
-        #expect(sample.rules.count == 18)
+        #expect(sample.rules.count == 19)
     }
 
     @Test("--dry-run says what it would add and adds nothing; --json gives the rule; the same rule twice is said, not added")
@@ -313,7 +313,7 @@ struct ToolRulesAddTests {
         let dryJSON = try RulesSample.object(await RulesSample.run("rules add deny Terminal --via curl --host example.org --dry-run --json", sample))
         #expect(dryJSON["dryRun"] as? Bool == true)
         #expect((dryJSON["wouldChange"] as? [String: Any])?["sentence"] as? String == "Deny Terminal via curl to connect to example.org")
-        #expect(sample.rules.count == 17)
+        #expect(sample.rules.count == 18)
         #expect(!sample.requests.contains { if case .addRules = $0 { true } else { false } })
 
         let json = try RulesSample.object(await RulesSample.run("rules add allow Mail --host smtp.example.net --port 587 --protocol tcp --json", sample))
@@ -331,7 +331,7 @@ struct ToolRulesAddTests {
         #expect(twice.output.hasSuffix(" Nothing changed.\n"))
         let twiceJSON = try RulesSample.object(await RulesSample.run("rules add allow Mail --domain mail.example.net --json", sample))
         #expect(twiceJSON["changed"] as? Bool == false)
-        #expect(sample.rules.count == 18)
+        #expect(sample.rules.count == 19)
     }
 
     @Test("every setting the editor has: time, priority, profile, group, notes, To Review, off, whose programs, the signature check")
@@ -421,7 +421,7 @@ struct ToolRulesAddTests {
             ("rules add allow Safari --group \"iCloud Services\"", 1, "“iCloud Services” comes with GuardDog: rules are filed only in groups of your own."),
             ("rules add allow Safari --profile Nope", 1, "There’s no profile “Nope”."),
         ], sample)
-        #expect(sample.rules.count == 17)
+        #expect(sample.rules.count == 18)
     }
 }
 
@@ -494,7 +494,7 @@ struct ToolRulesSwitchTests {
         #expect(json["message"] as? String == "The 2 rules are already on.")
         #expect(await RulesSample.run("rules disable b05a59aa", sample).output == "Turned off the rule “Allow curl to connect to example.org” (b05a59aa).\n")
         #expect(sample.rules.first { ToolLookup.shortID($0.id) == "b05a59aa" }?.isEnabled == false)
-        #expect(await RulesSample.run("rules list --disabled", sample).output.hasSuffix("2 of 17 rules.\n"))
+        #expect(await RulesSample.run("rules list --disabled", sample).output.hasSuffix("2 of 18 rules.\n"))
         #expect(await RulesSample.run("rules disable", sample).status == 2)
         #expect(await RulesSample.run("rules enable 0000ffff", sample).status == 1)
     }
@@ -542,7 +542,7 @@ struct ToolRulesSwitchTests {
         #expect(RulesSample.rule("0003", in: sample) == nil)
         let two = await RulesSample.run("rules delete 5a3b1e00-0005 5a3b1e00-0008 --yes", sample)
         #expect(two.output == "Deleted 2 rules.\n")
-        #expect(sample.rules.count == 14)
+        #expect(sample.rules.count == 15)
         let json = await RulesSample.run("rules delete 5a3b1e00-0001 --json", sample)
         #expect(json.status == 2)
         #expect(RulesSample.rule("0001", in: sample) != nil)
@@ -581,7 +581,7 @@ struct ToolRulesLockTests {
         let run = await RulesSample.run("rules add allow Safari --domain example.com", sample)
         #expect(run.status == 2)
         #expect(run.error.contains("No administrator’s authorization was given, so nothing changed."))
-        #expect(sample.rules.count == 17)
+        #expect(sample.rules.count == 18)
         #expect(await RulesSample.run("rules delete 5a3b1e00-0003 --yes", sample).status == 2)
         #expect(RulesSample.rule("0003", in: sample) != nil)
         #expect(await RulesSample.run("alerts answer 1 deny", sample, state: ToolHarness.folder()).status == 2)
@@ -601,7 +601,7 @@ struct ToolRulesLockTests {
         }
         #expect(sample.administratorAsked == 0)
         #expect(sample.alerts.isEmpty)
-        #expect(sample.rules.count == 17)
+        #expect(sample.rules.count == 18)
     }
 
     @Test("with only rules for everyone locked, a rule about your own programs needs no administrator")
@@ -937,7 +937,7 @@ struct ToolRulesCheckTests {
         #expect(json["mode"] as? String == "ask")
         #expect(json["fallback"] == nil)
         // Nothing is changed, and no name looked up.
-        #expect(sample.rules.count == 17)
+        #expect(sample.rules.count == 18)
     }
 
     @Test("a blocklist entry, an address no rule names, an incoming connection, macOS's name resolver")

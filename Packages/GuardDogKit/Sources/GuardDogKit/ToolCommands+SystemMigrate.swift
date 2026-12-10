@@ -189,6 +189,9 @@ extension ToolCommands {
                 try await filter.asAdministrator(right: CommandLineTool.restoreRight, prompt: CommandLineTool.restorePrompt) { authorization in
                     try await filter.perform(.restore(plan.backup, authorization: authorization))
                 }
+            } else if !personal.isEmpty, !current.settings.security.allowsCommandLine {
+                // The person's own settings alone: an administrator says yes to them, as to any change from guarddog.
+                try await filter.unlock(prompt: ChangeKind.settings.prompt)
             }
             if let preferences, !personal.isEmpty { try Self.write(personal, to: preferences) }
             var message = "Imported from \(file == "-" ? "the input" : file):\n" + (plan.lines + personal.map(Self.personalLine)).map { "  " + $0 }.joined(separator: "\n")
