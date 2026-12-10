@@ -105,6 +105,11 @@ public final class FilterCore: @unchecked Sendable {
     var ownProcessID: Int32?
     /// What each blocklist and remote group lists, by its identifier.
     var listContents: [UUID: BlocklistContent] = [:]
+    /// The files the blocklists kept on this Mac were read from, as they were chosen, by list: kept for backups and
+    /// exports, and on disk by the filter.
+    var listFiles: [UUID: Data] = [:]
+    /// The lists kept on this Mac whose file changed since the filter last saved them.
+    var listFilesChanged: Set<UUID> = []
     /// Changes when what the blocklists list does, so the index is filed again (`rebuildBlocklistIndex`).
     var listGeneration = 0
     var indexedGeneration = 0
@@ -260,6 +265,8 @@ public final class FilterCore: @unchecked Sendable {
         public var library: RuleLibrary?
         public var ended: [EndedRule]?
         public var entryUse: [String: BlocklistEntryUse]?
+        /// The files of the blocklists kept on this Mac that changed, by list.
+        public var listFiles: [UUID: Data]?
     }
 
     public func takeChanges() -> Changes {
@@ -270,9 +277,12 @@ public final class FilterCore: @unchecked Sendable {
                 libraryChanged = false
                 endedChanged = false
                 entryUseChanged = false
+                listFilesChanged = []
             }
+            let files = listFiles.filter { listFilesChanged.contains($0.key) }
             return Changes(rules: rulesChanged ? rules.filter { !isSubscribed($0) } : nil, settings: settingsChanged ? settings : nil,
-                           library: libraryChanged ? library : nil, ended: endedChanged ? ended : nil, entryUse: entryUseChanged ? entryUse : nil)
+                           library: libraryChanged ? library : nil, ended: endedChanged ? ended : nil, entryUse: entryUseChanged ? entryUse : nil,
+                           listFiles: files.isEmpty ? nil : files)
         }
     }
 

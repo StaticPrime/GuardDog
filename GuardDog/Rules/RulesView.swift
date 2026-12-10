@@ -548,6 +548,20 @@ enum SubscriptionText {
         if subscription.lastError != nil { return "Failed" }
         return subscription.lastUpdated.map { $0.formatted(.relative(presentation: .named)) } ?? "Not yet"
     }
+
+    /// A blocklist's state: its subscription's, or, for one kept on this Mac, when its file was read.
+    static func status(_ list: Blocklist) -> (text: String, isProblem: Bool) {
+        guard let subscription = list.subscription else {
+            let read = list.imported.map { " · read \($0.formatted(.relative(presentation: .named)))" } ?? ""
+            return ("Kept on this Mac, from a file\(read)", false)
+        }
+        return status(subscription)
+    }
+
+    /// When a blocklist was last updated, briefly.
+    static func updated(_ list: Blocklist) -> String {
+        list.subscription.map(updated) ?? "From a file"
+    }
 }
 
 /// The sidebar's and the pages' symbols.

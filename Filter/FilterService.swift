@@ -44,9 +44,6 @@ final class FilterService: @unchecked Sendable {
         return URLSession(configuration: configuration, delegate: HTTPSOnly(), delegateQueue: nil)
     }()
     private var networks: NetworkWatcher?
-    /// The most a subscription's download may be.
-    private static let downloadLimit = 64 * 1024 * 1024
-
     /// How many closed connections a snapshot lists, at most.
     private static let closedKept = 2_000
     /// How many open connections are tracked, at most: one that never says it closed can't grow this forever.
@@ -145,11 +142,27 @@ final class FilterService: @unchecked Sendable {
 
     // MARK: Subscriptions
 
-    /// Reads the subscriptions' downloads kept from before, and files their entries.
+    /// Reads the subscriptions' downloads kept from before, and the files of the lists kept on this Mac, and files their
+    /// entries.
     private func loadSubscriptions() {
         workQueue.async { [self] in
             let library = core.currentLibrary
-            var targets = library.blocklists.map { SubscriptionTarget(id: $0.id, name: $0.name, url: $0.subscription.url, format: $0.format) }
+            var targets: [SubscriptionTarget] = []
+            for list in library.blocklists {
+                guard let subscription = list.subscription else {
+                    guard let data = store.subscriptionData(list.id) else {
+                        subscriptionsLog.error("\(list.name, privacy: .public)’s file is missing")
+                        continue
+                    }
+                    do {
+                        try core.blocklistFileLoaded(list.id, file: data)
+                    } catch {
+                        subscriptionsLog.error("\(list.name, privacy: .public)’s file couldn’t be read again: \(error.localizedDescription, privacy: .public)")
+                    }
+                    continue
+                }
+                targets.append(SubscriptionTarget(id: list.id, name: list.name, url: subscription.url, format: list.format))
+            }
             for group in library.groups where group.isRemote {
                 guard let subscription = group.subscription else { continue }
                 targets.append(SubscriptionTarget(id: group.id, name: group.name, url: subscription.url, format: nil))
@@ -196,7 +209,7 @@ final class FilterService: @unchecked Sendable {
             error.localizedDescription
         } else if status != 200 {
             "The server answered \(status) (\(HTTPURLResponse.localizedString(forStatusCode: status)))."
-        } else if (data?.count ?? 0) > Self.downloadLimit {
+        } else if (data?.count ?? 0) > Blocklist.sizeLimit {
             "The list is larger than GuardDog reads (64 MB)."
         } else {
             nil
@@ -736,6 +749,22 @@ final class FilterService: @unchecked Sendable {
             do { try store.save(library: library) } catch { rulesLog.error("The library couldn’t be saved: \(error.localizedDescription, privacy: .public)") }
             let kept = Set(library.blocklists.map(\.id) + library.groups.filter(\.isRemote).map(\.id))
             workQueue.async { self.store.removeSubscriptions(except: kept) }
+        }
+        if !erased, let files = changes.listFiles {
+            // The files of the lists kept on this Mac, after the library (on the same queue, so a list deleted since
+            // isn't written back).
+            workQueue.async {
+                let kept = Set(self.core.currentLibrary.blocklists.filter(\.isLocal).map(\.id))
+                for (id, data) in files where kept.contains(id) {
+                    do {
+                        try self.store.saveSubscription(id, data: data)
+                    } catch {
+                        self.subscriptionsLog.error("A blocklist’s file couldn’t be saved: \(error.localizedDescription, privacy: .public)")
+                    }
+                }
+            }
+        }
+        if !erased, changes.library != nil {
             // A list added or changed is downloaded at once (once the filter has been up a moment).
             if ticks >= 20 { downloadDue() }
         }

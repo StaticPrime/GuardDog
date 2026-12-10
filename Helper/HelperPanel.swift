@@ -30,6 +30,9 @@ struct HelperPanelView: View {
                         if !temporaryRules.isEmpty { temporary }
                     }
                     .padding(14)
+                    // The scroll bar floats over the rows rather than taking room beside them, so the rows keep their
+                    // width, and the panel its margins, as what it shows grows taller than it and shrinks back.
+                    .background(OverlayScrollBar())
                 }
                 .frame(maxHeight: Self.scrollHeight)
                 .fixedSize(horizontal: false, vertical: true)
@@ -135,6 +138,8 @@ struct HelperPanelView: View {
             .pickerStyle(.segmented)
             .labelsHidden()
             .disabled(!state.settings.filterSwitch.isOn(at: Date()) || state.activeProfile?.mode != nil)
+            // As wide as the rows, never wider: see `SegmentsFitRow`.
+            .background(SegmentsFitRow())
             Text(modeExplanation)
                 .font(.gd(11))
                 .foregroundStyle(Theme.textSecondary)
@@ -215,24 +220,44 @@ struct HelperPanelView: View {
     /// The last five minutes: sent above the line, received below, and the busiest apps.
     private var trafficSection: some View {
         VStack(alignment: .leading, spacing: 6) {
-            HStack(alignment: .firstTextBaseline) {
-                sectionTitle("Traffic in the Last 5 Minutes")
-                Spacer()
-                if model.preferences.panelRates.shows(sent: traffic.rate.sent, received: traffic.rate.received) {
-                    Text("↑ \(HelperTraffic.rateText(traffic.rate.sent))  ↓ \(HelperTraffic.rateText(traffic.rate.received))")
-                        .font(.gd(10.5).monospacedDigit())
-                        .foregroundStyle(Theme.textSecondary)
-                        .accessibilityLabel("Sending \(HelperTraffic.rateText(traffic.rate.sent)), receiving \(HelperTraffic.rateText(traffic.rate.received))")
-                }
+            // One line, whatever the rates: fast ones are set a size or two smaller (and, past that, cut short) rather
+            // than wrap, which would push everything below down a line, and back up, as they change each second.
+            ViewThatFits(in: .horizontal) {
+                trafficHeading(ratesSize: 10.5)
+                trafficHeading(ratesSize: 9.5)
+                trafficHeading(ratesSize: 8.5)
             }
-            TrafficChart(buckets: traffic.chart, interval: traffic.chartInterval, step: HelperTraffic.chartStep, compact: true, focus: chartFocus)
-                .frame(height: 64)
+            Self.trafficChart(traffic.chart, interval: traffic.chartInterval, focus: chartFocus)
                 .help("Click to show this time in the Monitor. ⌘ frames 30 seconds, ⌥ 50 seconds, ⌥⌘ all five minutes.")
                 .accessibilityAction(named: "Show in the Monitor") { helper.showInMonitor(traffic.chartInterval) }
             ForEach(traffic.topApps, id: \.identity.key) { entry in
                 TopAppRow(identity: entry.identity, bytes: entry.bytes) { helper.denyForAWhile(entry.identity) }
             }
         }
+    }
+
+    /// The traffic section's title, with how fast data is going out and coming in beside it while data flows.
+    private func trafficHeading(ratesSize: CGFloat) -> some View {
+        HStack(alignment: .firstTextBaseline) {
+            sectionTitle("Traffic in the Last 5 Minutes")
+                .lineLimit(1)
+                .layoutPriority(1)
+            Spacer()
+            if model.preferences.panelRates.shows(sent: traffic.rate.sent, received: traffic.rate.received) {
+                Text("↑ \(HelperTraffic.rateText(traffic.rate.sent))  ↓ \(HelperTraffic.rateText(traffic.rate.received))")
+                    .font(.gd(ratesSize).monospacedDigit())
+                    .foregroundStyle(Theme.textSecondary)
+                    .lineLimit(1)
+                    .accessibilityLabel("Sending \(HelperTraffic.rateText(traffic.rate.sent)), receiving \(HelperTraffic.rateText(traffic.rate.received))")
+            }
+        }
+    }
+
+    /// The chart of the last five minutes, with a line and its time on every minute that keep their places as the five
+    /// minutes slide by.
+    static func trafficChart(_ buckets: [ChartBucket], interval: DateInterval, focus: ChartFocus?) -> some View {
+        TrafficChart(buckets: buckets, interval: interval, step: HelperTraffic.chartStep, compact: true, focus: focus, labelEvery: 60)
+            .frame(height: 64)
     }
 
     /// The chart's frame around the pointer: ten seconds, or longer with ⌘ and ⌥ held. Clicking shows that time in
@@ -543,6 +568,89 @@ private struct PanelButton: View {
         }
         .controlSize(.small)
         .accessibilityLabel(badge > 0 ? "\(title), \(badge) to review" : title)
+    }
+}
+
+/// Keeps the scroll bar of the scroll view it's in floating over the content, as it does with a trackpad, whatever
+/// System Settings ▸ Appearance says about showing scroll bars. With a mouse connected, or scroll bars shown always,
+/// macOS puts the bar beside the content instead, taking its width from the content whenever the content is too tall
+/// to show whole: the panel's rows would narrow and their right margin widen each time what the panel shows grew past
+/// its height, and widen back as it shrank.
+private struct OverlayScrollBar: NSViewRepresentable {
+    func makeNSView(context: Context) -> OverlayScrollBarView { OverlayScrollBarView() }
+    func updateNSView(_ view: OverlayScrollBarView, context: Context) { view.keepOverlay() }
+}
+
+/// Puts its scroll view's bar over the content, and back over it whenever macOS or SwiftUI puts it beside the content
+/// again (a mouse plugged in, the setting changed). It draws nothing and takes no clicks.
+private final class OverlayScrollBarView: NSView {
+    private weak var watched: NSScrollView?
+    private var watching: NSKeyValueObservation?
+
+    override func viewDidMoveToWindow() {
+        super.viewDidMoveToWindow()
+        keepOverlay()
+    }
+
+    override func hitTest(_ point: NSPoint) -> NSView? { nil }
+
+    func keepOverlay() {
+        guard let scroll = enclosingScrollView else { return }
+        if scroll.scrollerStyle != .overlay { scroll.scrollerStyle = .overlay }
+        guard watched !== scroll else { return }
+        watched = scroll
+        watching = scroll.observe(\.scrollerStyle) { scroll, _ in
+            MainActor.assumeIsolated {
+                if scroll.scrollerStyle != .overlay { scroll.scrollerStyle = .overlay }
+            }
+        }
+    }
+}
+
+/// Lets the segmented control it's behind (the mode switch) take the width of the panel's rows. Its labels' full width
+/// is a point and a half more than the rows have, and AppKit holds a control to its labels' width more firmly than to
+/// the width SwiftUI gives it: now and then, as AppKit settled the panel's layout (opening, closing, changing size),
+/// the switch took its labels' width and every row widened with it, moving the right margin and rewrapping the text
+/// below, until a later layout narrowed it again. The switch draws its labels whole at the rows' width.
+private struct SegmentsFitRow: NSViewRepresentable {
+    func makeNSView(context: Context) -> SegmentsFitRowView { SegmentsFitRowView() }
+    func updateNSView(_ view: SegmentsFitRowView, context: Context) { view.letControlNarrow() }
+}
+
+/// Finds the segmented control it sits behind and lets it be narrower than its labels' full width. It draws nothing and
+/// takes no clicks.
+private final class SegmentsFitRowView: NSView {
+    private weak var control: NSSegmentedControl?
+
+    override func viewDidMoveToWindow() {
+        super.viewDidMoveToWindow()
+        letControlNarrow()
+    }
+
+    override func layout() {
+        super.layout()
+        letControlNarrow()
+    }
+
+    override func hitTest(_ point: NSPoint) -> NSView? { nil }
+
+    func letControlNarrow() {
+        guard let window, let control = control?.window === window ? control : find(in: window) else { return }
+        self.control = control
+        guard control.contentCompressionResistancePriority(for: .horizontal) > .defaultLow else { return }
+        control.setContentCompressionResistancePriority(.defaultLow, for: .horizontal)
+        control.superview?.needsLayout = true
+    }
+
+    /// The segmented control over this view's middle (SwiftUI puts it beside this view, not around it).
+    private func find(in window: NSWindow) -> NSSegmentedControl? {
+        guard let root = window.contentView, bounds.width > 0 else { return nil }
+        let middle = convert(NSPoint(x: bounds.midX, y: bounds.midY), to: nil)
+        func search(_ view: NSView) -> NSSegmentedControl? {
+            if let control = view as? NSSegmentedControl, control.convert(control.bounds, to: nil).contains(middle) { return control }
+            return view.subviews.lazy.compactMap(search).first
+        }
+        return search(root)
     }
 }
 

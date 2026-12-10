@@ -185,40 +185,122 @@ extension FilterCore {
 
     // MARK: Blocklists
 
-    /// Adds a blocklist, or changes one: its name, form, address, interval and whether it's on.
+    /// Adds a blocklist, or changes one: its name, form, address, interval and whether it's on. A list kept on this Mac
+    /// (no subscription) keeps its entries, read again from its file when its form changed.
     public func saveBlocklist(_ list: Blocklist) throws {
         try lock.withLock {
+            guard var subscription = list.subscription else { return try saveLocalList(list, file: nil) }
             let name = list.name.trimmingCharacters(in: .whitespaces)
             guard !name.isEmpty else { throw FilterCoreError.invalid("A blocklist needs a name.") }
-            guard Subscription.isValid(list.subscription.url) else { throw FilterCoreError.invalid("A blocklist needs an https address.") }
+            guard Subscription.isValid(subscription.url) else { throw FilterCoreError.invalid("A blocklist needs an https address.") }
             var list = list
             list.name = name
+            list.imported = nil
             if let index = library.blocklists.firstIndex(where: { $0.id == list.id }) {
                 let old = library.blocklists[index]
+                guard let oldSubscription = old.subscription else {
+                    throw FilterCoreError.invalid("A blocklist kept on this Mac can’t be downloaded from an address: add the address as a list of its own.")
+                }
                 list.created = old.created
                 list.entryCount = old.entryCount
-                if list.subscription.url == old.subscription.url, list.format == old.format {
-                    list.subscription.lastChecked = old.subscription.lastChecked
-                    list.subscription.lastUpdated = old.subscription.lastUpdated
-                    list.subscription.lastError = old.subscription.lastError
+                if subscription.url == oldSubscription.url, list.format == old.format {
+                    subscription.lastChecked = oldSubscription.lastChecked
+                    subscription.lastUpdated = oldSubscription.lastUpdated
+                    subscription.lastError = oldSubscription.lastError
                 } else {
-                    list.subscription.lastChecked = nil
-                    list.subscription.lastUpdated = nil
-                    list.subscription.lastError = nil
+                    subscription.lastChecked = nil
+                    subscription.lastUpdated = nil
+                    subscription.lastError = nil
                 }
+                list.subscription = subscription
                 library.blocklists[index] = list
                 if old.isEnabled != list.isEnabled { listGeneration += 1 }
             } else {
-                guard library.blocklists.count + library.groups.count(where: \.isRemote) < BlocklistIndex.maximumSources else {
-                    throw FilterCoreError.invalid("GuardDog keeps up to \(BlocklistIndex.maximumSources) blocklists and subscribed groups.")
-                }
-                list.subscription.lastChecked = nil
-                list.subscription.lastUpdated = nil
-                list.subscription.lastError = nil
+                try checkRoomForAList()
+                subscription.lastChecked = nil
+                subscription.lastUpdated = nil
+                subscription.lastError = nil
+                list.subscription = subscription
                 list.entryCount = 0
                 library.blocklists.append(list)
             }
             libraryDidChange()
+        }
+    }
+
+    /// Adds a blocklist kept on this Mac, its entries read from a file's content, or puts a file's entries in place of
+    /// such a list's: its name, form and whether it's on change with it. Throws when nothing in the file can be read.
+    public func saveBlocklistFile(_ list: Blocklist, file: Data) throws {
+        try lock.withLock { try saveLocalList(list, file: file) }
+    }
+
+    /// (Locked.) A list kept on this Mac, added or changed. `file` nil keeps its entries (read again when its form
+    /// changed).
+    private func saveLocalList(_ list: Blocklist, file: Data?) throws {
+        let name = list.name.trimmingCharacters(in: .whitespaces)
+        guard !name.isEmpty else { throw FilterCoreError.invalid("A blocklist needs a name.") }
+        let old = library.blocklist(list.id)
+        if let old, !old.isLocal {
+            throw FilterCoreError.invalid("A blocklist downloaded from an address can’t take a file’s entries: add the file as a list of its own.")
+        }
+        if old == nil { try checkRoomForAList() }
+        guard let data = file ?? listFiles[list.id] else { throw FilterCoreError.invalid("A blocklist kept on this Mac needs a file of entries.") }
+        guard data.count <= Blocklist.sizeLimit else { throw FilterCoreError.invalid("The file is larger than GuardDog reads (64 MB).") }
+        let content: BlocklistContent
+        if file == nil, let old, old.format == list.format, let kept = listContents[list.id] {
+            content = kept
+        } else {
+            do {
+                content = try BlocklistParser.parse(data, format: list.format)
+            } catch {
+                throw FilterCoreError.invalid(error.localizedDescription)
+            }
+        }
+        var list = list
+        list.name = name
+        list.subscription = nil
+        list.catalogID = nil
+        list.created = old?.created ?? list.created
+        list.entryCount = content.count
+        list.imported = file == nil ? old?.imported ?? clock() : clock()
+        if let index = library.blocklists.firstIndex(where: { $0.id == list.id }) {
+            library.blocklists[index] = list
+        } else {
+            library.blocklists.append(list)
+        }
+        if file != nil || old?.format != list.format || old?.isEnabled != list.isEnabled { listGeneration += 1 }
+        listContents[list.id] = content
+        if file != nil {
+            listFiles[list.id] = data
+            listFilesChanged.insert(list.id)
+        }
+        libraryDidChange()
+    }
+
+    /// (Locked.) Throws when another blocklist wouldn't fit with the lists and subscribed groups there are.
+    private func checkRoomForAList() throws {
+        guard library.blocklists.count + library.groups.count(where: \.isRemote) < BlocklistIndex.maximumSources else {
+            throw FilterCoreError.invalid("GuardDog keeps up to \(BlocklistIndex.maximumSources) blocklists and subscribed groups.")
+        }
+    }
+
+    /// A list kept on this Mac, its file read again when the filter starts: nothing about it changes but what it lists.
+    /// Throws when the file can't be read.
+    public func blocklistFileLoaded(_ id: UUID, file: Data) throws {
+        try lock.withLock {
+            guard let list = library.blocklist(id), list.isLocal else { return }
+            listContents[id] = try BlocklistParser.parse(file, format: list.format)
+            listFiles[id] = file
+            listGeneration += 1
+        }
+    }
+
+    /// What a blocklist lists, for exporting it: its entries and, for a list kept on this Mac, its file. nil for a list
+    /// there isn't, or one not downloaded yet.
+    public func blocklistFile(_ id: UUID) -> BlocklistFile? {
+        lock.withLock {
+            guard library.blocklist(id) != nil, let content = listContents[id] else { return nil }
+            return BlocklistFile(content: content, file: listFiles[id])
         }
     }
 
@@ -227,6 +309,8 @@ extension FilterCore {
             guard library.blocklists.contains(where: { $0.id == id }) else { return }
             library.blocklists.removeAll { $0.id == id }
             if listContents.removeValue(forKey: id) != nil { listGeneration += 1 }
+            listFiles.removeValue(forKey: id)
+            listFilesChanged.remove(id)
             libraryDidChange()
         }
     }
@@ -298,8 +382,9 @@ extension FilterCore {
             let now = clock()
             defer { forcedUpdates = [] }
             var due: [SubscriptionTarget] = []
-            for list in library.blocklists where list.isEnabled && (forcedUpdates.contains(list.id) || list.subscription.isDue(at: now)) {
-                due.append(SubscriptionTarget(id: list.id, name: list.name, url: list.subscription.url, format: list.format))
+            for list in library.blocklists where list.isEnabled {
+                guard let subscription = list.subscription, forcedUpdates.contains(list.id) || subscription.isDue(at: now) else { continue }
+                due.append(SubscriptionTarget(id: list.id, name: list.name, url: subscription.url, format: list.format))
             }
             for group in library.groups where group.isRemote && group.isEnabled {
                 guard let subscription = group.subscription, forcedUpdates.contains(group.id) || subscription.isDue(at: now) else { continue }
@@ -312,7 +397,7 @@ extension FilterCore {
     /// Update Now: these subscriptions (or, empty, every one) are downloaded at once.
     public func requestUpdate(_ ids: [UUID]) {
         lock.withLock {
-            let all = library.blocklists.map(\.id) + library.groups.filter(\.isRemote).map(\.id)
+            let all = library.blocklists.filter { !$0.isLocal }.map(\.id) + library.groups.filter(\.isRemote).map(\.id)
             forcedUpdates.formUnion(ids.isEmpty ? all : ids.filter(all.contains))
         }
     }
@@ -322,10 +407,10 @@ extension FilterCore {
         lock.withLock {
             install(id, content: content, marksNew: settings.advanced.marksSubscribedRulesForReview)
             var entries = 0, ruleCount = 0, name = ""
-            if let index = library.blocklists.firstIndex(where: { $0.id == id }) {
-                library.blocklists[index].subscription.lastChecked = now
-                library.blocklists[index].subscription.lastUpdated = now
-                library.blocklists[index].subscription.lastError = nil
+            if let index = library.blocklists.firstIndex(where: { $0.id == id && !$0.isLocal }) {
+                library.blocklists[index].subscription?.lastChecked = now
+                library.blocklists[index].subscription?.lastUpdated = now
+                library.blocklists[index].subscription?.lastError = nil
                 entries = listContents[id]?.count ?? 0
                 library.blocklists[index].entryCount = entries
                 name = library.blocklists[index].name
@@ -349,7 +434,7 @@ extension FilterCore {
     /// lists.
     public func subscriptionLoaded(_ id: UUID, content: SubscriptionContent) {
         lock.withLock {
-            guard library.blocklist(id) != nil || library.group(id)?.isRemote == true else { return }
+            guard library.blocklist(id).map({ !$0.isLocal }) == true || library.group(id)?.isRemote == true else { return }
             install(id, content: content)
         }
     }
@@ -389,9 +474,9 @@ extension FilterCore {
     public func subscriptionFailed(_ id: UUID, reason: String, at now: Date) {
         lock.withLock {
             var name = ""
-            if let index = library.blocklists.firstIndex(where: { $0.id == id }) {
-                library.blocklists[index].subscription.lastChecked = now
-                library.blocklists[index].subscription.lastError = reason
+            if let index = library.blocklists.firstIndex(where: { $0.id == id && !$0.isLocal }) {
+                library.blocklists[index].subscription?.lastChecked = now
+                library.blocklists[index].subscription?.lastError = reason
                 name = library.blocklists[index].name
             } else if let index = library.groups.firstIndex(where: { $0.id == id }) {
                 library.groups[index].subscription?.lastChecked = now
@@ -563,7 +648,9 @@ extension FilterCore {
     /// Everything to back up: this Mac's rules, the library and the settings.
     public func backup(appVersion: String) -> FilterBackup {
         lock.withLock {
-            FilterBackup(created: clock(), appVersion: appVersion, rules: rules.filter { !isSubscribed($0) }, library: library, settings: settings)
+            let files = library.blocklists.filter(\.isLocal).compactMap { list in listFiles[list.id].map { (list.id.uuidString, $0) } }
+            return FilterBackup(created: clock(), appVersion: appVersion, rules: rules.filter { !isSubscribed($0) }, library: library, settings: settings,
+                                listFiles: files.isEmpty ? nil : Dictionary(files, uniquingKeysWith: { first, _ in first }))
         }
     }
 
@@ -584,7 +671,20 @@ extension FilterCore {
             settings = newSettings
             let joiningGroups = FactoryGroups.rulesJoining(backup.rules, added: addedGroups, hadFactoryGroups: hadFactoryGroups, now: now)
             rules = backup.rules + joiningGroups + FactoryRules.rulesJoining(backup.rules + joiningGroups, now: now)
-            listContents = listContents.filter { id, _ in library.blocklist(id) != nil }
+            listContents = listContents.filter { id, _ in library.blocklist(id).map { !$0.isLocal } ?? false }
+            // The lists kept on this Mac come with their files; one whose file is missing or unreadable lists nothing.
+            listFiles = [:]
+            for index in library.blocklists.indices where library.blocklists[index].isLocal {
+                let list = library.blocklists[index]
+                guard let file = backup.listFiles?[list.id.uuidString], let content = try? BlocklistParser.parse(file, format: list.format) else {
+                    library.blocklists[index].entryCount = 0
+                    continue
+                }
+                listContents[list.id] = content
+                listFiles[list.id] = file
+                library.blocklists[index].entryCount = content.count
+            }
+            listFilesChanged = Set(listFiles.keys)
             listGeneration += 1
             ended = []
             endedChanged = true

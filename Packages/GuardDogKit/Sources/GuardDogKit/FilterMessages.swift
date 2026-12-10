@@ -180,7 +180,12 @@ public enum FilterRequest: Codable, Sendable, Equatable {
     /// Deletes a group and its rules.
     case deleteGroup(UUID)
     case saveBlocklist(Blocklist)
+    /// Adds a blocklist kept on this Mac, its entries read from a file's content, or puts a file's entries in place of
+    /// such a list's.
+    case saveBlocklistFile(Blocklist, Data)
     case deleteBlocklist(UUID)
+    /// What a blocklist lists, and for one kept on this Mac its file, for exporting it.
+    case blocklistFile(UUID)
     /// Downloads these subscriptions (blocklists and remote groups) now; empty for every one.
     case updateSubscriptions([UUID])
     /// Blocklist entries, a page at a time.
@@ -246,6 +251,8 @@ public enum FilterResponse: Codable, Sendable, Equatable {
     case summary(ActivitySummary)
     case library(RuleLibrary)
     case blocklistEntries(BlocklistEntryPage)
+    /// nil: there's no such list, or it isn't downloaded yet.
+    case blocklistFile(BlocklistFile?)
     case endedRules([EndedRule])
     case backup(FilterBackup)
     case backups([BackupInfo])

@@ -21,10 +21,13 @@ struct LibraryBlocklistItem: Codable, Equatable, Sendable {
     /// automatic, hosts, domains, addresses, adblock or json.
     var format: String
     var entryCount: Int
-    var subscription: LibrarySubscriptionInfo
+    /// Where it's downloaded from; none for a list kept on this Mac, from a file.
+    var subscription: LibrarySubscriptionInfo?
     /// The catalog list it was added from.
     var catalogID: String?
     var created: Date
+    /// A list kept on this Mac: when its entries were last read from a file.
+    var imported: Date?
 }
 
 /// What `blocklists list` writes with --json.
@@ -132,7 +135,8 @@ struct LibraryCheckReport: Codable, Equatable, Sendable {
 enum LibraryBlocklists {
     static func item(_ list: Blocklist) -> LibraryBlocklistItem {
         LibraryBlocklistItem(id: list.id, name: list.name, isEnabled: list.isEnabled, format: list.format.rawValue, entryCount: list.entryCount,
-                             subscription: LibraryTool.subscriptionInfo(list.subscription), catalogID: list.catalogID, created: list.created)
+                             subscription: list.subscription.map(LibraryTool.subscriptionInfo), catalogID: list.catalogID, created: list.created,
+                             imported: list.imported)
     }
 
     /// The lists named by words, as `LibraryTool.several` finds them.
@@ -384,10 +388,10 @@ enum LibraryBlocklists {
         }
         var changes: [String] = []
         if edited.name != original.name { changes.append("it’s named “\(edited.name)” now") }
-        if edited.subscription.url != original.subscription.url { changes.append("it comes from \(edited.subscription.url.absoluteString) now") }
+        if let url = edited.subscription?.url, url != original.subscription?.url { changes.append("it comes from \(url.absoluteString) now") }
         if edited.format != original.format { changes.append("it’s read as \(edited.format.title.lowercased())") }
-        if edited.subscription.interval != original.subscription.interval {
-            changes.append("it’s updated \(edited.subscription.interval.title.lowercased())")
+        if let interval = edited.subscription?.interval, interval != original.subscription?.interval {
+            changes.append("it’s updated \(interval.title.lowercased())")
         }
         let value = LibraryBlocklistChange(changed: true, blocklist: item(edited))
         if context.isDryRun {
@@ -396,7 +400,7 @@ enum LibraryBlocklists {
         }
         try await filter.perform(.saveBlocklist(edited))
         var text = "Changed “\(original.name)”: \(CommandLineTool.list(changes))."
-        if edited.subscription.url != original.subscription.url || edited.format != original.format {
+        if !edited.isLocal, edited.subscription?.url != original.subscription?.url || edited.format != original.format {
             text += " GuardDog’s network filter downloads it again now."
         }
         context.output.show(value, text)
@@ -488,7 +492,8 @@ extension ToolCommands {
             let table = TextTable([.init("On"), .init("Name"), .init("Entries", .right), .init("Format"), .init("Updated"), .init("ID")],
                                   rows: lists.map { list in
                 [list.isEnabled ? "on" : "off", list.name, CommandLineTool.number(list.entryCount), list.format.title,
-                 LibraryTool.updated(list.subscription, now: context.now, timeZone: context.timeZone), ToolLookup.shortID(list.id)]
+                 list.subscription.map { LibraryTool.updated($0, now: context.now, timeZone: context.timeZone) } ?? "From a file",
+                 ToolLookup.shortID(list.id)]
             })
             var lines = [table.render(style: style) { _, column, text in
                 switch column {
@@ -498,7 +503,7 @@ extension ToolCommands {
                 }
             }]
             for list in lists {
-                guard let error = list.subscription.lastError else { continue }
+                guard let error = list.subscription?.lastError else { continue }
                 lines.append(style.red("“\(list.name)” couldn’t be updated: \(error)"))
             }
             var summary = "\(CommandLineTool.count(entriesOn, "entry", "entries")) from the lists that are on."
@@ -535,12 +540,16 @@ extension ToolCommands {
 
         private func text(_ list: Blocklist, context: CommandContext) -> String {
             let style = context.output.style
-            let subscription = list.subscription
-            var rows = [("Blocklist", style.bold(list.name)), ("State", list.isEnabled ? style.green("On") : "Off"),
-                        ("Address", subscription.url.absoluteString), ("Format", list.format.title),
-                        ("Entries", CommandLineTool.number(list.entryCount)), ("Updates", subscription.interval.title)]
-            let status = LibraryTool.status(subscription, now: context.now, timeZone: context.timeZone)
-            rows.append(("Updated", subscription.lastError == nil ? status : style.red(status)))
+            var rows = [("Blocklist", style.bold(list.name)), ("State", list.isEnabled ? style.green("On") : "Off")]
+            if let subscription = list.subscription {
+                rows += [("Address", subscription.url.absoluteString), ("Format", list.format.title),
+                         ("Entries", CommandLineTool.number(list.entryCount)), ("Updates", subscription.interval.title)]
+                let status = LibraryTool.status(subscription, now: context.now, timeZone: context.timeZone)
+                rows.append(("Updated", subscription.lastError == nil ? status : style.red(status)))
+            } else {
+                rows += [("Kept", "On this Mac, from a file"), ("Format", list.format.title), ("Entries", CommandLineTool.number(list.entryCount))]
+                if let imported = list.imported { rows.append(("Read", LibraryTool.ago(imported, now: context.now, timeZone: context.timeZone))) }
+            }
             if let id = list.catalogID, let entry = (try? LibraryBlocklists.catalog(context))?.first(where: { $0.id == id }) {
                 rows.append(("From", "GuardDog’s catalog (\(entry.category)): by \(entry.maintainer), \(entry.license)"))
                 if let homepage = entry.homepage { rows.append(("About", homepage.absoluteString)) }
@@ -585,7 +594,7 @@ extension ToolCommands {
             let library = try await context.filter().library()
             let lists = catalog.filter { categories.contains($0.category) }
             let items = lists.map { entry in
-                let added = library.blocklists.first { $0.catalogID == entry.id || $0.subscription.url == entry.url }
+                let added = library.blocklists.first { $0.catalogID == entry.id || $0.subscription?.url == entry.url }
                 return LibraryCatalogItem(id: entry.id, name: entry.name, maintainer: entry.maintainer, category: entry.category,
                                           description: entry.description, format: entry.format.rawValue, approxEntries: entry.approxEntries,
                                           url: entry.url, license: entry.license, licenseURL: entry.licenseURL, homepage: entry.homepage,
@@ -698,14 +707,14 @@ extension ToolCommands {
                 case let .existing(list):
                     if !already.contains(list) { already.append(list) }
                 case let .catalog(entry):
-                    if let existing = lists.first(where: { $0.catalogID == entry.id || $0.subscription.url == entry.url }) {
+                    if let existing = lists.first(where: { $0.catalogID == entry.id || $0.subscription?.url == entry.url }) {
                         if !already.contains(existing) && !added.contains(existing) { already.append(existing) }
                         continue
                     }
                     added.append(Blocklist(name: entry.name, catalogID: entry.id, format: entry.format,
                                            subscription: Subscription(url: entry.url, interval: interval), created: context.now))
                 case let .address(url):
-                    if let existing = lists.first(where: { $0.subscription.url == url }) {
+                    if let existing = lists.first(where: { $0.subscription?.url == url }) {
                         if !already.contains(existing) && !added.contains(existing) { already.append(existing) }
                         continue
                     }
@@ -850,11 +859,14 @@ extension ToolCommands {
             if original.catalogID != nil, url != nil || format != nil {
                 throw CommandLineError(.misuse, "“\(original.name)” comes from GuardDog’s catalog, so it keeps its address and form.")
             }
+            if original.isLocal, url != nil || interval != nil {
+                throw CommandLineError(.misuse, "“\(original.name)” is kept on this Mac, from a file, so it has no address to download from.")
+            }
             var edited = original
             if let name { edited.name = name }
-            if let url { edited.subscription.url = url }
+            if let url { edited.subscription?.url = url }
             if let format { edited.format = format }
-            if let interval { edited.subscription.interval = interval }
+            if let interval { edited.subscription?.interval = interval }
             try await LibraryBlocklists.save(edited, from: original, library: library, context: context, filter: filter)
         }
     }
@@ -982,9 +994,9 @@ extension ToolCommands {
                         + " in lists that are off, or in no list now."
                 }
                 if !search.isEmpty || onlyOff || onlyUsed { return "No entries match." }
-                if let list = library.blocklist(source), list.subscription.lastUpdated == nil {
+                if let list = library.blocklist(source), let subscription = list.subscription, subscription.lastUpdated == nil {
                     return "“\(list.name)” isn’t downloaded yet: "
-                        + (list.subscription.lastError ?? "GuardDog’s network filter downloads the list in a moment.")
+                        + (subscription.lastError ?? "GuardDog’s network filter downloads the list in a moment.")
                 }
                 if source == nil, !library.blocklists.contains(where: \.isEnabled), !library.groups.contains(where: { $0.isRemote && $0.isEnabled }) {
                     return "No blocklist is on."

@@ -925,7 +925,7 @@ private struct OrganizeInspector: View {
             PropertyRow(label: "Lists on", value: "\(on.count) of \(library.blocklists.count)")
             PropertyRow(label: "Entries", value: on.reduce(0) { $0 + $1.entryCount }.formatted())
             PropertyRow(label: "Turned off", value: library.disabledEntries.count.formatted())
-            let failing = library.blocklists.filter { $0.subscription.lastError != nil }.count
+            let failing = library.blocklists.filter { $0.subscription?.lastError != nil }.count
             if failing > 0 { PropertyRow(label: "Failing", value: "\(failing)", tint: Theme.danger) }
         }
         InspectorCard(title: "Rule groups") {

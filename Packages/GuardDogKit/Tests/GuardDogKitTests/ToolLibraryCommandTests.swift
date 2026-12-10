@@ -724,8 +724,8 @@ struct ToolLibraryBlocklistTests {
         #expect(json.blocklists.map(\.name) == ["Example Ad Servers", "Example Threat Addresses"])
         #expect(json.blocklists.map(\.format) == ["domains", "addresses"])
         #expect(json.blocklists.map(\.entryCount) == [5, 3])
-        #expect(json.blocklists[0].subscription.url == SampleTraffic.adListURL)
-        #expect(json.blocklists[1].subscription.every == "hourly")
+        #expect(json.blocklists[0].subscription?.url == SampleTraffic.adListURL)
+        #expect(json.blocklists[1].subscription?.every == "hourly")
         #expect(json.entriesOn == 8)
         #expect(json.entriesTurnedOff == 1)
     }
@@ -791,7 +791,7 @@ struct ToolLibraryBlocklistTests {
         #expect(console.error.contains("GuardDog’s blocklist catalog comes inside GuardDog.app"))
         #expect(await GuardDogTool.run(["blocklists", "add", "phishing-army"], environment: environment) == 1)
         #expect(await GuardDogTool.run(["blocklists", "add", "https://example.com/hosts.txt"], environment: environment) == 0)
-        #expect(sample.library.blocklists.contains { $0.subscription.url.absoluteString == "https://example.com/hosts.txt" })
+        #expect(sample.library.blocklists.contains { $0.subscription?.url.absoluteString == "https://example.com/hosts.txt" })
     }
 
     @Test("blocklists add adds catalog lists by name or ID, and others by address")
@@ -803,7 +803,7 @@ struct ToolLibraryBlocklistTests {
                 + "“guarddog blocklists” shows how it went.\n")
         let oisd = try #require(sample.library.blocklists.first { $0.catalogID == "oisd-small" })
         #expect(oisd.name == "OISD Small")
-        #expect(oisd.subscription.interval == .weekly)
+        #expect(oisd.subscription?.interval == .weekly)
         #expect(oisd.format == .domains)
         // A name in pieces is one name; a list added already is left as it is.
         let again = try await ToolHarness.run("blocklists add OISD Small --json", sample: sample).decoded(LibraryBlocklistAdded.self)
@@ -818,7 +818,7 @@ struct ToolLibraryBlocklistTests {
         let mine = try #require(sample.library.blocklists.first { $0.name == "Mine" })
         #expect(mine.format == .hosts)
         #expect(mine.catalogID == nil)
-        #expect(mine.subscription.interval == .hourly)
+        #expect(mine.subscription?.interval == .hourly)
         let unnamed = try await ToolHarness.run("blocklists add https://example.com/lists/ads.txt --json", sample: sample)
             .decoded(LibraryBlocklistAdded.self)
         #expect(unnamed.added.map(\.name) == ["ads"])
@@ -914,11 +914,11 @@ struct ToolLibraryBlocklistTests {
         let sample = SampleChannel()
         let weekly = await ToolHarness.run("blocklists edit 'Example Ad Servers' --every weekly", sample: sample)
         #expect(weekly.output == "Changed “Example Ad Servers”: it’s updated every week.\n")
-        #expect(sample.library.blocklist(SampleTraffic.adListID)?.subscription.interval == .weekly)
+        #expect(sample.library.blocklist(SampleTraffic.adListID)?.subscription?.interval == .weekly)
         let moved = await ToolHarness.run("blocklists edit 'Example Ad Servers' --url https://lists.example.net/other.txt", sample: sample)
         #expect(moved.output == "Changed “Example Ad Servers”: it comes from https://lists.example.net/other.txt now. "
                 + "GuardDog’s network filter downloads it again now.\n")
-        #expect(sample.library.blocklist(SampleTraffic.adListID)?.subscription.lastError != nil)
+        #expect(sample.library.blocklist(SampleTraffic.adListID)?.subscription?.lastError != nil)
         #expect(await ToolHarness.run("blocklists edit 'Example Ad Servers'", sample: sample).status == 2)
         #expect(await ToolHarness.run("blocklists edit 'Example Ad Servers' --every weekly", sample: sample).output
                 == "Nothing to change: “Example Ad Servers” is already so.\n")

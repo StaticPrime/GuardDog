@@ -417,6 +417,8 @@ final class MainWindowController: NSWindowController, NSWindowDelegate, NSToolba
     @objc func importRules(_ sender: Any?) { actions.importRules() }
     /// File ▸ Import from Another Firewall: another firewall's backup of its rules, blocklists and settings.
     @objc func importFromAnotherFirewall(_ sender: Any?) { actions.importFromAnotherFirewall() }
+    @objc func importBlocklists(_ sender: Any?) { actions.importBlocklists() }
+    @objc func exportBlocklists(_ sender: Any?) { actions.exportBlocklists() }
     @objc func exportRules(_ sender: Any?) {
         let chosen = app.monitor.sidebar.listsRules ? Array(app.monitor.ruleSelection) : []
         actions.exportRules(chosen)
@@ -747,8 +749,11 @@ final class MainWindowController: NSWindowController, NSWindowDelegate, NSToolba
             // While a profile sets the mode, it's the profile's to change.
             return running && app.state.activeProfile?.mode == nil
         case #selector(newRule(_:)), #selector(toggleFilter(_:)), #selector(filterOffForAWhile(_:)), #selector(importRules(_:)),
-             #selector(importFromAnotherFirewall(_:)), #selector(backUp(_:)), #selector(restoreBackup(_:)), #selector(activateProfileItem(_:)):
+             #selector(importFromAnotherFirewall(_:)), #selector(backUp(_:)), #selector(restoreBackup(_:)), #selector(activateProfileItem(_:)),
+             #selector(importBlocklists(_:)):
             return running
+        case #selector(exportBlocklists(_:)):
+            return running && !app.state.library.blocklists.isEmpty
         case #selector(exportRules(_:)):
             return running && !app.state.rules.isEmpty
         case #selector(showProfiles(_:)), #selector(showBlocklists(_:)), #selector(showNetworks(_:)), #selector(showCleanUp(_:)):

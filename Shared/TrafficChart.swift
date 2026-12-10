@@ -7,6 +7,8 @@ import SwiftUI
 /// how many were denied, in red. Hovering shows a bar's figures; dragging across the bars chooses a range, when
 /// `range` is given; with `focus`, a frame around the pointer that clicking opens. With `showsRates`, the bars are data
 /// per second rather than data; `marker` draws a line at a time (where From Now starts), the time before it dimmed.
+/// With `labelEvery`, a line and its time on every whole multiple of that many seconds, each time shown only while it
+/// fits inside the chart.
 struct TrafficChart: View {
     let buckets: [ChartBucket]
     let interval: DateInterval
@@ -17,11 +19,18 @@ struct TrafficChart: View {
     var focus: ChartFocus?
     var showsRates = false
     var marker: Date?
+    /// Lines and times on every whole multiple of this many seconds (60: every minute), in place of the ones the chart
+    /// would choose. Its own choice changes as the time shown slides by (a time on each minute, then, as the start falls
+    /// on a minute, a single one), and a time near the right edge hangs past the chart into the margin beside it; these
+    /// keep their places, and a time shows once all of it fits.
+    var labelEvery: TimeInterval?
 
     @State private var hovered: ChartBucket?
     @State private var dragging: (start: Date, end: Date)?
     /// Where the pointer is, for the focus frame.
     @State private var pointer: Date?
+    /// How wide the chart is, for the time labels that have to fit in it.
+    @State private var width: CGFloat = 0
 
     var body: some View {
         Chart {
@@ -66,9 +75,18 @@ struct TrafficChart: View {
         .chartXScale(domain: interval.start...interval.end)
         .chartYScale(domain: yDomain)
         .chartXAxis {
-            AxisMarks(values: .automatic(desiredCount: compact ? 3 : 6)) { _ in
-                AxisGridLine().foregroundStyle(Theme.divider)
-                AxisValueLabel(format: xFormat).font(.gd(10)).foregroundStyle(Theme.textTertiary)
+            if let labelEvery {
+                AxisMarks(values: times(every: labelEvery)) { value in
+                    AxisGridLine().foregroundStyle(Theme.divider)
+                    if let time = value.as(Date.self), labelFits(time) {
+                        AxisValueLabel(format: xFormat).font(.gd(10)).foregroundStyle(Theme.textTertiary)
+                    }
+                }
+            } else {
+                AxisMarks(values: .automatic(desiredCount: compact ? 3 : 6)) { _ in
+                    AxisGridLine().foregroundStyle(Theme.divider)
+                    AxisValueLabel(format: xFormat).font(.gd(10)).foregroundStyle(Theme.textTertiary)
+                }
             }
         }
         .chartYAxis {
@@ -134,6 +152,7 @@ struct TrafficChart: View {
         .accessibilityLabel(accessibilitySummary)
         .accessibilityChartDescriptor(TrafficChartDescriptor(buckets: buckets, interval: interval, step: step, showsDenied: showsDenied,
                                                              showsRates: showsRates, summary: accessibilitySummary))
+        .onGeometryChange(for: CGFloat.self) { $0.size.width } action: { width = $0 }
     }
 
     private var shownRange: DateInterval? {
@@ -151,6 +170,23 @@ struct TrafficChart: View {
     /// A bar's height: its bytes, or its bytes a second.
     private func amount(_ bytes: UInt64) -> Double {
         showsRates && step > 0 ? Double(bytes) / step : Double(bytes)
+    }
+
+    /// Every whole multiple of `step` seconds in the time shown.
+    private func times(every step: TimeInterval) -> [Date] {
+        guard step > 0 else { return [] }
+        let first = (interval.start.timeIntervalSince1970 / step).rounded(.up) * step
+        return stride(from: first, through: interval.end.timeIntervalSince1970, by: step).map { Date(timeIntervalSince1970: $0) }
+    }
+
+    /// Whether a time's label, which starts just right of its line, ends inside the chart (whose bars span its width,
+    /// with no labels beside them).
+    private func labelFits(_ time: Date) -> Bool {
+        guard width > 0, interval.duration > 0 else { return false }
+        let x = time.timeIntervalSince(interval.start) / interval.duration * width
+        let label = (time.formatted(xFormat) as NSString).size(withAttributes: [.font: NSFont.systemFont(ofSize: 10)]).width
+        // The gap between the line and its label, and a little room to spare.
+        return x + label + 8 <= width
     }
 
     private var xFormat: Date.FormatStyle {

@@ -69,7 +69,7 @@ enum RuleToggleState: Equatable {
             "\(Self.count(allowed, "allowed"))\(denied > 0 ? ", \(Self.count(denied, "denied", lead: false))" : "")"
                 + "\(unset > 0 ? ", \(Self.count(unset, "with no rule", lead: false))" : ""). Rules for some of its hosts come before the app’s."
         case .waiting: "Waiting for an answer: an alert asks about its connections."
-        case .exempt: "Always allowed: macOS’s DNS lookups are never held or blocked, so every app can look up names."
+        case .exempt: "Always allowed: all that’s been seen here are macOS’s DNS lookups, which are never held or blocked, so every app can look up names."
         }
     }
 
@@ -110,13 +110,76 @@ enum RuleToggleState: Equatable {
 
 /// How the panel orders apps (and each app's hosts).
 enum MapPanelOrder: String, CaseIterable {
-    case traffic, name
+    /// What's busy now first, the one whose traffic began last at the top; then the rest, the most recently busy first
+    /// (`TrafficRank`).
+    case traffic
+    /// The most data sent and received in the time shown first.
+    case data
+    case name
 
     var title: String {
         switch self {
         case .traffic: "By Traffic"
+        case .data: "By Amount of Data"
         case .name: "By Name"
         }
+    }
+}
+
+/// Where a row goes By Traffic: whether it's busy now and since when, when it last was, and how much it sent and
+/// received in the time shown.
+struct TrafficRank: Equatable {
+    var busySince: Date?
+    var last: Date
+    var bytes: UInt64
+
+    /// Whether it comes before another (nil: they're alike). The rows busy now come first, the one whose traffic began
+    /// last at the top, so whatever starts sending or receiving goes to the top; one that keeps going keeps its place
+    /// rather than coming back up with each report of it. Then the rest, the most recently busy first.
+    func precedes(_ other: TrafficRank) -> Bool? {
+        switch (busySince, other.busySince) {
+        case let (mine?, theirs?) where mine != theirs: return mine > theirs
+        case (.some, nil): return true
+        case (nil, .some): return false
+        case (nil, nil) where last != other.last: return last > other.last
+        default: break
+        }
+        return bytes != other.bytes ? bytes > other.bytes : nil
+    }
+}
+
+/// Each row's rank By Traffic, keeping from one reload of the panel to the next when each row's present spell of
+/// traffic began.
+struct TrafficRanking {
+    /// How long a row counts as busy after its last traffic: longer than the filter takes to report a busy connection's
+    /// (every 5 seconds for one that began while no Monitor was open), so one that keeps going stays busy.
+    static let busyFor: TimeInterval = 6
+
+    private var since: [String: Date] = [:]
+    private var next: [String: Date] = [:]
+    private var now = Date()
+    private var live = true
+
+    /// Before ranking the rows. `live` is false while the history shows: nothing in it is busy now.
+    mutating func begin(now: Date, live: Bool) {
+        self.now = now
+        self.live = live
+        next = [:]
+    }
+
+    /// A row's rank, by its id; once a reload.
+    mutating func rank(_ id: String, last: Date, bytes: UInt64) -> TrafficRank {
+        var busySince: Date?
+        if live, now.timeIntervalSince(last) <= Self.busyFor {
+            busySince = since[id] ?? last
+            next[id] = busySince
+        }
+        return TrafficRank(busySince: busySince, last: last, bytes: bytes)
+    }
+
+    /// After ranking them: a row not busy this time begins a new spell the next time it is.
+    mutating func end() {
+        since = next
     }
 }
 
@@ -139,12 +202,14 @@ struct MacOSSummary {
     var programs: Int
     var sent: UInt64
     var received: UInt64
+    var lastActivity: Date
     var verdicts: VerdictTally
 
     init(_ apps: [AppSummary]) {
         programs = apps.count
         sent = apps.reduce(0) { $0 + $1.sent }
         received = apps.reduce(0) { $0 + $1.received }
+        lastActivity = apps.map(\.lastActivity).max() ?? .distantPast
         var verdicts = VerdictTally()
         for app in apps {
             verdicts.allowed += app.verdicts.allowed
@@ -247,6 +312,15 @@ final class MapPanelRow: NSObject {
         case let .app(summary): summary.verdicts
         case let .macOS(summary): summary.verdicts
         case let .host(host): host.verdicts
+        }
+    }
+
+    /// When it last sent or received anything, or made a connection.
+    var lastActivity: Date {
+        switch kind {
+        case let .app(summary): summary.lastActivity
+        case let .macOS(summary): summary.lastActivity
+        case let .host(host): host.lastActivity
         }
     }
 }
@@ -475,18 +549,25 @@ final class RuleStandings {
         return Ruling(exempt: false, match: match, listed: listed, entry: entry, facts: facts)
     }
 
-    /// A connection like each host's newest: from the live connections (one pass over them when there are many hosts to
-    /// work out), else made up from what's summed up about the host.
+    /// A connection like each host's, as the Monitor judges one (`MonitorModel.judged(_:own:lookup:)`): from the live
+    /// connections in one pass over them when there are many hosts to work out.
     private static func facts(for hosts: [HostSummary], monitor: MonitorModel) -> [String: FlowFacts] {
         var found: [String: FlowFacts] = [:]
         if hosts.count > 8 {
             let wanted = Set(hosts.map(\.id))
+            var own: [String: FlowFacts] = [:], lookups: [String: FlowFacts] = [:]
+            // Newest first: the first of each kind found is the one wanted.
             for flow in monitor.flows(for: TrafficScope()) {
                 let id = HostKey(flow.facts).id
-                if wanted.contains(id), found[id] == nil { found[id] = flow.facts }
+                guard wanted.contains(id) else { continue }
+                if FilterCore.isResolverLookup(flow.facts) {
+                    if lookups[id] == nil { lookups[id] = flow.facts }
+                } else if own[id] == nil {
+                    own[id] = flow.facts
+                }
             }
-            for host in hosts where found[host.id] == nil {
-                if let facts = madeUpFacts(for: host, monitor: monitor) { found[host.id] = facts }
+            for host in hosts {
+                if let facts = monitor.judged(host, own: own[host.id], lookup: lookups[host.id]) { found[host.id] = facts }
             }
         } else {
             for host in hosts {
@@ -494,16 +575,6 @@ final class RuleStandings {
             }
         }
         return found
-    }
-
-    /// A connection like the ones to a host, made up from what's summed up about them (as the Monitor makes one for a
-    /// host the history keeps).
-    private static func madeUpFacts(for host: HostSummary, monitor: MonitorModel) -> FlowFacts? {
-        guard let identity = monitor.identity(host.app) else { return nil }
-        let address = host.addresses.first ?? (IPAddress(host.name) != nil ? host.name : "0.0.0.0")
-        return FlowFacts(id: UUID(), started: host.lastActivity, direction: host.direction, transport: host.transports.first ?? .tcp,
-                         remote: NetworkEndpoint(address: address, port: host.ports.first ?? 0), local: nil,
-                         remoteHostname: IPAddress(host.name) == nil ? host.name : nil, app: identity, via: nil, pid: 0)
     }
 }
 

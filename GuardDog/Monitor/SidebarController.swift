@@ -308,18 +308,18 @@ final class SidebarController: NSViewController, NSOutlineViewDataSource, NSOutl
                                     failed ? "update failed" : nil].compactMap { $0 },
                            toolTip: group.subscription?.lastError.map { "Couldn’t update: \($0)" })
         case .blocklists:
-            let failing = library.blocklists.contains { $0.subscription.lastError != nil }
+            let failing = library.blocklists.contains { $0.subscription?.lastError != nil }
             cell.configure(title: "Blocklists", image: symbol(SidebarSymbols.blocklists), badge: 0, symbol: true,
                            dot: failing ? Theme.dangerNS : nil, spoken: failing ? failed : [])
         case let .blocklist(id):
             guard let list = library.blocklist(id) else { return }
-            let failed = list.subscription.lastError != nil
+            let failed = list.subscription?.lastError != nil
             cell.configure(title: list.name, image: symbol(SidebarSymbols.blocklist), badge: 0, symbol: true,
                            badgeText: failed ? "!" : (list.entryCount > 0 ? SidebarCell.compact(list.entryCount) : nil),
                            badgeColor: failed ? Theme.dangerNS : nil, dimmed: !list.isEnabled,
                            spoken: [list.entryCount > 0 ? SidebarCell.count(list.entryCount, "entry", "entries") : nil, list.isEnabled ? nil : "off",
                                     failed ? "update failed" : nil].compactMap { $0 },
-                           toolTip: list.subscription.lastError.map { "Couldn’t update: \($0)" })
+                           toolTip: list.subscription?.lastError.map { "Couldn’t update: \($0)" } ?? (list.isLocal ? "Kept on this Mac, from a file" : nil))
         case .profiles:
             cell.configure(title: "Profiles", image: symbol(SidebarSymbols.profiles), badge: 0, symbol: true,
                            badgeText: state.activeProfile?.name, badgeColor: Theme.successNS,

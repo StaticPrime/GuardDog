@@ -7,7 +7,9 @@ import SwiftUI
 /// `-GDSelfCheck YES`: checks GuardDog Helper with the sample traffic, printing `HELPERCHECK PASS` or `HELPERCHECK FAIL`
 /// for each check, then `HELPERCHECK DONE` and quits: the menu bar icon's styles and colors, Deny for 5 Minutes, the
 /// blocked apps' menus, the links into GuardDog's app (caught, never opened), the sound switch, the panel staying where
-/// it opens, the icon's menu and Check for Updates…, the update check, and the keyboard shortcuts. Sample runs keep preferences of their own, so the person's aren't touched.
+/// it opens, the icon's menu and Check for Updates…, the update check, the keyboard shortcuts, and the panel keeping its
+/// width and margins whatever it shows, its chart's times included. Sample runs keep preferences of their own, so the
+/// person's aren't touched.
 @MainActor
 enum HelperSelfCheck {
     private static var passed = 0
@@ -32,6 +34,8 @@ enum HelperSelfCheck {
         await checkHiddenIcon(helper)
         checkShortcuts(helper)
         checkUpdates(helper)
+        await checkSteadyWidth(helper)
+        checkChartLabels()
         ProcessInfo.processInfo.endActivity(activity)
         print("HELPERCHECK DONE \(passed) passed, \(failed) failed")
         fflush(stdout)
@@ -511,6 +515,231 @@ enum HelperSelfCheck {
         NSHostingView(rootView: HelperPanelView(state: helper.state, model: helper.model, traffic: helper.traffic, helper: helper)).fittingSize.height
     }
 
+    // MARK: The panel's width
+
+    /// The panel keeps its width, and the same margins on both sides of its rows, whatever it shows: rates slow and
+    /// fast, apps with long names blocked, every widget or none, all of it showing or too tall and scrolling, under the
+    /// icon and in its window; with a trackpad's scroll bar, which floats over the rows, and with a mouse's, which macOS
+    /// puts beside them. Whatever the rates, the traffic line stays on one line, so the rows below it stay put.
+    private static func checkSteadyWidth(_ helper: HelperDelegate) async {
+        let widgets = helper.model.preferences.panelWidgets
+        let scrollHeight = HelperPanelView.scrollHeight
+        // Bytes in half a second, sent and received: from hundreds of bytes a second to more than a gigabyte.
+        let rates: [(sent: UInt64, received: UInt64)] = [(1_000, 1_500), (1_665, 1_665), (200_000, 20_500_000),
+                                                         (532_667_000, 1_152_167_000), (761_000_000, 1_646_000_000),
+                                                         (1_650_000_000, 2_000_000_000)]
+        var layouts: [(name: String, layout: PanelLayout)] = []
+        for mouse in [false, true] {
+            useMouseScrollBars(mouse)
+            let bar = mouse ? ", a mouse's scroll bar" : ""
+            var heights: [String] = []
+            for rate in rates {
+                setRates(helper, sent: rate.sent, received: rate.received)
+                let layout = panelLayout(helper)
+                let shown = "↑ \(HelperTraffic.rateText(helper.traffic.rate.sent)) ↓ \(HelperTraffic.rateText(helper.traffic.rate.received))"
+                layouts.append((shown + bar, layout))
+                heights.append("\(shown): \(layout.height)")
+            }
+            let seen = Set(layouts.suffix(rates.count).map(\.layout.height))
+            check("the panel's traffic line stays on one line at any rate, so the rows below it stay put" + (mouse ? ", with a mouse's scroll bar" : ""),
+                  seen.count == 1 && seen.first.map { $0 > 0 } == true, heights.joined(separator: ", "))
+            let blocked = longNamedBlocked(helper)
+            layouts.append(("apps with long names blocked" + bar, panelLayout(helper)))
+            helper.model.preferences.panelWidgets = PanelWidgetLayout(PanelWidgetKind.allCases.map { PanelWidget($0, .wide) })
+            layouts.append(("every widget, wide" + bar, panelLayout(helper)))
+            helper.model.preferences.panelWidgets = PanelWidgetLayout(PanelWidgetKind.allCases.map { PanelWidget($0) })
+            layouts.append(("every widget, small" + bar, panelLayout(helper)))
+            helper.model.preferences.panelWidgets = PanelWidgetLayout([])
+            for identity in blocked { helper.model.forget(identity) }
+            HelperPanelView.scrollHeight = 2_000
+            layouts.append(("no widgets, all of it showing" + bar, panelLayout(helper)))
+            HelperPanelView.scrollHeight = scrollHeight
+            helper.model.preferences.panelWidgets = widgets
+            layouts.append(("in its window" + bar, panelLayout(helper, inWindow: true)))
+            // The panel itself, as the icon and the shortcut open it: measured while it shows, once it has settled (a
+            // panel that's put away lays out what it shows only as it opens again).
+            helper.showPanel()
+            if await waitFor(3, { helper.popoverPlacement != nil }) {
+                try? await Task.sleep(for: .milliseconds(400))
+                if let host = shownPanel() { layouts.append(("open under the icon" + bar, layout(of: host))) }
+            }
+            helper.closePanel()
+            _ = await waitFor(2) { !helper.isPanelShown }
+            helper.panelWindow.show()
+            try? await Task.sleep(for: .milliseconds(400))
+            if let host = helper.panelWindow.window?.contentView { layouts.append(("open in its window" + bar, layout(of: host))) }
+            helper.panelWindow.close()
+        }
+        useMouseScrollBars(false)
+        let summary = layouts.map { "\($0.name): \($0.layout)" }.joined(separator: "; ")
+        let widths = Set(layouts.map(\.layout.width))
+        check("the panel keeps one width whatever it shows", widths.count == 1 && widths.first.map { $0 >= 300 } == true, summary)
+        let rows = layouts.map(\.layout.rows)
+        let even = rows.allSatisfy { row in row.map { abs($0.lowerBound - (layouts[0].layout.width - $0.upperBound)) < 0.5 } ?? false }
+        check("…its rows keep their width and the same margin on both sides, scrolling or not, with a trackpad or a mouse",
+              Set(rows).count == 1 && even, summary)
+        let mode = modeSwitchFits(helper)
+        check("…and its mode switch takes its row's width rather than its labels' wider one, however AppKit settles the panel",
+              mode.fits, mode.detail)
+    }
+
+    /// Whether the mode switch gives way to its row's width. Its labels want a point and a half more than the rows have,
+    /// and AppKit, settling the panel's layout, keeps the switch to the width SwiftUI gives it only while it holds it to
+    /// that more firmly than to its labels' width; otherwise, now and then (as the panel opens, closes or changes size),
+    /// the switch widens to its labels' width and every row with it. The panels shown above catch that only some of the
+    /// time; this asks AppKit how firmly it holds each.
+    private static func modeSwitchFits(_ helper: HelperDelegate) -> (fits: Bool, detail: String) {
+        let host = NSHostingView(rootView: HelperPanelView(state: helper.state, model: helper.model, traffic: helper.traffic, helper: helper))
+        host.frame.size = host.fittingSize
+        let window = NSWindow(contentRect: host.frame, styleMask: [.borderless], backing: .buffered, defer: false)
+        window.contentView = host
+        host.layoutSubtreeIfNeeded()
+        func all(_ view: NSView) -> [NSView] { [view] + view.subviews.flatMap(all) }
+        guard let control = all(host).first(where: { $0 is NSSegmentedControl }), let row = control.superview else {
+            return (false, "no mode switch")
+        }
+        // The width SwiftUI gives the switch, and how firmly; and how firmly the switch keeps to its labels' width.
+        let given = row.constraints.first { $0.identifier == "NSView-Encapsulated-Layout-Width" }?.priority ?? NSLayoutConstraint.Priority(500)
+        let labels = control.contentCompressionResistancePriority(for: .horizontal)
+        return (labels < given, "its labels' \(control.intrinsicContentSize.width) points held at \(labels.rawValue), "
+                    + "its row's \(row.frame.width) at \(given.rawValue)")
+    }
+
+    /// The chart's times, as its five minutes slide by five seconds at a time: one on each minute that has room for it
+    /// (four or five), never hanging past the chart into the panel's margins.
+    private static func checkChartLabels() {
+        let start = Date(timeIntervalSince1970: (Date().timeIntervalSince1970 / 60).rounded(.down) * 60)
+        var outside: [String] = [], counts: [String] = []
+        for offset in stride(from: 0.0, to: 60, by: HelperTraffic.chartStep) {
+            let interval = DateInterval(start: start.addingTimeInterval(offset), duration: 300)
+            let buckets = stride(from: 0.0, to: 300, by: HelperTraffic.chartStep).map {
+                ChartBucket(start: interval.start.addingTimeInterval($0), counts: HistoryCounts(sent: 40_000, received: 90_000))
+            }
+            // As the panel lays it out: its rows' width, between margins.
+            let margin: CGFloat = 14, width: CGFloat = 312
+            let host = NSHostingView(rootView: HelperPanelView.trafficChart(buckets, interval: interval, focus: nil)
+                .frame(width: width).padding(.horizontal, margin).background(Color.white))
+            host.frame.size = host.fittingSize
+            let window = NSWindow(contentRect: host.frame, styleMask: [.borderless], backing: .buffered, defer: false)
+            window.contentView = host
+            window.appearance = NSAppearance(named: .aqua)
+            host.layoutSubtreeIfNeeded()
+            let labels = timeLabels(host, below: host.bounds.height - 14)
+            let name = "+\(Int(offset)) s"
+            counts.append("\(name): \(labels.count)")
+            if let first = labels.first, let last = labels.last, first.lowerBound < margin || last.upperBound > margin + width {
+                outside.append("\(name): \(first.lowerBound)…\(last.upperBound)")
+            }
+        }
+        check("the chart's times stay inside the panel's margins as its five minutes slide by", outside.isEmpty, outside.joined(separator: ", "))
+        check("…with one on each minute that has room, rather than now four, now one",
+              counts.allSatisfy { $0.hasSuffix(": 4") || $0.hasSuffix(": 5") }, counts.joined(separator: ", "))
+    }
+
+    /// Where the chart's time labels are drawn, across, from the rows below `top` (in points from the top): the runs of
+    /// columns with anything drawn in them, a label to each run.
+    private static func timeLabels(_ view: NSView, below top: CGFloat) -> [ClosedRange<CGFloat>] {
+        guard let rep = view.bitmapImageRepForCachingDisplay(in: view.bounds) else { return [] }
+        view.cacheDisplay(in: view.bounds, to: rep)
+        let scale = CGFloat(rep.pixelsWide) / max(1, view.bounds.width)
+        let drawn = (0..<rep.pixelsWide).map { x in
+            (Int(top * scale)..<rep.pixelsHigh).contains { y in
+                guard let color = rep.colorAt(x: x, y: y)?.usingColorSpace(.deviceRGB) else { return false }
+                return color.redComponent + color.greenComponent + color.blueComponent < 2.8
+            }
+        }
+        // Columns a few points apart belong to the same label ("3:27 PM" has spaces in it).
+        var labels: [ClosedRange<CGFloat>] = []
+        var run: (start: Int, end: Int)?
+        for (x, ink) in drawn.enumerated() where ink {
+            if let current = run, x - current.end <= Int(6 * scale) {
+                run = (current.start, x)
+            } else {
+                if let current = run { labels.append(CGFloat(current.start) / scale...CGFloat(current.end + 1) / scale) }
+                run = (x, x)
+            }
+        }
+        if let current = run { labels.append(CGFloat(current.start) / scale...CGFloat(current.end + 1) / scale) }
+        return labels
+    }
+
+    /// The panel's width, where its rows start and end across it (its mode control reaches both margins), and how tall
+    /// its rows are, scrolled or not.
+    private struct PanelLayout: Hashable, CustomStringConvertible {
+        var width: CGFloat = 0
+        var rows: ClosedRange<CGFloat>?
+        var height: CGFloat = 0
+
+        var description: String {
+            "\(Int(width)) wide, rows " + (rows.map { "\($0.lowerBound)…\($0.upperBound)" } ?? "not found")
+        }
+    }
+
+    /// The panel laid out as it shows under the icon (or in its window), in a window that's never shown.
+    private static func panelLayout(_ helper: HelperDelegate, inWindow: Bool = false) -> PanelLayout {
+        let host = NSHostingView(rootView: HelperPanelView(state: helper.state, model: helper.model, traffic: helper.traffic, helper: helper,
+                                                           inWindow: inWindow))
+        host.frame.size = host.fittingSize
+        let window = NSWindow(contentRect: host.frame, styleMask: [.borderless], backing: .buffered, defer: false)
+        window.contentView = host
+        host.layoutSubtreeIfNeeded()
+        return layout(of: host)
+    }
+
+    private static func layout(of host: NSView) -> PanelLayout {
+        func all(_ view: NSView) -> [NSView] { [view] + view.subviews.flatMap(all) }
+        let views = all(host)
+        var layout = PanelLayout(width: host.bounds.width)
+        if let mode = views.first(where: { $0 is NSSegmentedControl }) {
+            let frame = mode.convert(mode.bounds, to: host)
+            layout.rows = frame.minX...frame.maxX
+        }
+        if let scroll = views.first(where: { $0 is NSScrollView }) as? NSScrollView {
+            layout.height = scroll.documentView?.frame.height ?? 0
+        }
+        return layout
+    }
+
+    /// The panel's view as it shows under the icon.
+    private static func shownPanel() -> NSView? {
+        NSApp.windows.first { $0.isVisible && $0.contentView is NSHostingView<HelperPanelView> }?.contentView
+    }
+
+    /// Data sent and received just now: the rates the panel shows over its chart.
+    private static func setRates(_ helper: HelperDelegate, sent: UInt64, received: UInt64) {
+        // Whatever came before fades away first.
+        for _ in 0..<80 { helper.traffic.tick() }
+        helper.traffic.apply([.traffic(FlowTraffic(id: UUID(), received: received, sent: sent, at: Date()))])
+        helper.traffic.tick()
+    }
+
+    /// Apps with long names, blocked just now.
+    private static func longNamedBlocked(_ helper: HelperDelegate) -> [ProcessIdentity] {
+        (1...6).map { index in
+            let identity = ProcessIdentity(signingID: nil, teamID: nil, signer: .developerID,
+                                           path: "/Applications/An App With a Name Far Too Long for the Panel \(index).app/Contents/MacOS/App", cdhash: nil)
+            let facts = FlowFacts(id: UUID(), started: Date(), direction: .outgoing, transport: .tcp,
+                                  remote: NetworkEndpoint(address: "203.0.113.\(index)", port: 443), local: nil,
+                                  remoteHostname: "a-very-long-host-name-\(index).tracking.example.com", app: identity, via: nil, pid: 1)
+            helper.model.apply([.opened(facts, FlowVerdict(.denied, .rule, rule: UUID()))])
+            return identity
+        }
+    }
+
+    private static var mouseScrollBars = false
+
+    /// Scroll bars as macOS gives them with a mouse connected (or with Show scroll bars set to Always): beside the
+    /// content rather than over it. For this run only, NSScroller answers so when asked, and the app hears of it as it
+    /// does when a mouse is plugged in; the person's setting isn't touched.
+    private static func useMouseScrollBars(_ on: Bool) {
+        guard on != mouseScrollBars,
+              let preferred = class_getClassMethod(NSScroller.self, #selector(getter: NSScroller.preferredScrollerStyle)),
+              let beside = class_getClassMethod(NSScroller.self, #selector(getter: NSScroller.selfCheckLegacyStyle)) else { return }
+        method_exchangeImplementations(preferred, beside)
+        mouseScrollBars = on
+        NotificationCenter.default.post(name: NSScroller.preferredScrollerStyleDidChangeNotification, object: nil)
+    }
+
     // MARK: The icon sheet
 
     /// The menu bar icon's styles, in black and white and in color, as the filter asks, decides silently, flashes after a
@@ -542,6 +771,11 @@ enum HelperSelfCheck {
         host.layoutSubtreeIfNeeded()
         return host
     }
+}
+
+extension NSScroller {
+    /// What `preferredScrollerStyle` says with a mouse connected: swapped in by the self-check.
+    @objc fileprivate class var selfCheckLegacyStyle: NSScroller.Style { .legacy }
 }
 
 /// The icon sheet's grid: a row for each style, a column for each state.

@@ -37,8 +37,9 @@ extension CommandLineTool {
     /// What `blocklists update` downloads: the blocklists and subscribed rule groups named (blocklists first), or every
     /// one when none is.
     public static func subscriptions(named names: [String], in library: RuleLibrary, rules: [Rule]) throws -> [SubscriptionItem] {
-        let lists = library.blocklists.map {
-            SubscriptionItem(id: $0.id, name: $0.name, isEnabled: $0.isEnabled, subscription: $0.subscription, entryCount: $0.entryCount)
+        // (A list kept on this Mac, from a file, isn't downloaded.)
+        let lists = library.blocklists.compactMap { list in
+            list.subscription.map { SubscriptionItem(id: list.id, name: list.name, isEnabled: list.isEnabled, subscription: $0, entryCount: list.entryCount) }
         }
         let groups = library.groups.filter(\.isRemote).compactMap { group in
             group.subscription.map { subscription in

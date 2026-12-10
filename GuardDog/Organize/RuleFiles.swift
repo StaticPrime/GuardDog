@@ -53,7 +53,7 @@ extension RuleActions {
 
     /// Saves where the panel says. Rule files and backups describe people's programs and where they connect, so each is
     /// written for its owner alone (`OwnerOnlyFile`).
-    private func save(_ panel: NSSavePanel, failure: String = "The file couldn’t be saved.", _ write: @escaping (URL) throws -> Void) {
+    func save(_ panel: NSSavePanel, failure: String = "The file couldn’t be saved.", _ write: @escaping (URL) throws -> Void) {
         let done: (NSApplication.ModalResponse) -> Void = { [weak self] response in
             guard response == .OK, let url = panel.url else { return }
             self?.run(failure) { try write(url) }
@@ -61,7 +61,7 @@ extension RuleActions {
         if let window { panel.beginSheetModal(for: window, completionHandler: done) } else { done(panel.runModal()) }
     }
 
-    private func open(_ panel: NSOpenPanel, _ read: @escaping (URL) -> Void) {
+    func open(_ panel: NSOpenPanel, _ read: @escaping (URL) -> Void) {
         let done: (NSApplication.ModalResponse) -> Void = { response in
             guard response == .OK, let url = panel.url else { return }
             read(url)

@@ -246,9 +246,15 @@ extension SelfTest {
             let names = panel.rows.map { MapPanelText.name(of: $0, monitor: monitor) }
             return names.contains("macOS") && zip(names, names.dropFirst()).allSatisfy { $0.localizedStandardCompare($1) != .orderedDescending }
         }
+        panel.options.order = .data
+        let byData = await waitFor { zip(panel.rows, panel.rows.dropFirst()).allSatisfy { $0.sent + $0.received >= $1.sent + $1.received } }
         panel.options.order = .traffic
-        let byTraffic = await waitFor { zip(panel.rows, panel.rows.dropFirst()).allSatisfy { $0.sent + $0.received >= $1.sent + $1.received } }
-        check("…sorting among the apps: as “macOS” by name, by its programs’ traffic together by traffic", byName && byTraffic)
+        let byTraffic = await waitFor {
+            guard let macOS = panel.macOSRow else { return false }
+            return macOS.lastActivity == macOS.children.map(\.lastActivity).max()
+        }
+        check("…sorting among the apps: as “macOS” by name, by its programs’ data together by amount of data, and by the latest of their traffic by traffic",
+              byName && byData && byTraffic)
 
         // Open and closed, through reloads.
         panel.expand(macOS)

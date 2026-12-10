@@ -169,7 +169,7 @@ struct OrganizingTests {
         clock.advance(86_400)
         #expect(core.dueSubscriptions().count == 1)
         core.subscriptionFailed(id, reason: "The server didn’t answer.", at: clock.now)
-        #expect(core.currentLibrary.blocklist(id)?.subscription.lastError == "The server didn’t answer.")
+        #expect(core.currentLibrary.blocklist(id)?.subscription?.lastError == "The server didn’t answer.")
         #expect(core.dueSubscriptions().isEmpty)
         clock.advance(3_600)
         #expect(core.dueSubscriptions().count == 1)

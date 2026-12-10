@@ -121,7 +121,7 @@ public enum AdminLock {
             return isGlobal ? [.rules, .globalRules] : [.rules]
         case .restoreEnded, .forgetEnded:
             return [.rules]
-        case .saveGroup, .deleteGroup, .saveBlocklist, .deleteBlocklist, .setEntriesEnabled, .saveProfile, .deleteProfile:
+        case .saveGroup, .deleteGroup, .saveBlocklist, .saveBlocklistFile, .deleteBlocklist, .setEntriesEnabled, .saveProfile, .deleteProfile:
             return [.rules, .globalRules]
         case let .answer(answer):
             // Once makes no rule; any other answer does.

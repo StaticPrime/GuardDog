@@ -252,7 +252,7 @@ extension SelfTest {
             try? await app.actions.add([entry])
             let added = { state.library.blocklists.first { $0.catalogID == entry.id } }
             check("a catalog list is added with its address and form", await waitFor {
-                state.library.blocklists.count == before + 1 && added()?.subscription.url == entry.url && added()?.format == entry.format
+                state.library.blocklists.count == before + 1 && added()?.subscription?.url == entry.url && added()?.format == entry.format
             })
             if let added = added() { try? await state.deleteBlocklist(added.id) }
             check("and deleted", await waitFor { state.library.blocklists.count == before })

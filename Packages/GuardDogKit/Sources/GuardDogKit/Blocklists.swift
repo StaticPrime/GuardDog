@@ -49,6 +49,17 @@ extension AddressPattern {
     }
 }
 
+/// What a blocklist lists, for exporting it: its entries, and for a list kept on this Mac, the file they were read from.
+public struct BlocklistFile: Codable, Hashable, Sendable {
+    public var content: BlocklistContent
+    public var file: Data?
+
+    public init(content: BlocklistContent, file: Data? = nil) {
+        self.content = content
+        self.file = file
+    }
+}
+
 public enum BlocklistError: Error, LocalizedError, Equatable {
     case empty
     case notText
@@ -57,7 +68,7 @@ public enum BlocklistError: Error, LocalizedError, Equatable {
     public var errorDescription: String? {
         switch self {
         case .empty: "The list has no entries GuardDog can read."
-        case .notText: "The download isn’t a text list."
+        case .notText: "The list isn’t text."
         case let .unreadableJSON(reason): "The rule group couldn’t be read: \(reason)"
         }
     }

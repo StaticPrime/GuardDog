@@ -21,9 +21,12 @@ final class MapPanelController: NSObject, NSOutlineViewDataSource, NSOutlineView
     /// The rows that were dropped at the last reload, kept a while longer: the outline doesn't keep its items, and may
     /// still point at them until it has reloaded and the run loop has turned.
     private var retired: [MapPanelRow] = []
-    /// The rows' ids in order, each row's children after it: when it changes, the outline reloads; otherwise only the
-    /// rows on screen are drawn again.
-    private var shape: [String] = []
+    /// Each row's children's ids in order, and the apps' ("" for them): when only the order changed, the rows move to
+    /// their places; when rows came or went, the outline reloads; otherwise only the rows on screen are drawn again.
+    private var levels: [String: [String]] = [:]
+    /// By Traffic: when each row's traffic began, kept from one reload to the next, and each row's rank this reload.
+    private var ranking = TrafficRanking()
+    private var ranks: [String: TrafficRank] = [:]
     private var isSyncing = false
     private let standings = RuleStandings()
     private var lastSample = Date.distantPast
@@ -115,6 +118,7 @@ final class MapPanelController: NSObject, NSOutlineViewDataSource, NSOutlineView
         var appRows: [MapPanelRow] = []
         var programs: [(row: MapPanelRow, summary: AppSummary)] = []
         var hosts: [HostSummary] = []
+        rankByTraffic()
         for summary in sortedApps(monitor.apps) {
             let appRow = row("a:" + summary.id, .app(summary))
             appRow.parent = nil
@@ -171,13 +175,19 @@ final class MapPanelController: NSObject, NSOutlineViewDataSource, NSOutlineView
             let added = programs.filter { !programsBefore.contains($0) && !selected.contains($0) }
             if !added.isEmpty, programs.filter(programsBefore.contains).allSatisfy(selected.contains) { monitor.selections += added }
         }
-        let shape = Self.shape(listed)
-        if shape != self.shape {
-            self.shape = shape
+        let levels = Self.levels(listed)
+        if levels == self.levels {
+            refreshVisibleRows()
+        } else if Self.sameRows(levels, self.levels) {
+            // Only the order changed (By Traffic, something just got busy): the rows slide to their places.
+            move(listed, parent: nil, from: self.levels)
+            self.levels = levels
+            refreshVisibleRows()
+            select(monitor.selections, scroll: false)
+        } else {
+            self.levels = levels
             outlineView.reloadData()
             select(monitor.selections, scroll: scrollsToChoice)
-        } else {
-            refreshVisibleRows()
         }
         if monitor.sidebar != lastSidebar {
             // Focused on one app: its row opens (once it's listed).
@@ -194,15 +204,48 @@ final class MapPanelController: NSObject, NSOutlineViewDataSource, NSOutlineView
         flashNewDenials()
     }
 
-    /// The rows' ids, in order, each row's children's after it: the same shape means the same rows in the same places.
-    private static func shape(_ rows: [MapPanelRow]) -> [String] {
-        var shape: [String] = []
+    /// Each row's children's ids in order, and the apps' under "": the same levels mean the same rows in the same places.
+    private static func levels(_ rows: [MapPanelRow]) -> [String: [String]] {
+        var levels = ["": rows.map(\.id)]
         func walk(_ row: MapPanelRow) {
-            shape.append(row.id)
+            guard !row.children.isEmpty else { return }
+            levels[row.id] = row.children.map(\.id)
             row.children.forEach(walk)
         }
         rows.forEach(walk)
-        return shape
+        return levels
+    }
+
+    /// Whether two lists have the same rows under the same parents, whatever their order.
+    private static func sameRows(_ a: [String: [String]], _ b: [String: [String]]) -> Bool {
+        a.count == b.count && a.allSatisfy { key, ids in b[key].map { Set($0) == Set(ids) } == true }
+    }
+
+    /// Moves the rows the outline shows to their new places, animated, the open rows' children too: for a list whose
+    /// rows are the same but in another order. A closed row whose children moved has them read again, so they're in
+    /// their new order when it opens.
+    private func move(_ rows: [MapPanelRow], parent: MapPanelRow?, from old: [String: [String]]) {
+        var closed: [MapPanelRow] = []
+        func move(_ rows: [MapPanelRow], parent: MapPanelRow?) {
+            var current = old[parent?.id ?? ""] ?? []
+            for (index, row) in rows.enumerated() {
+                guard let from = current.firstIndex(of: row.id), from != index else { continue }
+                outlineView.moveItem(at: from, inParent: parent, to: index, inParent: parent)
+                current.remove(at: from)
+                current.insert(row.id, at: index)
+            }
+            for row in rows where !row.children.isEmpty {
+                if outlineView.isItemExpanded(row) {
+                    move(row.children, parent: row)
+                } else if old[row.id] != row.children.map(\.id) {
+                    closed.append(row)
+                }
+            }
+        }
+        outlineView.beginUpdates()
+        move(rows, parent: parent)
+        outlineView.endUpdates()
+        for row in closed { outlineView.reloadItem(row, reloadChildren: true) }
     }
 
     /// macOS's programs its control acts on: those a decision for the whole row covers in Details too
@@ -212,11 +255,51 @@ final class MapPanelController: NSObject, NSOutlineViewDataSource, NSOutlineView
         return macOS.children.filter { decided.contains($0.appKey) }
     }
 
-    /// Whether a row comes before another at the apps' level: the busiest first (or by name), as the apps are ordered.
+    /// Whether a row comes before another at the apps' level, as the apps are ordered.
     private func precedes(_ a: MapPanelRow, _ b: MapPanelRow) -> Bool {
-        if options.order == .traffic, a.sent + a.received != b.sent + b.received { return a.sent + a.received > b.sent + b.received }
-        let order = MapPanelText.name(of: a, monitor: monitor).localizedStandardCompare(MapPanelText.name(of: b, monitor: monitor))
-        return order == .orderedSame ? a.id < b.id : order == .orderedAscending
+        comesFirst(a.id, b.id, bytes: (a.sent + a.received, b.sent + b.received),
+                   names: (MapPanelText.name(of: a, monitor: monitor), MapPanelText.name(of: b, monitor: monitor)))
+    }
+
+    /// Whether a row comes before another, by their ids, in the order chosen: By Traffic (`TrafficRank`), by the data
+    /// they sent and received in the time shown, or by name; by name when they're alike.
+    private func comesFirst(_ a: String, _ b: String, bytes: (UInt64, UInt64), names: @autoclosure () -> (String, String)) -> Bool {
+        switch options.order {
+        case .traffic:
+            if let rankA = ranks[a], let rankB = ranks[b], let first = rankA.precedes(rankB) { return first }
+        case .data:
+            if bytes.0 != bytes.1 { return bytes.0 > bytes.1 }
+        case .name:
+            break
+        }
+        let (nameA, nameB) = names()
+        let order = nameA.localizedStandardCompare(nameB)
+        return order == .orderedSame ? a < b : order == .orderedAscending
+    }
+
+    /// Each app's, host's and macOS's row's rank By Traffic, for this reload (worked out once, before they're sorted).
+    private func rankByTraffic() {
+        ranks = [:]
+        guard options.order == .traffic else {
+            ranking = TrafficRanking()
+            return
+        }
+        ranking.begin(now: Date(), live: !monitor.showsHistory)
+        var programs: [AppSummary] = []
+        for summary in monitor.apps {
+            let id = "a:" + summary.id
+            ranks[id] = ranking.rank(id, last: summary.lastActivity, bytes: summary.sent + summary.received)
+            for host in summary.hosts {
+                let id = "h:" + host.id
+                ranks[id] = ranking.rank(id, last: host.lastActivity, bytes: host.sent + host.received)
+            }
+            if monitor.isUnderMacOS(summary.id) { programs.append(summary) }
+        }
+        if !programs.isEmpty {
+            let macOS = MacOSSummary(programs)
+            ranks[MapPanelRow.macOSID] = ranking.rank(MapPanelRow.macOSID, last: macOS.lastActivity, bytes: macOS.sent + macOS.received)
+        }
+        ranking.end()
     }
 
     /// What pressing an app's control does: allows what's denied or not decided, denies what's allowed. An app that's
@@ -230,17 +313,13 @@ final class MapPanelController: NSObject, NSOutlineViewDataSource, NSOutlineView
 
     private func sortedApps(_ apps: [AppSummary]) -> [AppSummary] {
         apps.sorted { a, b in
-            if options.order == .traffic, a.sent + a.received != b.sent + b.received { return a.sent + a.received > b.sent + b.received }
-            let order = a.identity.displayName.localizedStandardCompare(b.identity.displayName)
-            return order == .orderedSame ? a.id < b.id : order == .orderedAscending
+            comesFirst("a:" + a.id, "a:" + b.id, bytes: (a.sent + a.received, b.sent + b.received), names: (a.identity.displayName, b.identity.displayName))
         }
     }
 
     private func sortedHosts(_ hosts: [HostSummary]) -> [HostSummary] {
         hosts.sorted { a, b in
-            if options.order == .traffic, a.sent + a.received != b.sent + b.received { return a.sent + a.received > b.sent + b.received }
-            let order = a.name.localizedStandardCompare(b.name)
-            return order == .orderedSame ? a.id < b.id : order == .orderedAscending
+            comesFirst("h:" + a.id, "h:" + b.id, bytes: (a.sent + a.received, b.sent + b.received), names: (a.name, b.name))
         }
     }
 

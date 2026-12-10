@@ -85,7 +85,10 @@ extension SelfTest {
                 Set(row.children.compactMap(\.host?.id)) == Set(monitor.app(row.appKey)?.hosts.map(\.id) ?? [])
             }
         }, "\(panel.appRows.count) rows for \(monitor.apps.count) apps")
-        check("…the apps with the most traffic first", zip(panel.rows, panel.rows.dropFirst()).allSatisfy { $0.sent + $0.received >= $1.sent + $1.received })
+        panel.options.order = .data
+        check("…the apps with the most data first", await waitFor {
+            zip(panel.rows, panel.rows.dropFirst()).allSatisfy { $0.sent + $0.received >= $1.sent + $1.received }
+        })
         panel.options.order = .name
         check("…or by name", await waitFor {
             let names = panel.rows.map { MapPanelText.name(of: $0, monitor: monitor) }

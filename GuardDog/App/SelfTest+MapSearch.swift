@@ -313,7 +313,7 @@ extension SelfTest {
     // MARK: Helpers
 
     /// The Map view's panel's list.
-    private static func mapPanel(_ controller: MainWindowController) -> MapPanelController? {
+    static func mapPanel(_ controller: MainWindowController) -> MapPanelController? {
         func find(_ view: NSView) -> MapPanelOutlineView? {
             if let outline = view as? MapPanelOutlineView { return outline }
             return view.subviews.lazy.compactMap(find).first

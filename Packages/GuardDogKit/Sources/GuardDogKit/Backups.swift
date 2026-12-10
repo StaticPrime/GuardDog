@@ -11,11 +11,13 @@ public struct FilterBackup: Codable, Hashable, Sendable {
     public var rules: [Rule]
     public var library: RuleLibrary
     public var settings: FilterSettings
+    /// The files of the blocklists kept on this Mac, by list identifier: they can't be downloaded again.
+    public var listFiles: [String: Data]?
 
     public static let formatName = "guarddog-backup"
     public static let fileExtension = "guarddogbackup"
 
-    public init(created: Date, appVersion: String, rules: [Rule], library: RuleLibrary, settings: FilterSettings) {
+    public init(created: Date, appVersion: String, rules: [Rule], library: RuleLibrary, settings: FilterSettings, listFiles: [String: Data]? = nil) {
         format = Self.formatName
         version = 1
         self.created = created
@@ -23,6 +25,7 @@ public struct FilterBackup: Codable, Hashable, Sendable {
         self.rules = rules
         self.library = library
         self.settings = settings
+        self.listFiles = listFiles
     }
 
     public func encoded() throws -> Data { try RuleStore.encoder.encode(self) }
@@ -44,8 +47,8 @@ public struct FilterBackup: Codable, Hashable, Sendable {
             backup.library.groups[index].subscription?.lastUpdated = nil
         }
         for index in backup.library.blocklists.indices {
-            backup.library.blocklists[index].subscription.lastChecked = nil
-            backup.library.blocklists[index].subscription.lastUpdated = nil
+            backup.library.blocklists[index].subscription?.lastChecked = nil
+            backup.library.blocklists[index].subscription?.lastUpdated = nil
         }
         backup.library.currentNetworkID = nil
         return backup

@@ -277,8 +277,9 @@ public enum BlocklistFormat: String, Codable, Sendable, CaseIterable {
     }
 }
 
-/// A blocklist subscribed to: every name and address it lists is denied for every app, as a rule of normal priority
-/// would deny it.
+/// A blocklist: every name and address it lists is denied for every app, as a rule of normal priority would deny it.
+/// Either subscribed to at an address, and downloaded again as its interval says, or kept on this Mac, its entries read
+/// from a file the person chose (no subscription).
 public struct Blocklist: Codable, Hashable, Sendable, Identifiable {
     public var id: UUID
     public var name: String
@@ -286,13 +287,16 @@ public struct Blocklist: Codable, Hashable, Sendable, Identifiable {
     public var catalogID: String?
     public var format: BlocklistFormat
     public var isEnabled: Bool
-    public var subscription: Subscription
-    /// How many entries its last download held.
+    /// Where it's downloaded from; nil for a list kept on this Mac.
+    public var subscription: Subscription?
+    /// How many entries its last download (or its file) held.
     public var entryCount: Int
     public var created: Date
+    /// A list kept on this Mac: when its entries were last read from a file.
+    public var imported: Date?
 
     public init(id: UUID = UUID(), name: String, catalogID: String? = nil, format: BlocklistFormat = .automatic, isEnabled: Bool = true,
-                subscription: Subscription, entryCount: Int = 0, created: Date = Date()) {
+                subscription: Subscription?, entryCount: Int = 0, created: Date = Date(), imported: Date? = nil) {
         self.id = id
         self.name = name
         self.catalogID = catalogID
@@ -301,7 +305,14 @@ public struct Blocklist: Codable, Hashable, Sendable, Identifiable {
         self.subscription = subscription
         self.entryCount = entryCount
         self.created = created
+        self.imported = imported
     }
+
+    /// Whether it's kept on this Mac, from a file, rather than downloaded.
+    public var isLocal: Bool { subscription == nil }
+
+    /// The largest list GuardDog reads, downloaded or from a file: 64 MB.
+    public static let sizeLimit = 64 * 1024 * 1024
 }
 
 /// Everything that organizes the rules: profiles, networks, groups and blocklists. Kept by the filter in

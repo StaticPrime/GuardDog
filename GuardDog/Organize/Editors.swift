@@ -180,16 +180,16 @@ struct BlocklistEditorView: View {
         self.closer = closer
         original = list
         _name = State(initialValue: list.name)
-        _address = State(initialValue: list.subscription.url.absoluteString)
+        _address = State(initialValue: list.subscription?.url.absoluteString ?? "")
         _format = State(initialValue: list.format)
-        _interval = State(initialValue: list.subscription.interval)
+        _interval = State(initialValue: list.subscription?.interval ?? .daily)
     }
 
     private var fromCatalog: Bool { original.catalogID != nil }
 
     private var problem: String? {
         if name.trimmingCharacters(in: .whitespaces).isEmpty { return "Give the list a name." }
-        return subscriptionAddress(address).problem
+        return original.isLocal ? nil : subscriptionAddress(address).problem
     }
 
     var body: some View {
@@ -197,7 +197,9 @@ struct BlocklistEditorView: View {
             Form {
                 Section {
                     TextField("Name", text: $name, prompt: Text("My Blocklist"))
-                    if fromCatalog {
+                    if original.isLocal {
+                        LabeledContent("Entries") { Text(SubscriptionText.status(original).text).foregroundStyle(.secondary) }
+                    } else if fromCatalog {
                         LabeledContent("Address") { Text(address).font(.code(11.5)).textSelection(.enabled).lineLimit(2) }
                     } else {
                         TextField("Address", text: $address, prompt: Text(verbatim: "https://example.com/hosts.txt")).font(.code(12))
@@ -206,11 +208,13 @@ struct BlocklistEditorView: View {
                         ForEach(BlocklistFormat.allCases, id: \.self) { Text($0.title).tag($0) }
                     }
                     .disabled(fromCatalog)
-                    Picker("Update", selection: $interval) {
-                        ForEach(UpdateInterval.allCases, id: \.self) { Text($0.title).tag($0) }
+                    if !original.isLocal {
+                        Picker("Update", selection: $interval) {
+                            ForEach(UpdateInterval.allCases, id: \.self) { Text($0.title).tag($0) }
+                        }
                     }
                 } footer: {
-                    Text("GuardDog reads hosts files, lists of domains (a domain covers the names in it), lists of addresses and networks, the ||name^ lines of ad-blocking filters, and JSON rule groups. Automatic works out which from what the list holds. Every entry denies connections from every app, unless a more specific rule allows them.")
+                    Text((original.isLocal ? "The list is kept on this Mac and never downloaded: Replace Entries From File… on it reads another file. " : "") + "GuardDog reads hosts files, lists of domains (a domain covers the names in it), lists of addresses and networks, the ||name^ lines of ad-blocking filters, and JSON rule groups. Automatic works out which from what the list holds. Every entry denies connections from every app, unless a more specific rule allows them.")
                         .font(.gd(11.5)).foregroundStyle(.secondary)
                         .fixedSize(horizontal: false, vertical: true)
                 }
@@ -224,12 +228,14 @@ struct BlocklistEditorView: View {
     }
 
     private func save() {
-        guard let url = subscriptionAddress(address).url else { return }
         var list = original
         list.name = name.trimmingCharacters(in: .whitespaces)
         list.format = format
-        list.subscription.url = url
-        list.subscription.interval = interval
+        if !original.isLocal {
+            guard let url = subscriptionAddress(address).url else { return }
+            list.subscription?.url = url
+            list.subscription?.interval = interval
+        }
         let actions = actions
         saveFromSheet(closer, busy: $isBusy, failure: $failure) {
             try await actions.state.save(list)

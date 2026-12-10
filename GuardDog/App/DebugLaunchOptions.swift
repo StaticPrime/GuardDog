@@ -198,7 +198,8 @@ enum DebugLaunchOptions {
         if let text = defaults.string(forKey: "GDSelectRule"), let rule = app.state.rules.first(where: { $0.sentence.localizedCaseInsensitiveContains(text) }) {
             app.monitor.ruleSelection = [rule.id]
         }
-        // `-GDOpen catalog|subscribe|newGroup|newProfile|restore|import|migrate|multiEdit` opens that sheet.
+        // `-GDOpen catalog|subscribe|newGroup|newProfile|restore|import|migrate|multiEdit|importBlocklists|ownBlocklist` opens
+        // that sheet.
         switch defaults.string(forKey: "GDOpen") {
         case "catalog": app.actions.addBlocklists()
         case "subscribe": app.actions.subscribeToGroup()
@@ -210,6 +211,23 @@ enum DebugLaunchOptions {
             let file = FileManager.default.temporaryDirectory.appendingPathComponent("Backup.\(Migration.fileExtension)")
             try? SampleTraffic.otherFirewallBackup.write(to: file)
             app.actions.importFromAnotherFirewall(file)
+        case "importBlocklists":
+            // A blocklists file with the sample's own lists (added already), a list to download and one from a file.
+            let own = Data("# My own list\n0.0.0.0 ads.example.org\n0.0.0.0 tracker.example.org\n".utf8)
+            var items = app.state.library.blocklists.compactMap { list in
+                list.subscription.map { BlocklistExport.Item(name: list.name, format: list.format, address: $0.url, interval: $0.interval) }
+            }
+            items.append(BlocklistExport.Item(name: "Team Blocklist", format: .domains, address: URL(string: "https://lists.example.com/team.txt"),
+                                              interval: .weekly))
+            items.append(BlocklistExport.Item(name: "My Own List", format: .automatic, file: own))
+            items.append(BlocklistExport.Item(name: "Old List", format: .hosts, address: URL(string: "http://lists.example.com/old.txt")))
+            let file = FileManager.default.temporaryDirectory.appendingPathComponent("Lists.\(BlocklistExport.fileExtension)")
+            try? BlocklistExport(lists: items, turnedOff: ["tracker.example.net"]).encoded().write(to: file)
+            app.actions.importBlocklists(from: file)
+        case "ownBlocklist":
+            let file = FileManager.default.temporaryDirectory.appendingPathComponent("My Own List.txt")
+            try? Data("# My own list\n0.0.0.0 ads.example.org\n0.0.0.0 tracker.example.org\nnot a name!\n".utf8).write(to: file)
+            app.actions.importBlocklists(from: file)
         case "import":
             if let url = URL(string: "https://rules.example.com/team.lsrules"), let data = SampleTraffic.download(url) {
                 let file = FileManager.default.temporaryDirectory.appendingPathComponent("Team Rules.lsrules")

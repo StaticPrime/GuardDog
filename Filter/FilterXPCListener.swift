@@ -182,8 +182,12 @@ final class FilterClientSession: NSObject, FilterServiceXPC, @unchecked Sendable
             change(reply, "Group deleted") { try core.deleteGroup(id) }
         case let .saveBlocklist(list):
             change(reply, "Blocklist saved") { try core.saveBlocklist(list) }
+        case let .saveBlocklistFile(list, file):
+            change(reply, "Blocklist saved from a file (\(file.count) bytes)") { try core.saveBlocklistFile(list, file: file) }
         case let .deleteBlocklist(id):
             change(reply, "Blocklist deleted") { core.deleteBlocklist(id) }
+        case let .blocklistFile(id):
+            reply(XPCCodec.encode(FilterResponse.blocklistFile(core.blocklistFile(id))))
         case let .updateSubscriptions(ids):
             FilterService.shared.updateNow(ids)
             reply(XPCCodec.encode(FilterResponse.ok))

@@ -78,6 +78,7 @@ enum SelfTest {
         await checkCues(app, controller)
         // After the alert: a profile that denies silently decides the alerts waiting.
         await checkOrganizing(app, controller)
+        await checkBlocklistFiles(app, controller)
         await checkRuleList(app, controller)
         await checkDNS(delegate, app, controller)
         await checkWidgets(app)
@@ -90,6 +91,8 @@ enum SelfTest {
         await checkMapPanel(app, controller)
         await checkMapSearch(app, controller)
         await checkMacOSGroup(app, controller)
+        await checkLookups(app, controller)
+        await checkMapOrder(app, controller)
         await checkUpdateLink(delegate, app, controller)
         await checkCheckForUpdates(controller)
         await checkUninstall(app)

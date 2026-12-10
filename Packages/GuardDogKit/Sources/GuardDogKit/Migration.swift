@@ -427,7 +427,8 @@ public struct Migration: Sendable, Equatable {
     /// The same list: the same catalog entry, or the same address (a GitHub mirror of a file is the file).
     static func sameList(_ a: Blocklist, _ b: Blocklist) -> Bool {
         if let one = a.catalogID, let other = b.catalogID, one == other { return true }
-        return SubscriptionAddress.canonical(a.subscription.url) == SubscriptionAddress.canonical(b.subscription.url)
+        guard let one = a.subscription?.url, let other = b.subscription?.url else { return false }
+        return SubscriptionAddress.canonical(one) == SubscriptionAddress.canonical(other)
     }
 }
 

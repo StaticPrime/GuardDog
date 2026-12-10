@@ -820,21 +820,41 @@ final class MonitorModel {
         return mark == nil ? ledger.flows.count : ledger.flows(since: mark).count
     }
 
-    /// A connection like the ones to a host: its newest live one, or one made up from what the history keeps. What its
-    /// rules are worked out for.
+    /// A connection like the ones to a host: what its rules are worked out for. See `judged(_:own:lookup:)`.
     func facts(for host: HostSummary) -> FlowFacts? {
-        if let live = ledger.flows.values.filter({ HostKey($0.facts).id == host.id }).max(by: { $0.facts.started < $1.facts.started }) {
-            return live.facts
+        var own: FlowFacts?, lookup: FlowFacts?
+        for flow in ledger.flows.values where HostKey(flow.facts).id == host.id {
+            if FilterCore.isResolverLookup(flow.facts) {
+                if lookup.map({ flow.facts.started > $0.started }) ?? true { lookup = flow.facts }
+            } else if own.map({ flow.facts.started > $0.started }) ?? true {
+                own = flow.facts
+            }
         }
-        return madeUpFacts(for: host)
+        return judged(host, own: own, lookup: lookup)
     }
 
-    /// A connection like the ones to a host, made up from what's summed up about them.
-    private func madeUpFacts(for host: HostSummary) -> FlowFacts? {
+    /// What a host is judged by, from its newest live connection of its own and the newest of the DNS lookups macOS made
+    /// for it (which are listed with it, as they're for its name): the app's own connection, or, with none open, one
+    /// made up from what's summed up about the host when it made any. Only when the lookups are all there is is it judged
+    /// by one, which the filter always allows: otherwise a lookup made after a long-lived connection opened would show
+    /// the whole host as always allowed, whatever its rules say.
+    func judged(_ host: HostSummary, own: FlowFacts?, lookup: FlowFacts?) -> FlowFacts? {
+        if let own { return own }
+        if let lookup, !host.ports.contains(where: { !Self.lookupPorts.contains($0) }) { return lookup }
+        return madeUpFacts(for: host) ?? lookup
+    }
+
+    /// The ports macOS's DNS lookups go to (`FilterCore.isResolverLookup`).
+    private static let lookupPorts: Set<UInt16> = [53, 853]
+
+    /// A connection like the ones to a host, made up from what's summed up about them: to a port the app's own
+    /// connections used rather than that of the lookups made for it.
+    func madeUpFacts(for host: HostSummary) -> FlowFacts? {
         guard let identity = identities[host.app] else { return nil }
         let address = host.addresses.first ?? (IPAddress(host.name) != nil ? host.name : "0.0.0.0")
+        let port = host.ports.first { !Self.lookupPorts.contains($0) } ?? host.ports.first ?? 0
         return FlowFacts(id: UUID(), started: host.lastActivity, direction: host.direction, transport: host.transports.first ?? .tcp,
-                         remote: NetworkEndpoint(address: address, port: host.ports.first ?? 0), local: nil,
+                         remote: NetworkEndpoint(address: address, port: port), local: nil,
                          remoteHostname: IPAddress(host.name) == nil ? host.name : nil, app: identity, via: nil, pid: 0)
     }
 

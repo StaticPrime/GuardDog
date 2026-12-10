@@ -27,7 +27,7 @@ struct BlocklistsView: View {
             name = list.name
             entries = list.entryCount
             format = list.format.title
-            updated = SubscriptionText.updated(list.subscription)
+            updated = SubscriptionText.updated(list)
         }
     }
 
@@ -47,6 +47,14 @@ struct BlocklistsView: View {
                 if !lists.isEmpty {
                     BarButton(title: "Update All", symbol: "arrow.clockwise", help: "Download every list again now") {
                         app.actions.updateNow(lists.map(\.id))
+                    }
+                }
+                BarButton(title: "Import…", symbol: "square.and.arrow.down", help: "Add the lists in a blocklists file, or make a list from a file of your own") {
+                    app.actions.importBlocklists()
+                }
+                if !lists.isEmpty {
+                    BarButton(title: "Export…", symbol: "square.and.arrow.up", help: "Save every list to a file, to bring them to another Mac or share them") {
+                        app.actions.exportBlocklists()
                     }
                 }
                 BarButton(title: "Add Lists…", symbol: "plus", help: "Choose blocklists to use", isProminent: true) { app.actions.addBlocklists() }
@@ -98,8 +106,8 @@ struct BlocklistsView: View {
                 .width(min: 80, ideal: 130)
             TableColumn("Updated", value: \.updated) { row in
                 Text(row.updated)
-                    .foregroundStyle(row.list.subscription.lastError == nil ? Theme.textSecondary : Theme.danger)
-                    .help(row.list.subscription.lastError ?? row.list.subscription.interval.title)
+                    .foregroundStyle(row.list.subscription?.lastError == nil ? Theme.textSecondary : Theme.danger)
+                    .help(row.list.subscription.map { $0.lastError ?? $0.interval.title } ?? SubscriptionText.status(row.list).text)
                     .lineLimit(1)
             }
             .width(min: 70, ideal: 110)
@@ -107,14 +115,24 @@ struct BlocklistsView: View {
             ForEach(rows) { TableRow($0) }
         }
         .contextMenu(forSelectionType: UUID.self) { ids in
-            if let list = ids.first.flatMap(state.library.blocklist) {
+            let chosen = state.library.blocklists.filter { ids.contains($0.id) }
+            if chosen.count == 1, let list = chosen.first {
                 Button("Show Entries") { app.monitor.sidebar = .blocklist(list.id) }
                 Button("Edit…") { app.actions.edit(list) }
-                Button("Update Now") { app.actions.updateNow([list.id]) }
+                if list.isLocal {
+                    Button("Replace Entries From File…") { app.actions.replaceEntries(of: list) }
+                } else {
+                    Button("Update Now") { app.actions.updateNow([list.id]) }
+                }
                 Divider()
                 Button(list.isEnabled ? "Turn Off" : "Turn On") { app.actions.setEnabled(list, !list.isEnabled) }
                 Divider()
+                Button("Export…") { app.actions.exportBlocklists([list.id]) }
+                Button("Export Entries…") { app.actions.exportEntries(of: list) }
+                Divider()
                 Button("Remove…") { app.actions.delete(list) }
+            } else if chosen.count > 1 {
+                Button("Export \(chosen.count) Lists…") { app.actions.exportBlocklists(chosen.map(\.id)) }
             }
         } primaryAction: { ids in
             if let id = ids.first { app.monitor.sidebar = .blocklist(id) }
@@ -155,7 +173,16 @@ struct BlocklistEntriesView: View {
         VStack(spacing: 0) {
             if showsHeader, let list {
                 PageHeader(title: list.name, count: list.entryCount, symbol: SidebarSymbols.blocklist) {
-                    BarButton(title: "Update Now", symbol: "arrow.clockwise", help: "Download the list again now") { app.actions.updateNow([list.id]) }
+                    if list.isLocal {
+                        BarButton(title: "Replace Entries…", symbol: "doc.badge.arrow.up", help: "Read the list’s entries from another file") {
+                            app.actions.replaceEntries(of: list)
+                        }
+                    } else {
+                        BarButton(title: "Update Now", symbol: "arrow.clockwise", help: "Download the list again now") { app.actions.updateNow([list.id]) }
+                    }
+                    BarButton(title: "Export Entries…", symbol: "square.and.arrow.up", help: "Save the list’s entries to a text or JSON file") {
+                        app.actions.exportEntries(of: list)
+                    }
                     BarButton(title: "Edit…", symbol: "pencil", help: "Change the list") { app.actions.edit(list) }
                     BarButton(title: "Remove…", help: "Stop using the list") { app.actions.delete(list) }
                 }
@@ -176,24 +203,25 @@ struct BlocklistEntriesView: View {
 
     private var emptyTitle: String {
         if !app.monitor.search.isEmpty || onlyOff || onlyUsed { return "No entries match" }
-        if let list, list.subscription.lastUpdated == nil { return "Not downloaded yet" }
+        if let subscription = list?.subscription, subscription.lastUpdated == nil { return "Not downloaded yet" }
         return "No entries"
     }
 
     private var emptyMessage: String? {
-        if let list, list.subscription.lastUpdated == nil {
-            return list.subscription.lastError ?? "GuardDog’s network filter downloads the list in a moment."
+        if let subscription = list?.subscription, subscription.lastUpdated == nil {
+            return subscription.lastError ?? "GuardDog’s network filter downloads the list in a moment."
         }
         return nil
     }
 
     private func banner(_ list: Blocklist) -> some View {
-        let status = SubscriptionText.status(list.subscription)
+        let status = SubscriptionText.status(list)
         return HStack(spacing: 12) {
             Toggle("List is on", isOn: Binding(get: { list.isEnabled }, set: { app.actions.setEnabled(list, $0) }))
                 .labelsHidden().toggleStyle(.switch).controlSize(.small)
             VStack(alignment: .leading, spacing: 2) {
-                Text(list.format.title + " · " + (list.subscription.url.host() ?? "")).font(.gd(11.5, .medium)).foregroundStyle(Theme.textSecondary)
+                Text(list.format.title + " · " + (list.subscription.map { $0.url.host() ?? "" } ?? "on this Mac")).font(.gd(11.5, .medium))
+                    .foregroundStyle(Theme.textSecondary)
                 Text(status.text).font(.gd(11.5)).foregroundStyle(status.isProblem ? Theme.danger : Theme.textSecondary).lineLimit(2)
                     .textSelection(.enabled)
             }

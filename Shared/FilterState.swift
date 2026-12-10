@@ -155,6 +155,14 @@ final class FilterState {
     func save(_ group: RuleGroup) async throws { try await perform(.saveGroup(group)) }
     func deleteGroup(_ id: UUID) async throws { try await perform(.deleteGroup(id)) }
     func save(_ list: Blocklist) async throws { try await perform(.saveBlocklist(list)) }
+    /// Adds a blocklist kept on this Mac from a file's content, or puts a file's entries in place of such a list's.
+    func saveFile(_ list: Blocklist, _ file: Data) async throws { try await perform(.saveBlocklistFile(list, file)) }
+
+    /// What a blocklist lists, and for one kept on this Mac its file: nil while a list isn't downloaded yet.
+    func blocklistFile(_ id: UUID) async throws -> BlocklistFile? {
+        guard case let .blocklistFile(file) = try await ask(.blocklistFile(id)) else { throw FilterLinkError.unexpected }
+        return file
+    }
     func deleteBlocklist(_ id: UUID) async throws { try await perform(.deleteBlocklist(id)) }
     func updateSubscriptions(_ ids: [UUID]) async throws { try await perform(.updateSubscriptions(ids)) }
     func setEntries(_ entries: [String], enabled: Bool) async throws { try await perform(.setEntriesEnabled(entries, enabled)) }
