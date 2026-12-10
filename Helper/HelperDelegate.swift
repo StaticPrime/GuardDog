@@ -52,7 +52,11 @@ final class HelperDelegate: NSObject, NSApplicationDelegate {
         statusItem = item
         popover.behavior = .transient
         popover.animates = true
-        popover.contentViewController = NSHostingController(rootView: HelperPanelView(state: state, model: model, traffic: traffic, helper: self))
+        let panel = NSHostingController(rootView: HelperPanelView(state: state, model: model, traffic: traffic, helper: self))
+        // The popover takes the panel's size from it, and keeps under the icon as it grows. Left to its own size, the
+        // panel would resize the popover's window from below, pushing its top up past the top of the screen.
+        panel.sizingOptions = [.preferredContentSize]
+        popover.contentViewController = panel
         // Dragging the panel away from the icon detaches it into a window of its own.
         popover.delegate = self
         detached.onClose = { [weak self] in self?.rememberDetached(false) }
@@ -354,6 +358,13 @@ final class HelperDelegate: NSObject, NSApplicationDelegate {
 
     /// Whether the panel is open, under the icon or in its window.
     var isPanelShown: Bool { popover.isShown || detached.isOpen }
+
+    /// Where the panel is while it's open under the icon, and the screen the icon is on (for the self-checks).
+    var popoverPlacement: (window: NSRect, screen: NSRect)? {
+        guard popover.isShown, let window = popover.contentViewController?.view.window,
+              let screen = statusItem?.button?.window?.screen ?? NSScreen.main else { return nil }
+        return (window.frame, screen.frame)
+    }
 
     private func rememberDetached(_ detached: Bool) {
         Self.ownDefaults.set(detached, forKey: Self.detachedKey)

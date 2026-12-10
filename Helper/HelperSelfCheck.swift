@@ -27,6 +27,7 @@ enum HelperSelfCheck {
         checkLinks(helper)
         checkSoundSwitch(helper)
         checkDetaching(helper)
+        await checkPanelUnderIcon(helper)
         await checkHiddenIcon(helper)
         checkShortcuts(helper)
         checkUpdates(helper)
@@ -341,6 +342,34 @@ enum HelperSelfCheck {
         check("dragging the panel away from the icon detaches it into the same window", dragged === window && helper.isDetached)
         helper.attachPanel()
         helper.closePanel()
+    }
+
+    /// The panel under the icon: on the screen as it opens, and growing down from the icon as what it shows grows (here,
+    /// the row a newer version adds), its top staying where it is.
+    private static func checkPanelUnderIcon(_ helper: HelperDelegate) async {
+        helper.showPanel()
+        // The popover settles: shown, and the same size for a moment.
+        var last: NSRect?
+        _ = await waitFor(5) {
+            let now = helper.popoverPlacement?.window
+            defer { last = now }
+            return now != nil && now == last
+        }
+        guard let opened = helper.popoverPlacement else {
+            check("the icon opens the panel under it", false)
+            return
+        }
+        check("the panel opens under the icon, all of it on the screen",
+              opened.window.maxY <= opened.screen.maxY && opened.window.minY >= opened.screen.minY, "\(opened.window) on \(opened.screen)")
+        helper.updates.checked(.newer("9.9.9"), kind: .startup)
+        let grew = await waitFor(5) { (helper.popoverPlacement?.window.height ?? 0) > opened.window.height + 20 }
+        try? await Task.sleep(for: .milliseconds(400))
+        let grown = helper.popoverPlacement?.window ?? .zero
+        check("as it grows, it grows down from the icon, its top staying where it is",
+              grew && abs(grown.maxY - opened.window.maxY) < 1 && grown.maxY <= opened.screen.maxY, "\(opened.window) → \(grown)")
+        helper.updates.checked(.upToDate, kind: .startup)
+        helper.closePanel()
+        _ = await waitFor(2) { !helper.isPanelShown }
     }
 
     /// With the icon hidden in Settings, the panel's shortcut opens the panel in its window, just this time.
