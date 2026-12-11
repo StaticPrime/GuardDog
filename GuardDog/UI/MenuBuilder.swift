@@ -240,6 +240,7 @@ enum MenuBuilder {
             .separator(),
             copyItem(),
             item("Show in Finder", #selector(W.showSelectionInFinder(_:)), symbol: "folder"),
+            item(HealthyPaws.scanTitle, #selector(W.scanSelectionWithHealthyPaws(_:)), symbol: "cross.case"),
             captureItem(),
             .separator(),
             item("Hide Connections…", #selector(W.hideSelection(_:)), symbol: "eye.slash"),

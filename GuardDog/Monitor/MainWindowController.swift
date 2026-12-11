@@ -404,6 +404,12 @@ final class MainWindowController: NSWindowController, NSWindowDelegate, NSToolba
         NSWorkspace.shared.activateFileViewerSelecting([URL(fileURLWithPath: program.appPath ?? program.path)])
     }
 
+    /// Connection ▸ Scan with HealthyPaws, there while GuardDog and HealthyPaws work together.
+    @objc func scanSelectionWithHealthyPaws(_ sender: Any?) {
+        guard HealthyPaws.isOn, let program = selectedProgram else { return }
+        HealthyPawsPanel.check([program])
+    }
+
     private func copyText(_ text: String?) {
         guard let text, !text.isEmpty else { return }
         NSPasteboard.general.clearContents()
@@ -716,6 +722,8 @@ final class MainWindowController: NSWindowController, NSWindowDelegate, NSToolba
             return !selectedAddresses.isEmpty
         case #selector(copySelectionPath(_:)), #selector(showSelectionInFinder(_:)):
             return selectedProgram != nil
+        case #selector(scanSelectionWithHealthyPaws(_:)):
+            return HealthyPaws.isOn && selectedProgram != nil
         case #selector(hideSelection(_:)):
             return running && !actions.rules(for: monitorSelections, action: .hide, duration: nil).isEmpty
         case #selector(showRulesForSelection(_:)):
@@ -802,6 +810,7 @@ final class MainWindowController: NSWindowController, NSWindowDelegate, NSToolba
         case #selector(groupByDomain(_:)): menuItem.state = app.monitor.grouping == .domain ? .on : .off
         case #selector(groupByCountry(_:)): menuItem.state = app.monitor.grouping == .country ? .on : .off
         case #selector(sortConnections(_:)): menuItem.state = (menuItem.representedObject as? String) == app.monitor.order.rawValue ? .on : .off
+        case #selector(scanSelectionWithHealthyPaws(_:)): menuItem.isHidden = !HealthyPaws.isOn
         case #selector(copySelectionAddresses(_:)): menuItem.title = selectedAddresses.count > 1 ? "IP Addresses" : "IP Address"
         case #selector(toggleFromNow(_:)): menuItem.state = app.monitor.fromNow != nil ? .on : .off
         case #selector(toggleFloatOnTop(_:)): menuItem.state = app.settings.floatsOnTop ? .on : .off

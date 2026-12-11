@@ -19,6 +19,12 @@
 	<true/>
 	<key>com.apple.security.network.client</key>
 	<true/>
+	<!-- Working with HealthyPaws, PuggleSoft's malware scanner: the sandbox otherwise keeps GuardDog from reaching the
+	     service HealthyPaws Helper answers on. -->
+	<key>com.apple.security.temporary-exception.mach-lookup.global-name</key>
+	<array>
+		<string>com.pugglesoft.HealthyPaws.Link</string>
+	</array>
 	<!-- macOS's app sandbox lets an app ask for only a few of macOS's own authorization rights, and refuses any other at
 	     once (-60005) without showing the password dialog. These two are GuardDog's own: the administrator's say-so for
 	     the changes the lock covers, and for restoring a backup. The app and GuardDog Helper ask for them; the filter

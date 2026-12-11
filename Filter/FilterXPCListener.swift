@@ -193,6 +193,8 @@ final class FilterClientSession: NSObject, FilterServiceXPC, @unchecked Sendable
             reply(XPCCodec.encode(FilterResponse.ok))
         case let .blocklistEntries(query):
             reply(XPCCodec.encode(FilterResponse.blocklistEntries(core.blocklistEntries(query))))
+        case let .listsNaming(names):
+            reply(XPCCodec.encode(FilterResponse.listsNaming(core.lists(naming: names))))
         case let .setEntriesEnabled(entries, enabled):
             change(reply, "\(entries.count) blocklist entries turned \(enabled ? "on" : "off")") { core.setEntries(entries, enabled: enabled) }
         case let .saveNetwork(network):

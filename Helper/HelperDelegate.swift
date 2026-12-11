@@ -31,6 +31,8 @@ final class HelperDelegate: NSObject, NSApplicationDelegate {
     /// Roughly where the Mac is, for the map, while Settings asks for it.
     private let myLocation = MyLocation()
     private var link: FilterLink?
+    /// Working with HealthyPaws, when it's on the Mac.
+    private lazy var healthyPaws = HealthyPawsPartner(helper: self)
     private var retryDelay: TimeInterval = 2
     private let log = Logger(subsystem: GuardDogBundles.helperIdentifier, category: "Helper")
 
@@ -92,6 +94,8 @@ final class HelperDelegate: NSObject, NSApplicationDelegate {
         if HelperDebug.defaults.string(forKey: "GDSnapshot") != nil { chimes.chimes.isSilent = true }
         #endif
         connect()
+        // A sample run never reaches the person's HealthyPaws.
+        if !Self.isSample { healthyPaws.start() }
         updates.onInstall = { [weak self] in self?.installUpdate() }
         updates.start()
         let meterTimer = Timer(timeInterval: 1, repeats: true) { [weak self] _ in
@@ -141,6 +145,8 @@ final class HelperDelegate: NSObject, NSApplicationDelegate {
             state.apply(events)
             noticeDenials(events)
             cues(events)
+            // Before the model forgets which connections were waiting.
+            healthyPaws.notice(events, waiting: model.waiting)
             model.apply(events)
             traffic.apply(events)
         }
@@ -426,7 +432,7 @@ final class HelperDelegate: NSObject, NSApplicationDelegate {
         }
     }
 
-    /// The link to the filter, for debug runs.
+    /// The link to the filter, for HealthyPaws' questions and debug runs.
     var currentLink: FilterLink? { link }
 
     /// Opens GuardDog's app somewhere, from the panel.

@@ -4,8 +4,8 @@ import SwiftUI
 
 /// GuardDog ▸ Settings: General (the network filter, the mode, GuardDog Helper and updates), Alerts, Notifications
 /// (sounds and notifications), Monitor (the list, the history and the map), Profiles & Networks, DNS, Menu Bar (GuardDog
-/// Helper's icon and panel), Security (the administrator lock, server names, other users and the command line), and
-/// Advanced (rules to review, the local network).
+/// Helper's icon and panel), Security (the administrator lock, server names, other users and the command line),
+/// Integrations (working with HealthyPaws), and Advanced (rules to review, the local network).
 final class SettingsWindowController: NSWindowController {
     private static var shared: SettingsWindowController?
 
@@ -18,6 +18,7 @@ final class SettingsWindowController: NSWindowController {
         case dns
         case menuBar
         case security
+        case integrations
         case advanced
 
         var title: String {
@@ -30,6 +31,7 @@ final class SettingsWindowController: NSWindowController {
             case .dns: "DNS"
             case .menuBar: "Menu Bar"
             case .security: "Security"
+            case .integrations: "Integrations"
             case .advanced: "Advanced"
             }
         }
@@ -44,6 +46,7 @@ final class SettingsWindowController: NSWindowController {
             case .dns: SidebarSymbols.dns
             case .menuBar: "menubar.rectangle"
             case .security: "lock.shield"
+            case .integrations: "link"
             case .advanced: "slider.horizontal.3"
             }
         }
@@ -58,6 +61,7 @@ final class SettingsWindowController: NSWindowController {
             case .dns: AnyView(DNSSettingsPane(app: app).settingsPane())
             case .menuBar: AnyView(MenuBarSettings(app: app).settingsPane())
             case .security: AnyView(SecuritySettingsPane(app: app).settingsPane())
+            case .integrations: AnyView(IntegrationsSettings(app: app).settingsPane())
             case .advanced: AnyView(AdvancedSettings(app: app).settingsPane())
             }
         }

@@ -192,6 +192,8 @@ public enum FilterRequest: Codable, Sendable, Equatable {
     case blocklistEntries(BlocklistEntryQuery)
     /// Turns blocklist entries off (false) or on again, in every list that has them.
     case setEntriesEnabled([String], Bool)
+    /// Which of the blocklists that are on list each of these: host names, addresses, or entries as they're listed.
+    case listsNaming([String])
     /// Renames a network, or changes what joining it does.
     case saveNetwork(KnownNetwork)
     case forgetNetworks([String])
@@ -253,6 +255,8 @@ public enum FilterResponse: Codable, Sendable, Equatable {
     case blocklistEntries(BlocklistEntryPage)
     /// nil: there's no such list, or it isn't downloaded yet.
     case blocklistFile(BlocklistFile?)
+    /// The lists that name each of those asked about; one that no list names is left out.
+    case listsNaming([String: [UUID]])
     case endedRules([EndedRule])
     case backup(FilterBackup)
     case backups([BackupInfo])

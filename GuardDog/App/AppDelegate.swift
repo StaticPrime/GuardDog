@@ -51,6 +51,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
         reinstall = DebugLaunchOptions.reinstallsFilter
         #endif
         app.setup.start(reinstall: reinstall)
+        HealthyPaws.announceOpening()
         #if DEBUG
         DebugLaunchOptions.runIfRequested(self)
         SelfTest.runIfRequested(self)

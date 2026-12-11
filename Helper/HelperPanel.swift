@@ -231,7 +231,7 @@ struct HelperPanelView: View {
                 .help("Click to show this time in the Monitor. ⌘ frames 30 seconds, ⌥ 50 seconds, ⌥⌘ all five minutes.")
                 .accessibilityAction(named: "Show in the Monitor") { helper.showInMonitor(traffic.chartInterval) }
             ForEach(traffic.topApps, id: \.identity.key) { entry in
-                TopAppRow(identity: entry.identity, bytes: entry.bytes) { helper.denyForAWhile(entry.identity) }
+                TopAppRow(identity: entry.identity, bytes: entry.bytes, close: helper.closePanel) { helper.denyForAWhile(entry.identity) }
             }
         }
     }
@@ -425,6 +425,7 @@ private struct BlockedRow: View {
         Divider()
         Button("Allow for 5 Minutes", action: allow)
             .disabled(identity.isUnknown)
+        HealthyPawsScanButton(programs: [identity], before: helper.closePanel)
     }
 
     /// An item for one value, a submenu for several; for none, no item, or a dimmed one.
@@ -482,6 +483,8 @@ struct BlockedChoices: Equatable {
 private struct TopAppRow: View {
     let identity: ProcessIdentity
     let bytes: UInt64
+    /// Closes the panel, before a window of its own opens.
+    let close: () -> Void
     let deny: () -> Void
     @State private var hovering = false
 
@@ -502,6 +505,7 @@ private struct TopAppRow: View {
         .onHover { hovering = $0 }
         .contextMenu {
             Button("Deny for 5 Minutes", action: deny).disabled(identity.isUnknown)
+            HealthyPawsScanButton(programs: [identity], before: close)
         }
         // One element, with Deny for 5 Minutes as its action (the button shows only under the pointer).
         .accessibilityElement(children: .ignore)

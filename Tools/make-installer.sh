@@ -95,6 +95,8 @@ esac
 [ -x "$(dirname "$APP")/${HELPER_PROGRAM#/Applications/}" ] || fail "the installer's launch agent starts $HELPER_PROGRAM, which isn't in the app"
 plutil -extract KeepAlive.PathState xml1 -o - "$HELPER_AGENT" 2>/dev/null | grep -qF "<key>$HELPER_PROGRAM</key>" \
     || fail "the installer's launch agent doesn't keep the helper open while $HELPER_PROGRAM is there"
+/usr/libexec/PlistBuddy -c "Print :MachServices:com.pugglesoft.GuardDog.Link" "$HELPER_AGENT" > /dev/null 2>&1 \
+    || fail "the installer's launch agent doesn't offer HealthyPaws GuardDog's service"
 [ -x "$SCRIPTS/postinstall" ] || fail "the installer has no postinstall script to install the launch agent ($SCRIPTS/postinstall)"
 sh -n "$SCRIPTS/postinstall" || fail "the installer's postinstall script doesn't parse"
 # The update installer service installs updates, which the app's sandbox can't: it must be there, and not sandboxed

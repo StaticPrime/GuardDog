@@ -722,6 +722,7 @@ final class MapPanelController: NSObject, NSOutlineViewDataSource, NSOutlineView
                 NSWorkspace.shared.activateFileViewerSelecting(paths.map { URL(fileURLWithPath: $0) })
             })
         }
+        if !rows.contains(where: \.isMacOS), let item = HealthyPaws.menuItem(for: identities) { menu.addItem(item) }
         guard one else { return }
         let words = first.host.map { DomainName.unicode($0.name) } ?? identity.flatMap { $0.isUnknown ? nil : $0.displayName }
         if let words {

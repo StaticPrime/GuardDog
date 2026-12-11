@@ -191,6 +191,7 @@ struct DNSPage: View {
                         Button("Copy Answer") { copy(addresses.joined(separator: "\n")) }
                     }
                     if entry.status.isError { Button("Copy Error") { copy(entry.message) } }
+                    if let process = entry.app { HealthyPawsScanButton(programs: [process]) }
                     Divider()
                     Button("Show Connections to \(entry.name)") {
                         app.monitor.search = entry.name

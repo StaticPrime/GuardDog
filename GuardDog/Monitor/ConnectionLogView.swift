@@ -71,7 +71,9 @@ struct ConnectionLogView: View {
                 .tableStyle(.inset(alternatesRowBackgrounds: true))
                 .environment(\.defaultMinListRowHeight, 20)
                 .contextMenu(forSelectionType: LoggedConnection.ID.self) { ids in
-                    menu(for: monitor.log.filter { ids.contains($0.id) })
+                    let chosen = monitor.log.filter { ids.contains($0.id) }
+                    menu(for: chosen)
+                    HealthyPawsScanButton(programs: chosen.map(\.app))
                 }
                 .accessibilityLabel("Connection log")
             }

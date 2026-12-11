@@ -353,6 +353,17 @@ extension FilterCore {
         return BlocklistEntryPage(entries: Array(page), total: total)
     }
 
+    /// Which of the blocklists that are on list each of these (`BlocklistIndex.sources(naming:)`). At most 500 at once.
+    public func lists(naming names: [String]) -> [String: [UUID]] {
+        let (index, disabled) = lock.withLock { (blocklist, library.disabledEntries) }
+        var found: [String: [UUID]] = [:]
+        for name in names.prefix(500) {
+            let sources = index.sources(naming: name, disabled: disabled)
+            if !sources.isEmpty { found[name] = sources }
+        }
+        return found
+    }
+
     /// Whether the entries filed differ from what the lists hold now, so `rebuildBlocklistIndex` should run.
     public var needsBlocklistIndex: Bool { lock.withLock { indexedGeneration != listGeneration } }
 

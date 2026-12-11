@@ -400,6 +400,7 @@ struct RuleMenu: View {
         } else if changeable.count > 1 {
             Button("Edit \(changeable.count) Rules…") { actions.editSeveral(ids) }
         }
+        HealthyPawsScanButton(programs: rules.compactMap(\.process.program).flatMap { [$0.identity, $0.via].compactMap { $0 } })
         if rules.contains(where: \.needsReview) {
             Button("Approve") { actions.approve(ids) }
         }

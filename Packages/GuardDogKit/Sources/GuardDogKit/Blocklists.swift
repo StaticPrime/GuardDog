@@ -431,6 +431,37 @@ public struct BlocklistIndex: Sendable {
         return BlocklistMatch(entry: best.entry, kind: best.kind, sources: ids(best.sources), rank: rank)
     }
 
+    /// Every list that names this: a host's name or address as a connection gives it, or an entry as it's listed. A
+    /// name counts for the domains it sits in, and an address for the networks it's in. Entries turned off don't count.
+    public func sources(naming text: String, disabled: Set<String> = []) -> [UUID] {
+        guard !isEmpty else { return [] }
+        var mask: UInt64 = 0
+        if !disabled.contains(text) { mask |= hosts[text] ?? 0 }
+        if !domains.isEmpty {
+            for suffix in HostName.suffixes(of: text) {
+                let name = String(suffix)
+                if !disabled.contains(name) { mask |= domains[name] ?? 0 }
+            }
+        }
+        if let pattern = AddressPattern(text) {
+            switch pattern {
+            case let .single(address):
+                for bits in address.isIPv4 ? ipv4Lengths : ipv6Lengths {
+                    if let entry = networks[Self.key(address, bits: bits)], !disabled.contains(entry.text) { mask |= entry.sources }
+                }
+                for (range, entry) in otherRanges where range.contains(address) && !disabled.contains(entry.text) {
+                    mask |= entry.sources
+                }
+            case let .range(low, _):
+                // A network or range, as an entry gives it.
+                let key = Self.key(low, bits: UInt8(low.bytes.count * 8 - pattern.openBits))
+                if let entry = networks[key], entry.text == text, !disabled.contains(text) { mask |= entry.sources }
+                for (_, entry) in otherRanges where entry.text == text && !disabled.contains(text) { mask |= entry.sources }
+            }
+        }
+        return ids(mask)
+    }
+
     private func addressMatch(_ address: IPAddress, disabled: Set<String>) -> (entry: AddressEntry, score: Int)? {
         let full = address.bytes.count * 8
         for bits in address.isIPv4 ? ipv4Lengths : ipv6Lengths {

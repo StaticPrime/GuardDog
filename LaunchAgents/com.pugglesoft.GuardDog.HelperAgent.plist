@@ -10,6 +10,12 @@
 	<array>
 		<string>com.pugglesoft.GuardDog</string>
 	</array>
+	<!-- What HealthyPaws asks GuardDog, while the two work together. -->
+	<key>MachServices</key>
+	<dict>
+		<key>com.pugglesoft.GuardDog.Link</key>
+		<true/>
+	</dict>
 	<key>RunAtLoad</key>
 	<true/>
 	<key>KeepAlive</key>

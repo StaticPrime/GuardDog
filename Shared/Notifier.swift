@@ -89,6 +89,11 @@ final class Notifier: NSObject, UNUserNotificationCenterDelegate {
              body: body, destination: .monitor)
     }
 
+    /// Something GuardDog did that wasn't asked for here, said once: a program cut off because HealthyPaws asked.
+    func say(key: String, title: String, body: String, destination: AppDestination) {
+        post(key: key, title: title, body: body, destination: destination)
+    }
+
     private func post(key: String, title: String, body: String, destination: AppDestination = .monitor, every interval: TimeInterval = 60) {
         let now = Date()
         if let previous = last[key], now.timeIntervalSince(previous) < interval { return }

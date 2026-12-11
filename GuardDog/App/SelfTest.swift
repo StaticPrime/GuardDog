@@ -283,8 +283,9 @@ enum SelfTest {
         let settings = NSApp.windows.first { $0.identifier?.rawValue == "GuardDogSettings" }
         check("Settings opens", settings?.isVisible == true)
         let tabs = (settings?.contentViewController as? NSTabViewController)?.tabViewItems.map(\.label) ?? []
-        check("Settings has General, Alerts, Notifications, Monitor, Profiles & Networks, DNS, Menu Bar, Security and Advanced",
-              tabs == ["General", "Alerts", "Notifications", "Monitor", "Profiles & Networks", "DNS", "Menu Bar", "Security", "Advanced"],
+        check("Settings has General, Alerts, Notifications, Monitor, Profiles & Networks, DNS, Menu Bar, Security, Integrations and Advanced",
+              tabs == ["General", "Alerts", "Notifications", "Monitor", "Profiles & Networks", "DNS", "Menu Bar", "Security", "Integrations",
+                       "Advanced"],
               tabs.joined(separator: ", "))
         settings?.close()
 

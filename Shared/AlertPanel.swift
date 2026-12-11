@@ -594,6 +594,7 @@ private struct AlertContent: View {
         let name = appName
         menu.addItem(closureMenuItem("Copy Name") { copy(name) })
         menu.addItem(closureMenuItem("Search the Web for “\(name)”") { WebSearch.search(name) })
+        if let item = HealthyPaws.menuItem(for: [facts.app, facts.via].compactMap { $0 }) { menu.addItem(item) }
         menu.addItem(.separator())
         let model = model
         menu.addItem(closureMenuItem("Show in GuardDog") { model.show(.monitor) })

@@ -713,6 +713,7 @@ final class ConnectionListController: NSViewController, NSOutlineViewDataSource,
         if scope.isSingleApp, let identity, CaptureController.shared.canCapture(identity) {
             menu.addItem(closureMenuItem(CaptureController.title) { CaptureController.shared.capture(identity) })
         }
+        if let identity, let item = HealthyPaws.menuItem(for: [identity]) { menu.addItem(item) }
         menu.addItem(.separator())
         if actions.rule(for: scope, action: .hide, duration: nil) != nil {
             menu.addItem(closureMenuItem("Hide Connections…") { [weak self] in self?.actions.hide(scope) })
@@ -747,6 +748,10 @@ final class ConnectionListController: NSViewController, NSOutlineViewDataSource,
             guard let self else { return }
             put(names(of: rows).joined(separator: "\n"))
         })
+        // (Not for macOS's row, whose programs are macOS's own.)
+        if macOS == nil, let item = HealthyPaws.menuItem(for: scopes.compactMap { $0.app.flatMap { monitor.identity($0) } }) {
+            menu.addItem(item)
+        }
         menu.addItem(.separator())
         if !actions.rules(for: scopes, action: .hide, duration: nil).isEmpty {
             menu.addItem(closureMenuItem("Hide Connections…") { [weak self] in self?.actions.hide(scopes) })
