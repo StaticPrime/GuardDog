@@ -15,7 +15,7 @@ private func row(_ output: String, _ name: String) -> String? {
 private func changes(_ sample: SampleChannel) -> [FilterRequest] {
     sample.requests.filter { request in
         switch request {
-        case .status, .library, .rules, .settings, .alerts, .blocklistEntries, .subscribe: false
+        case .status, .library, .rules, .settings, .alerts, .blocklistEntries, .blocklistTotals, .subscribe: false
         default: true
         }
     }
@@ -707,7 +707,7 @@ struct ToolLibraryGroupTests {
 
 @Suite("guarddog blocklists")
 struct ToolLibraryBlocklistTests {
-    @Test("blocklists lists them as the Blocklists page does, with the entries on and off")
+    @Test("blocklists lists them as the Blocklists page does, with the entries on and off and what each denied")
     func list() async throws {
         let sample = SampleChannel()
         let run = await ToolHarness.run("blocklists", sample: sample)
@@ -716,9 +716,10 @@ struct ToolLibraryBlocklistTests {
         #expect(ads.hasPrefix("on"))
         #expect(ads.contains("Domain list"))
         #expect(ads.contains("1 hour ago"))
+        #expect(ads.contains("    5       6               6  "), "entries, denied, and denied by this list only")
         #expect(row(run.output, "Example Threat Addresses")?.contains("Addresses and networks") == true)
-        #expect(run.output.hasSuffix("8 entries from the lists that are on. 1 entry is turned off: “guarddog blocklists entries --off” "
-                                     + "lists it.\n"))
+        #expect(run.output.hasSuffix("8 entries from the lists that are on. They’ve denied 6 connections in all, the last just now. 1 entry "
+                                     + "is turned off: “guarddog blocklists entries --off” lists it.\n"))
 
         let json = try await ToolHarness.run("blocklists list --json", sample: sample).decoded(LibraryBlocklistList.self)
         #expect(json.blocklists.map(\.name) == ["Example Ad Servers", "Example Threat Addresses"])
@@ -728,6 +729,19 @@ struct ToolLibraryBlocklistTests {
         #expect(json.blocklists[1].subscription?.every == "hourly")
         #expect(json.entriesOn == 8)
         #expect(json.entriesTurnedOff == 1)
+        #expect(json.denied == 6 && json.lastDenied != nil)
+        #expect(json.blocklists.map(\.denied) == [6, 0] && json.blocklists.map(\.deniedAlone) == [6, 0])
+        #expect(json.blocklists[0].lastDenied != nil && json.blocklists[1].lastDenied == nil)
+
+        // A filter that doesn't count them: no columns, and nothing said.
+        let older = await ToolHarness.run("blocklists list", channel: ScriptedChannel { request in
+            switch request {
+            case .library: .library(RuleLibrary(blocklists: [Blocklist(name: "Mine", subscription: nil, entryCount: 2)]))
+            default: .failure("Unknown request.")
+            }
+        })
+        #expect(older.status == 0)
+        #expect(!older.output.contains("Denied") && !older.output.contains("denied"))
     }
 
     @Test("blocklists show gives a list's address, form, entries and updates, and where a catalog list comes from")
@@ -739,10 +753,12 @@ struct ToolLibraryBlocklistTests {
         #expect(run.output.contains("Entries    5"))
         #expect(run.output.contains("Updates    Every day"))
         #expect(run.output.contains("(1 hour ago)"))
+        #expect(run.output.contains("Denied     6 connections, 6 no other list named; the last just now"))
         let json = try await ToolHarness.run("blocklists show 5a3b1e00-0302-4000-8000-000000000302 --json", sample: sample)
             .decoded(LibraryBlocklistItem.self)
         #expect(json.name == "Example Threat Addresses")
         #expect(json.catalogID == nil)
+        #expect(json.denied == 0 && json.deniedAlone == 0 && json.lastDenied == nil)
 
         _ = await ToolHarness.run("blocklists add spamhaus-drop", sample: sample)
         let drop = await ToolHarness.run("blocklists show 'Spamhaus DROP'", sample: sample)

@@ -338,6 +338,10 @@ struct RuleStoreTests {
         #expect(!loaded.isNew && loaded.problems.isEmpty)
         #expect(loaded.rules == rules)
         #expect(loaded.settings == settings)
+        #expect(loaded.listUse == nil, "no lists' use kept yet")
+        let listUse = [BlocklistUse(list: UUID(), count: 3, alone: 1, last: RuleFixtures.t0)]
+        try store.save(listUse: listUse)
+        #expect(store.load().listUse == listUse)
 
         try Data("{ not json".utf8).write(to: store.rulesURL)
         let damaged = store.load()

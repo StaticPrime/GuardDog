@@ -82,6 +82,7 @@ final class FilterService: @unchecked Sendable {
     private var consoleUser: UInt32?
     private var unsavedRules: [Rule]?
     private var unsavedUse: [String: BlocklistEntryUse]?
+    private var unsavedListUse: [BlocklistUse]?
     private var lastRulesSave = Date.distantPast
     /// Subscriptions being downloaded now.
     private var downloading: Set<UUID> = []
@@ -112,7 +113,7 @@ final class FilterService: @unchecked Sendable {
             try? store.save(rules: contents.rules)
         }
         core = FilterCore(rules: contents.rules, settings: contents.settings, library: contents.library, ended: contents.ended,
-                          entryUse: contents.entryUse, environment: environment)
+                          entryUse: contents.entryUse, listUse: contents.listUse, environment: environment)
         backups = BackupStore(directory: store.backupsDirectory)
         core.exemptProcessID = ProcessInfo.processInfo.processIdentifier
         consoleUser = environment.consoleUser()
@@ -320,6 +321,7 @@ final class FilterService: @unchecked Sendable {
             isErased = true
             unsavedRules = nil
             unsavedUse = nil
+            unsavedListUse = nil
         }
         historyQueue.sync { history = nil }
         // Anything being written there now finishes first.
@@ -821,6 +823,7 @@ final class FilterService: @unchecked Sendable {
             if let ended = changes.ended { try? store.save(ended: ended) }
             if let rules = changes.rules { lock.withLock { unsavedRules = rules } }
             if let use = changes.entryUse { lock.withLock { unsavedUse = use } }
+            if let use = changes.listUse { lock.withLock { unsavedListUse = use } }
             saveRules(force: false)
             fileBlocklistsIfNeeded()
         }
@@ -871,19 +874,22 @@ final class FilterService: @unchecked Sendable {
     }
 
     private func saveRules(force: Bool) {
-        let (rules, use): ([Rule]?, [String: BlocklistEntryUse]?) = lock.withLock {
-            guard unsavedRules != nil || unsavedUse != nil, force || Date().timeIntervalSince(lastRulesSave) >= Self.rulesSaveInterval else { return (nil, nil) }
+        let (rules, use, listUse): ([Rule]?, [String: BlocklistEntryUse]?, [BlocklistUse]?) = lock.withLock {
+            guard unsavedRules != nil || unsavedUse != nil || unsavedListUse != nil,
+                  force || Date().timeIntervalSince(lastRulesSave) >= Self.rulesSaveInterval else { return (nil, nil, nil) }
             defer {
                 unsavedRules = nil
                 unsavedUse = nil
+                unsavedListUse = nil
                 lastRulesSave = Date()
             }
-            return (unsavedRules, unsavedUse)
+            return (unsavedRules, unsavedUse, unsavedListUse)
         }
         if let rules {
             do { try store.save(rules: rules) } catch { rulesLog.error("The rules couldn’t be saved: \(error.localizedDescription, privacy: .public)") }
         }
         if let use { try? store.save(entryUse: use) }
+        if let listUse { try? store.save(listUse: listUse) }
     }
 }
 

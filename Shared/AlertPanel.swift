@@ -562,7 +562,9 @@ private struct AlertContent: View {
     private func headline(now: Date) -> some View {
         let waited = now.timeIntervalSince(alert.firstSeen)
         let verb = waited > 180 ? "wanted to connect to" : "wants to connect to"
-        let remoteName = facts.remoteHostname.map(DomainName.unicode) ?? facts.remote?.address ?? "an unknown address"
+        // An IPv6 address may wrap after any colon rather than inside a group ("…:5b00:93" over "a1").
+        let remoteName = facts.remoteHostname.map(DomainName.unicode)
+            ?? facts.remote.map { $0.address.replacingOccurrences(of: ":", with: ":\u{200B}") } ?? "an unknown address"
         let ago = waited > 180 ? " · " + RelativeDateTimeFormatter().localizedString(for: alert.firstSeen, relativeTo: now) : ""
         // The app's name opens a menu about it; the sentence wraps as one.
         var app = AttributedString(appName)
@@ -659,7 +661,9 @@ private struct AlertContent: View {
                     }
                 }
                 .labelsHidden()
-                .fixedSize()
+                // As wide as its longest choice, but no wider than the alert: a whole IPv6 address would push the
+                // labels off its left edge.
+                .fixedSize(horizontal: false, vertical: true)
             }
             if let port = facts.servicePort, facts.transport != .other {
                 GridRow {
@@ -676,7 +680,7 @@ private struct AlertContent: View {
                     }
                 }
                 .labelsHidden()
-                .fixedSize()
+                .fixedSize(horizontal: false, vertical: true)
             }
             if let profile = model.state.activeProfile, model.lifetime != .once {
                 GridRow {
@@ -686,7 +690,7 @@ private struct AlertContent: View {
                         Text("In every profile").tag(false)
                     }
                     .labelsHidden()
-                    .fixedSize()
+                    .fixedSize(horizontal: false, vertical: true)
                     .help("A rule in a profile applies only while that profile is on")
                 }
             }

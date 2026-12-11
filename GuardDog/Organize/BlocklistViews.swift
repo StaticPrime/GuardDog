@@ -8,6 +8,8 @@ struct BlocklistsView: View {
     @State private var selection: Set<UUID> = []
     @State private var sortOrder = [KeyPathComparator(\ListRow.name)]
     @State private var showsEntries = false
+    /// How many connections each list denied; nil until the filter says.
+    @State private var totals: BlocklistTotals?
 
     private var state: FilterState { app.state }
 
@@ -17,15 +19,21 @@ struct BlocklistsView: View {
         let isOn: Int
         let name: String
         let entries: Int
+        let denied: Int
+        let alone: Int
+        let lastDenied: Date
         let format: String
         let updated: String
 
-        @MainActor init(_ list: Blocklist) {
+        @MainActor init(_ list: Blocklist, use: BlocklistUse?) {
             self.list = list
             id = list.id
             isOn = list.isEnabled ? 1 : 0
             name = list.name
             entries = list.entryCount
+            denied = use?.count ?? 0
+            alone = use?.alone ?? 0
+            lastDenied = use?.last ?? .distantPast
             format = list.format.title
             updated = SubscriptionText.updated(list)
         }
@@ -68,17 +76,29 @@ struct BlocklistsView: View {
                                    message: "Blocklists name servers that track, show ads, spread malware or scam. GuardDog denies connections to them from every app, and keeps the lists up to date.",
                                    buttonTitle: "Add Lists…") { app.actions.addBlocklists() }
                 } else {
-                    table(lists.map(ListRow.init).sorted(using: sortOrder))
+                    table(lists.map { ListRow($0, use: totals?.use(of: $0.id)) }.sorted(using: sortOrder))
                 }
             }
         }
         .background(Theme.surfaceWash)
+        .task(id: state.library) {
+            // Again every few seconds while the page shows: the filter doesn't send the figures with each connection.
+            while !Task.isCancelled {
+                if let totals = await state.blocklistTotals() { self.totals = totals }
+                try? await Task.sleep(for: .seconds(10))
+            }
+        }
     }
 
     private func summary(_ lists: [Blocklist]) -> String {
         let entries = lists.filter(\.isEnabled).reduce(0) { $0 + $1.entryCount }
         let off = state.library.disabledEntries.count
-        var text = "\(entries.formatted()) entries from the lists that are on. Each denies connections from every app, as a normal-priority rule would: a rule for an exact host, a high-priority rule, or an app’s own rule for the domain still decides first."
+        var text = "\(entries.formatted()) entries from the lists that are on."
+        if let totals, totals.denied > 0 {
+            text += " They’ve denied \(totals.denied.formatted()) \(totals.denied == 1 ? "connection" : "connections") in all"
+            text += totals.lastDenied.map { ", the last \($0.formatted(.relative(presentation: .named)))." } ?? "."
+        }
+        text += " Each denies connections from every app, as a normal-priority rule would: a rule for an exact host, a high-priority rule, or an app’s own rule for the domain still decides first."
         if off > 0 { text += " \(off.formatted()) \(off == 1 ? "entry is" : "entries are") turned off." }
         return text
     }
@@ -102,6 +122,23 @@ struct BlocklistsView: View {
                 Text(row.entries.formatted()).monospacedDigit().foregroundStyle(Theme.textSecondary).frame(maxWidth: .infinity, alignment: .trailing)
             }
             .width(min: 60, ideal: 80)
+            TableColumn("Denied", value: \.denied) { row in
+                Text(totals == nil ? "" : row.denied.formatted()).monospacedDigit().foregroundStyle(Theme.textSecondary)
+                    .frame(maxWidth: .infinity, alignment: .trailing)
+                    .help("Connections the list names that a blocklist denied, whichever list’s entry decided")
+            }
+            .width(min: 50, ideal: 70)
+            TableColumn("Only This List", value: \.alone) { row in
+                Text(totals == nil ? "" : row.alone.formatted()).monospacedDigit().foregroundStyle(Theme.textSecondary)
+                    .frame(maxWidth: .infinity, alignment: .trailing)
+                    .help("Those no other list that was on named: what turning this list off would have let through")
+            }
+            .width(min: 60, ideal: 90)
+            TableColumn("Last Denied", value: \.lastDenied) { row in
+                Text(row.denied > 0 ? row.lastDenied.formatted(.relative(presentation: .named)) : "").foregroundStyle(Theme.textSecondary).lineLimit(1)
+                    .help(row.denied > 0 ? row.lastDenied.formatted(date: .abbreviated, time: .shortened) : "")
+            }
+            .width(min: 70, ideal: 90)
             TableColumn("Format", value: \.format) { row in Text(row.format).foregroundStyle(Theme.textSecondary).lineLimit(1) }
                 .width(min: 80, ideal: 130)
             TableColumn("Updated", value: \.updated) { row in
@@ -156,6 +193,8 @@ struct BlocklistEntriesView: View {
     @State private var selection: Set<String> = []
     @State private var problem: String?
     @State private var isLoading = false
+    /// How many connections the lists denied (for a list's page); nil while the filter can't say.
+    @State private var totals: BlocklistTotals?
 
     private var state: FilterState { app.state }
     private var list: Blocklist? { state.library.blocklist(source) }
@@ -226,6 +265,9 @@ struct BlocklistEntriesView: View {
                     .foregroundStyle(Theme.textSecondary)
                 Text(status.text).font(.gd(11.5)).foregroundStyle(status.isProblem ? Theme.danger : Theme.textSecondary).lineLimit(2)
                     .textSelection(.enabled)
+                if let totals {
+                    Text(Self.denied(totals.use(of: list.id))).font(.gd(11.5)).foregroundStyle(Theme.textSecondary).lineLimit(1)
+                }
             }
             Spacer()
             if let entry = list.catalogID.flatMap({ id in RuleActions.catalog.first { $0.id == id } }), let homepage = entry.homepage {
@@ -331,6 +373,15 @@ struct BlocklistEntriesView: View {
         }
     }
 
+    /// "Denied 1,234 connections, 56 no other list named; the last 2 minutes ago."
+    static func denied(_ use: BlocklistUse?) -> String {
+        guard let use, use.count > 0 else { return "Hasn’t denied anything yet" }
+        let connections = use.count == 1 ? "1 connection" : "\(use.count.formatted()) connections"
+        let alone = use.alone == use.count ? (use.count == 1 ? "no other list named it" : "none of them named by another list")
+            : "\(use.alone.formatted()) no other list named"
+        return "Denied \(connections), \(alone); the last \(use.last.formatted(.relative(presentation: .named)))"
+    }
+
     static func kind(_ kind: BlocklistEntry.Kind) -> String {
         switch kind {
         case .host: "This name"
@@ -343,6 +394,7 @@ struct BlocklistEntriesView: View {
         isLoading = true
         do {
             page = try await state.entries(query)
+            if source != nil { totals = await state.blocklistTotals() }
             problem = nil
             selection = selection.filter { id in page.entries.contains { $0.id == id } }
         } catch {

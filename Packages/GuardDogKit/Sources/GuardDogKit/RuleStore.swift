@@ -12,6 +12,8 @@ public struct RuleStore: Sendable {
         public var library: RuleLibrary
         public var ended: [EndedRule]
         public var entryUse: [String: BlocklistEntryUse]
+        /// nil when none was kept yet (by a GuardDog from before lists' use was).
+        public var listUse: [BlocklistUse]?
         /// Whether there were no rules kept yet: the first time the filter runs.
         public var isNew: Bool
         /// What went wrong reading, for the log.
@@ -27,6 +29,7 @@ public struct RuleStore: Sendable {
     var libraryURL: URL { directory.appendingPathComponent("library.json") }
     var endedURL: URL { directory.appendingPathComponent("ended-rules.json") }
     var entryUseURL: URL { directory.appendingPathComponent("blocklist-use.json") }
+    var listUseURL: URL { directory.appendingPathComponent("blocklist-totals.json") }
     /// Subscriptions' downloads, by the blocklist's or group's identifier, read again when the filter starts.
     public var subscriptionsDirectory: URL { directory.appendingPathComponent("subscriptions", isDirectory: true) }
     /// The filter's own daily backups.
@@ -73,7 +76,9 @@ public struct RuleStore: Sendable {
         // What's only worth keeping: lost, it starts again.
         let ended = (try? Self.decoder.decode([EndedRule].self, from: Data(contentsOf: endedURL))) ?? []
         let entryUse = (try? Self.decoder.decode([String: BlocklistEntryUse].self, from: Data(contentsOf: entryUseURL))) ?? [:]
-        return Contents(rules: rules, settings: settings, library: library, ended: ended, entryUse: entryUse, isNew: isNew, problems: problems)
+        let listUse = try? Self.decoder.decode([BlocklistUse].self, from: Data(contentsOf: listUseURL))
+        return Contents(rules: rules, settings: settings, library: library, ended: ended, entryUse: entryUse, listUse: listUse, isNew: isNew,
+                        problems: problems)
     }
 
     public func save(rules: [Rule]) throws {
@@ -94,6 +99,10 @@ public struct RuleStore: Sendable {
 
     public func save(entryUse: [String: BlocklistEntryUse]) throws {
         try write(Self.encoder.encode(entryUse), to: entryUseURL)
+    }
+
+    public func save(listUse: [BlocklistUse]) throws {
+        try write(Self.encoder.encode(listUse), to: listUseURL)
     }
 
     /// Keeps a subscription's download, to read again when the filter starts.

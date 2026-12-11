@@ -121,6 +121,11 @@ public final class FilterCore: @unchecked Sendable {
     var indexedGeneration = 0
     /// How often each blocklist entry denied a connection.
     var entryUse: [String: BlocklistEntryUse] = [:]
+    /// How often each list denied one (`BlocklistUse`).
+    var listUse: [UUID: BlocklistUse] = [:]
+    /// No list's use was kept yet (a GuardDog from before it was): it's worked out once from the entries' use, against
+    /// the lists as they are, once their entries are filed (`rebuildBlocklistIndex`).
+    var seedsListUse = false
     /// Temporary rules that ended lately, newest first.
     var ended: [EndedRule] = []
     /// Subscriptions to download at once (Update Now).
@@ -159,9 +164,12 @@ public final class FilterCore: @unchecked Sendable {
     var libraryChanged = false
     var endedChanged = false
     var entryUseChanged = false
+    var listUseChanged = false
 
+    /// `listUse` nil: none was kept, so it's worked out from `entryUse` (see `seedsListUse`).
     public init(rules: [Rule], settings: FilterSettings, library: RuleLibrary = RuleLibrary(), ended: [EndedRule] = [],
-                entryUse: [String: BlocklistEntryUse] = [:], environment: FilterEnvironment, clock: @escaping @Sendable () -> Date = { Date() }) {
+                entryUse: [String: BlocklistEntryUse] = [:], listUse: [BlocklistUse]? = nil, environment: FilterEnvironment,
+                clock: @escaping @Sendable () -> Date = { Date() }) {
         self.environment = environment
         self.clock = clock
         var library = library
@@ -186,6 +194,13 @@ public final class FilterCore: @unchecked Sendable {
         self.library = library
         self.ended = ended
         self.entryUse = entryUse
+        if let listUse {
+            self.listUse = Dictionary(listUse.map { ($0.list, $0) }) { first, _ in first }
+        } else {
+            // With no list now, there's none to credit: a list added later starts from nothing.
+            seedsListUse = !entryUse.isEmpty && (!library.blocklists.isEmpty || library.groups.contains(where: \.isRemote))
+            listUseChanged = !seedsListUse
+        }
         compiled = CompiledRules([])
         sessions = environment.loginSessions()
         if hadFactoryGroups, !addedGroups.isEmpty { libraryChanged = true }
@@ -273,6 +288,7 @@ public final class FilterCore: @unchecked Sendable {
         public var library: RuleLibrary?
         public var ended: [EndedRule]?
         public var entryUse: [String: BlocklistEntryUse]?
+        public var listUse: [BlocklistUse]?
         /// The files of the blocklists kept on this Mac that changed, by list.
         public var listFiles: [UUID: Data]?
     }
@@ -285,12 +301,13 @@ public final class FilterCore: @unchecked Sendable {
                 libraryChanged = false
                 endedChanged = false
                 entryUseChanged = false
+                listUseChanged = false
                 listFilesChanged = []
             }
             let files = listFiles.filter { listFilesChanged.contains($0.key) }
             return Changes(rules: rulesChanged ? rules.filter { !isSubscribed($0) } : nil, settings: settingsChanged ? settings : nil,
                            library: libraryChanged ? library : nil, ended: endedChanged ? ended : nil, entryUse: entryUseChanged ? entryUse : nil,
-                           listFiles: files.isEmpty ? nil : files)
+                           listUse: listUseChanged ? listUseRecords : nil, listFiles: files.isEmpty ? nil : files)
         }
     }
 
@@ -341,9 +358,9 @@ public final class FilterCore: @unchecked Sendable {
         if !settings.filterSwitch.isOn(at: now) { return .allow(.filterOff) }
         var askRule: UUID?
         let ruling = ruling(facts, at: now)
-        if let entry = ruling.listed {
-            noteEntryUse(entry, at: now)
-            return .deny(FlowVerdict(.denied, .blocklist, entry: entry))
+        if let listed = ruling.listed {
+            noteEntryUse(listed, facts, at: now)
+            return .deny(FlowVerdict(.denied, .blocklist, entry: listed.entry))
         }
         if let match = ruling.match {
             noteUse(match.rule.id, at: now)
@@ -372,7 +389,7 @@ public final class FilterCore: @unchecked Sendable {
 
     /// What the rules and the blocklists say of a connection: the blocklist entry that denies it, else the rule that
     /// decides it first, if any.
-    private func ruling(_ facts: FlowFacts, at now: Date) -> (listed: String?, match: RuleMatch?) {
+    private func ruling(_ facts: FlowFacts, at now: Date) -> (listed: BlocklistMatch?, match: RuleMatch?) {
         var match = compiled.decide(facts, isActive: { self.lasts($0, for: facts, at: now) })
         // A name read from the connection's own first bytes, which the app writes itself, and that no DNS answer
         // gave the address: with Settings ▸ Security's "Verify server names", it can deny but not allow. Any other
@@ -383,7 +400,7 @@ public final class FilterCore: @unchecked Sendable {
             match = compiled.decide(unnamed, isActive: { self.lasts($0, for: unnamed, at: now) })
         }
         if let listed = blocklist.match(facts, disabled: library.disabledEntries), match.map({ $0.rank < listed.rank }) ?? true {
-            return (listed.entry, nil)
+            return (listed, nil)
         }
         return (nil, match)
     }
@@ -404,9 +421,9 @@ public final class FilterCore: @unchecked Sendable {
             for facts in open where !Self.isResolverLookup(facts) && (ownProcessID == nil || facts.pid != ownProcessID) {
                 let ruling = ruling(facts, at: now)
                 let verdict: FlowVerdict
-                if let entry = ruling.listed {
-                    noteEntryUse(entry, at: now)
-                    verdict = FlowVerdict(.denied, .blocklist, entry: entry)
+                if let listed = ruling.listed {
+                    noteEntryUse(listed, facts, at: now)
+                    verdict = FlowVerdict(.denied, .blocklist, entry: listed.entry)
                 } else if let rule = ruling.match?.rule, rule.action == .deny {
                     noteUse(rule.id, at: now)
                     verdict = FlowVerdict(.denied, .rule, rule: rule.id)
@@ -442,7 +459,7 @@ public final class FilterCore: @unchecked Sendable {
             if app != nil, let match = compiled.decide(facts, isActive: { self.lasts($0, for: facts, at: now) }), !(match.rank < listed.rank) {
                 return nil
             }
-            noteEntryUse(listed.entry, at: now)
+            noteEntryUse(listed, facts, at: now)
             return listed.entry
         }
     }
@@ -922,10 +939,37 @@ public final class FilterCore: @unchecked Sendable {
         rulesChanged = true
     }
 
-    private func noteEntryUse(_ entry: String, at now: Date) {
-        entryUse[entry, default: BlocklistEntryUse(count: 0, last: now)].count += 1
-        entryUse[entry]?.last = now
+    /// Counts a connection a blocklist denied: for its entry, and for every list that names it.
+    private func noteEntryUse(_ listed: BlocklistMatch, _ facts: FlowFacts, at now: Date) {
+        entryUse[listed.entry, default: BlocklistEntryUse(count: 0, last: now)].count += 1
+        entryUse[listed.entry]?.last = now
         entryUseChanged = true
+        // Not only the lists with the entry that decided: one with the domain counts for a name another lists exactly.
+        let disabled = library.disabledEntries
+        var lists = Set(listed.sources)
+        for text in [facts.remoteHostname, facts.remote?.address] {
+            guard let text, !text.isEmpty else { continue }
+            lists.formUnion(blocklist.sources(naming: text, disabled: disabled))
+        }
+        noteListUse(lists, count: 1, at: now)
+    }
+
+    /// Counts denials for these lists: alone when they're the only one.
+    func noteListUse(_ lists: Set<UUID>, count: Int, at now: Date) {
+        guard !lists.isEmpty, count > 0 else { return }
+        for list in lists {
+            var use = listUse[list] ?? BlocklistUse(list: list, count: 0, alone: 0, last: now)
+            use.count += count
+            if lists.count == 1 { use.alone += count }
+            use.last = max(use.last, now)
+            listUse[list] = use
+        }
+        listUseChanged = true
+    }
+
+    /// The lists' use as it's kept and sent: the busiest first.
+    var listUseRecords: [BlocklistUse] {
+        listUse.values.sorted { ($0.count, $1.list.uuidString) > ($1.count, $0.list.uuidString) }
     }
 
     func rulesDidChange() {

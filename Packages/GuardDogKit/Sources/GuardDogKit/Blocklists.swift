@@ -257,6 +257,41 @@ public struct BlocklistEntryUse: Codable, Hashable, Sendable {
     }
 }
 
+/// How often a list (or subscribed group) denied connections: each connection a blocklist denied counts for every list
+/// that was on and named it, by its name or its address, whichever list's entry decided.
+public struct BlocklistUse: Codable, Hashable, Sendable {
+    public var list: UUID
+    public var count: Int
+    /// Those no other list that was on named: what turning this one off would have let through.
+    public var alone: Int
+    public var last: Date
+
+    public init(list: UUID, count: Int, alone: Int, last: Date) {
+        self.list = list
+        self.count = count
+        self.alone = alone
+        self.last = last
+    }
+}
+
+/// What the blocklists denied: by list, and in all.
+public struct BlocklistTotals: Codable, Hashable, Sendable {
+    /// The lists that denied something; a list that never did isn't here.
+    public var lists: [BlocklistUse]
+    /// Every connection (and, with Settings ▸ DNS's blocking, every lookup) a blocklist denied, each once however many
+    /// lists named it.
+    public var denied: Int
+    public var lastDenied: Date?
+
+    public init(lists: [BlocklistUse] = [], denied: Int = 0, lastDenied: Date? = nil) {
+        self.lists = lists
+        self.denied = denied
+        self.lastDenied = lastDenied
+    }
+
+    public func use(of list: UUID) -> BlocklistUse? { lists.first { $0.list == list } }
+}
+
 /// Which entries to list: of one list or all of them, matching a search, a page at a time.
 public struct BlocklistEntryQuery: Codable, Hashable, Sendable {
     /// One list (or remote group); nil for every list that's on.

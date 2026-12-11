@@ -190,6 +190,8 @@ public enum FilterRequest: Codable, Sendable, Equatable {
     case updateSubscriptions([UUID])
     /// Blocklist entries, a page at a time.
     case blocklistEntries(BlocklistEntryQuery)
+    /// How many connections each list denied, and all of them together.
+    case blocklistTotals
     /// Turns blocklist entries off (false) or on again, in every list that has them.
     case setEntriesEnabled([String], Bool)
     /// Which of the blocklists that are on list each of these: host names, addresses, or entries as they're listed.
@@ -253,6 +255,7 @@ public enum FilterResponse: Codable, Sendable, Equatable {
     case summary(ActivitySummary)
     case library(RuleLibrary)
     case blocklistEntries(BlocklistEntryPage)
+    case blocklistTotals(BlocklistTotals)
     /// nil: there's no such list, or it isn't downloaded yet.
     case blocklistFile(BlocklistFile?)
     /// The lists that name each of those asked about; one that no list names is left out.

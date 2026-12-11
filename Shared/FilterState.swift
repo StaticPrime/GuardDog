@@ -194,6 +194,13 @@ final class FilterState {
         }
     }
 
+    /// How many connections each blocklist denied, and all of them together; nil when the filter can't say (it isn't
+    /// running, or it's from before it counted them).
+    func blocklistTotals() async -> BlocklistTotals? {
+        guard let link, case let .blocklistTotals(totals)? = try? await link.send(.blocklistTotals) else { return nil }
+        return totals
+    }
+
     /// Asks the filter something that answers with a value.
     func ask(_ request: FilterRequest) async throws -> FilterResponse {
         let response = try await send(request)

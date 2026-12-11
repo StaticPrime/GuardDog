@@ -28,6 +28,11 @@ struct LibraryBlocklistItem: Codable, Equatable, Sendable {
     var created: Date
     /// A list kept on this Mac: when its entries were last read from a file.
     var imported: Date?
+    /// `list` and `show`: the connections a blocklist denied that the list names (whichever list's entry decided), those
+    /// no other list that was on named, and when it last did. Left out when the filter doesn't say.
+    var denied: Int?
+    var deniedAlone: Int?
+    var lastDenied: Date?
 }
 
 /// What `blocklists list` writes with --json.
@@ -37,6 +42,9 @@ struct LibraryBlocklistList: Codable, Equatable, Sendable {
     var entriesOn: Int
     /// The entries turned off, in every list that has them.
     var entriesTurnedOff: Int
+    /// Every connection a blocklist denied, each once, and when the last was. Left out when the filter doesn't say.
+    var denied: Int?
+    var lastDenied: Date?
 }
 
 /// What `blocklists edit` and `rename` write with --json.
@@ -137,6 +145,23 @@ enum LibraryBlocklists {
         LibraryBlocklistItem(id: list.id, name: list.name, isEnabled: list.isEnabled, format: list.format.rawValue, entryCount: list.entryCount,
                              subscription: list.subscription.map(LibraryTool.subscriptionInfo), catalogID: list.catalogID, created: list.created,
                              imported: list.imported)
+    }
+
+    /// A list with how many connections it denied, when the filter says.
+    static func item(_ list: Blocklist, totals: BlocklistTotals?) -> LibraryBlocklistItem {
+        var item = item(list)
+        if let totals {
+            let use = totals.use(of: list.id)
+            item.denied = use?.count ?? 0
+            item.deniedAlone = use?.alone ?? 0
+            item.lastDenied = use?.last
+        }
+        return item
+    }
+
+    /// How many connections each list denied; nil from a filter that doesn't count them.
+    static func totals(_ filter: FilterConnection) async -> BlocklistTotals? {
+        try? await filter.ask(.blocklistTotals) { if case let .blocklistTotals(totals) = $0 { totals } else { nil } }
     }
 
     /// The lists named by words, as `LibraryTool.several` finds them.
@@ -470,35 +495,48 @@ extension ToolCommands {
             examples: [CommandExample("guarddog blocklists", "List the blocklists"),
                        CommandExample("guarddog blocklists list --json", "The same, as JSON")],
             json: "{\"blocklists\": [{\"id\", \"name\", \"isEnabled\", \"format\", \"entryCount\", \"catalogID\", \"created\", \"subscription\": "
-                + "{\"url\", \"every\", \"lastUpdated\", \"lastChecked\", \"lastError\"}}], \"entriesOn\", \"entriesTurnedOff\"}.")
+                + "{\"url\", \"every\", \"lastUpdated\", \"lastChecked\", \"lastError\"}, \"denied\", \"deniedAlone\", \"lastDenied\"}], "
+                + "\"entriesOn\", \"entriesTurnedOff\", \"denied\", \"lastDenied\"}.")
 
         public init(_ input: CommandInput) throws {}
 
         public func run(_ context: CommandContext) async throws {
-            let library = try await context.filter().library()
+            let filter = try await context.filter()
+            let library = try await filter.library()
+            let totals = await LibraryBlocklists.totals(filter)
             let lists = library.blocklists
             let entriesOn = lists.filter(\.isEnabled).reduce(0) { $0 + $1.entryCount }
-            let value = LibraryBlocklistList(blocklists: lists.map(LibraryBlocklists.item), entriesOn: entriesOn,
-                                             entriesTurnedOff: library.disabledEntries.count)
-            context.output.show(value, text(lists, entriesOn: entriesOn, library: library, context: context))
+            let value = LibraryBlocklistList(blocklists: lists.map { LibraryBlocklists.item($0, totals: totals) }, entriesOn: entriesOn,
+                                             entriesTurnedOff: library.disabledEntries.count, denied: totals?.denied,
+                                             lastDenied: totals?.lastDenied)
+            context.output.show(value, text(lists, entriesOn: entriesOn, library: library, totals: totals, context: context))
         }
 
-        private func text(_ lists: [Blocklist], entriesOn: Int, library: RuleLibrary, context: CommandContext) -> String {
+        private func text(_ lists: [Blocklist], entriesOn: Int, library: RuleLibrary, totals: BlocklistTotals?, context: CommandContext) -> String {
             guard !lists.isEmpty else {
                 return "There are no blocklists. “guarddog blocklists catalog” lists the ones that come with GuardDog, and "
                     + "“guarddog blocklists add” adds one."
             }
             let style = context.output.style
-            let table = TextTable([.init("On"), .init("Name"), .init("Entries", .right), .init("Format"), .init("Updated"), .init("ID")],
-                                  rows: lists.map { list in
-                [list.isEnabled ? "on" : "off", list.name, CommandLineTool.number(list.entryCount), list.format.title,
-                 list.subscription.map { LibraryTool.updated($0, now: context.now, timeZone: context.timeZone) } ?? "From a file",
-                 ToolLookup.shortID(list.id)]
+            // Denied, and Only This List: those no other list that was on named.
+            var columns: [TextTable.Column] = [.init("On"), .init("Name"), .init("Entries", .right)]
+            if totals != nil { columns += [.init("Denied", .right), .init("Only This List", .right)] }
+            columns += [.init("Format"), .init("Updated"), .init("ID")]
+            let table = TextTable(columns, rows: lists.map { list in
+                var row = [list.isEnabled ? "on" : "off", list.name, CommandLineTool.number(list.entryCount)]
+                if let totals {
+                    let use = totals.use(of: list.id)
+                    row += [CommandLineTool.number(use?.count ?? 0), CommandLineTool.number(use?.alone ?? 0)]
+                }
+                return row + [list.format.title,
+                              list.subscription.map { LibraryTool.updated($0, now: context.now, timeZone: context.timeZone) } ?? "From a file",
+                              ToolLookup.shortID(list.id)]
             })
+            let updatedColumn = totals == nil ? 4 : 6
             var lines = [table.render(style: style) { _, column, text in
                 switch column {
                 case 0: LibraryTool.stateCell(text, style: style)
-                case 4 where text.hasPrefix("Failed"): style.red(text)
+                case updatedColumn where text.hasPrefix("Failed"): style.red(text)
                 default: text
                 }
             }]
@@ -507,6 +545,10 @@ extension ToolCommands {
                 lines.append(style.red("“\(list.name)” couldn’t be updated: \(error)"))
             }
             var summary = "\(CommandLineTool.count(entriesOn, "entry", "entries")) from the lists that are on."
+            if let totals, totals.denied > 0 {
+                summary += " They’ve denied \(CommandLineTool.count(totals.denied, "connection")) in all"
+                summary += totals.lastDenied.map { ", the last \(LibraryTool.ago($0, now: context.now, timeZone: context.timeZone))." } ?? "."
+            }
             let off = library.disabledEntries.count
             if off > 0 {
                 summary += " \(CommandLineTool.count(off, "entry is", "entries are")) turned off: “guarddog blocklists entries --off” "
@@ -533,12 +575,14 @@ extension ToolCommands {
         }
 
         public func run(_ context: CommandContext) async throws {
-            let library = try await context.filter().library()
+            let filter = try await context.filter()
+            let library = try await filter.library()
             let list = try LibraryTool.blocklist(target, in: library)
-            context.output.show(LibraryBlocklists.item(list), text(list, context: context))
+            let totals = await LibraryBlocklists.totals(filter)
+            context.output.show(LibraryBlocklists.item(list, totals: totals), text(list, totals: totals, context: context))
         }
 
-        private func text(_ list: Blocklist, context: CommandContext) -> String {
+        private func text(_ list: Blocklist, totals: BlocklistTotals?, context: CommandContext) -> String {
             let style = context.output.style
             var rows = [("Blocklist", style.bold(list.name)), ("State", list.isEnabled ? style.green("On") : "Off")]
             if let subscription = list.subscription {
@@ -549,6 +593,14 @@ extension ToolCommands {
             } else {
                 rows += [("Kept", "On this Mac, from a file"), ("Format", list.format.title), ("Entries", CommandLineTool.number(list.entryCount))]
                 if let imported = list.imported { rows.append(("Read", LibraryTool.ago(imported, now: context.now, timeZone: context.timeZone))) }
+            }
+            if let totals {
+                if let use = totals.use(of: list.id), use.count > 0 {
+                    rows.append(("Denied", "\(CommandLineTool.count(use.count, "connection")), \(CommandLineTool.number(use.alone)) no other list named; "
+                        + "the last \(LibraryTool.ago(use.last, now: context.now, timeZone: context.timeZone))"))
+                } else {
+                    rows.append(("Denied", "Nothing yet"))
+                }
             }
             if let id = list.catalogID, let entry = (try? LibraryBlocklists.catalog(context))?.first(where: { $0.id == id }) {
                 rows.append(("From", "GuardDog’s catalog (\(entry.category)): by \(entry.maintainer), \(entry.license)"))

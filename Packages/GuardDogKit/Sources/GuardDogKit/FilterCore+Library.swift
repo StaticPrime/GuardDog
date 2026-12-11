@@ -177,6 +177,7 @@ extension FilterCore {
             library.groups.removeAll { $0.id == id }
             rules.removeAll { $0.groupID == id }
             if listContents.removeValue(forKey: id) != nil { listGeneration += 1 }
+            forgetListUse(id)
             libraryDidChange()
             rulesDidChange()
             reconsiderAlerts(at: clock())
@@ -311,6 +312,7 @@ extension FilterCore {
             if listContents.removeValue(forKey: id) != nil { listGeneration += 1 }
             listFiles.removeValue(forKey: id)
             listFilesChanged.remove(id)
+            forgetListUse(id)
             libraryDidChange()
         }
     }
@@ -353,6 +355,24 @@ extension FilterCore {
         return BlocklistEntryPage(entries: Array(page), total: total)
     }
 
+    /// What the blocklists denied: by each list there is, and in all (the entries' use, which counts each connection once).
+    public func blocklistTotals() -> BlocklistTotals {
+        lock.withLock {
+            let known = Set(library.blocklists.map(\.id) + library.groups.filter(\.isRemote).map(\.id))
+            var denied = 0
+            var last: Date?
+            for use in entryUse.values {
+                denied += use.count
+                last = max(last ?? use.last, use.last)
+            }
+            return BlocklistTotals(lists: listUseRecords.filter { known.contains($0.list) }, denied: denied, lastDenied: last)
+        }
+    }
+
+    private func forgetListUse(_ id: UUID) {
+        if listUse.removeValue(forKey: id) != nil { listUseChanged = true }
+    }
+
     /// Which of the blocklists that are on list each of these (`BlocklistIndex.sources(naming:)`). At most 500 at once.
     public func lists(naming names: [String]) -> [String: [UUID]] {
         let (index, disabled) = lock.withLock { (blocklist, library.disabledEntries) }
@@ -381,6 +401,14 @@ extension FilterCore {
             blocklist = index
             indexedGeneration = generation
             self.generation += 1
+            if seedsListUse {
+                // Each entry's denials count for the lists that name it now.
+                seedsListUse = false
+                for (entry, use) in entryUse {
+                    noteListUse(Set(index.sources(naming: entry, disabled: library.disabledEntries)), count: use.count, at: use.last)
+                }
+                listUseChanged = true
+            }
             reconsiderAlerts(at: clock())
         }
     }
@@ -702,6 +730,9 @@ extension FilterCore {
             endedChanged = true
             entryUse = [:]
             entryUseChanged = true
+            listUse = [:]
+            listUseChanged = true
+            seedsListUse = false
             libraryDidChange()
             settingsDidChange()
             rulesDidChange()

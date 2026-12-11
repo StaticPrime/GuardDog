@@ -111,6 +111,72 @@ struct OrganizingTests {
         #expect(core.blocklistEntries(BlocklistEntryQuery()).entries.first?.useCount == 1)
     }
 
+    @Test("each list counts the connections it names that a blocklist denied, and those no other list named; all count once")
+    func blocklistTotals() throws {
+        let core = core()
+        let domains = UUID(), hosts = UUID()
+        try listed(core, BlocklistContent(domains: ["example.com"]), id: domains)
+        try listed(core, BlocklistContent(hosts: ["www.example.com"]), id: hosts)
+        #expect(core.blocklistTotals() == BlocklistTotals())
+        // The exact name decides, but the domain's list names it too.
+        #expect(core.decide(F.flow(), presenter: .helper) == .deny(FlowVerdict(.denied, .blocklist, entry: "www.example.com")))
+        #expect(core.decide(F.flow(host: "mail.example.com"), presenter: .helper) == .deny(FlowVerdict(.denied, .blocklist, entry: "example.com")))
+        clock.advance(60)
+        #expect(core.decide(F.flow(host: "mail.example.com"), presenter: .helper) == .deny(FlowVerdict(.denied, .blocklist, entry: "example.com")))
+        let totals = core.blocklistTotals()
+        #expect(totals.denied == 3 && totals.lastDenied == clock.now)
+        #expect(totals.lists == [BlocklistUse(list: domains, count: 3, alone: 2, last: clock.now),
+                                 BlocklistUse(list: hosts, count: 1, alone: 0, last: RuleFixtures.t0)])
+        #expect(core.takeChanges().listUse == totals.lists)
+        #expect(core.takeChanges().listUse == nil)
+        core.deleteBlocklist(hosts)
+        #expect(core.blocklistTotals().lists.map(\.list) == [domains])
+        #expect(core.takeChanges().listUse?.map(\.list) == [domains])
+    }
+
+    @Test("a list counts a connection it names by its address, and a lookup Settings ▸ DNS blocked")
+    func blocklistTotalsByAddress() throws {
+        let clock = clock
+        let core = FilterCore(rules: [], settings: FilterSettings(mode: .ask, hasChosenMode: true, dns: DNSSettings(isOn: true, blocksListedNames: true)),
+                              environment: environment, clock: { clock.now })
+        let names = UUID(), addresses = UUID()
+        try listed(core, BlocklistContent(domains: ["example.com"]), id: names)
+        try listed(core, BlocklistContent(addresses: ["203.0.113.0/24"]), id: addresses)
+        // The network ranks above the domain, and decides; the names' list names it too.
+        let network = CoreDecision.deny(FlowVerdict(.denied, .blocklist, entry: "203.0.113.0/24"))
+        #expect(core.decide(F.flow(address: "203.0.113.7"), presenter: .helper) == network)
+        #expect(core.decide(F.flow(host: "www.example.org", address: "203.0.113.8"), presenter: .helper) == network)
+        #expect(core.dnsBlock("ads.example.com", app: nil) == "example.com")
+        let totals = core.blocklistTotals()
+        #expect(totals.denied == 3)
+        #expect(totals.use(of: names).map { [$0.count, $0.alone] } == [2, 1])
+        #expect(totals.use(of: addresses).map { [$0.count, $0.alone] } == [2, 1])
+    }
+
+    @Test("lists' totals from before GuardDog kept them are worked out once from the entries' use, against the lists as they are")
+    func blocklistTotalsSeeded() throws {
+        let clock = clock
+        let use = ["www.example.com": BlocklistEntryUse(count: 4, last: F.t0), "ads.example.net": BlocklistEntryUse(count: 2, last: F.t0 + 60)]
+        let id = UUID()
+        // As when the filter starts: the lists are there, and their entries are filed a moment later.
+        let library = RuleLibrary(blocklists: [Blocklist(id: id, name: "List", subscription: Subscription(url: URL(string: "https://lists.example.net/a.txt")!))])
+        let seeded = FilterCore(rules: [], settings: FilterSettings(), library: library, entryUse: use, environment: environment, clock: { clock.now })
+        seeded.subscriptionUpdated(id, content: .blocklist(BlocklistContent(domains: ["example.com"])), at: clock.now)
+        seeded.rebuildBlocklistIndex()
+        #expect(seeded.blocklistTotals() == BlocklistTotals(lists: [BlocklistUse(list: id, count: 4, alone: 4, last: F.t0)], denied: 6,
+                                                             lastDenied: F.t0 + 60))
+        #expect(seeded.takeChanges().listUse?.count == 1)
+        // Kept already, even with nothing in it: nothing is worked out again.
+        let kept = FilterCore(rules: [], settings: FilterSettings(), entryUse: use, listUse: [], environment: environment, clock: { clock.now })
+        try listed(kept, BlocklistContent(domains: ["example.com"]), id: id)
+        #expect(kept.blocklistTotals().lists.isEmpty)
+        // No list when GuardDog starts: a list added later doesn't take the old entries' denials.
+        let none = FilterCore(rules: [], settings: FilterSettings(), entryUse: use, environment: environment, clock: { clock.now })
+        #expect(none.takeChanges().listUse == [])
+        try listed(none, BlocklistContent(domains: ["example.com"]), id: id)
+        #expect(none.blocklistTotals().lists.isEmpty && none.blocklistTotals().denied == 6)
+    }
+
     @Test("an exception: a rule for the exact host, a high-priority rule, or the app's own rule for the same domain beats the list")
     func blocklistExceptions() throws {
         let host = F.rule(.program(ProgramMatch(identity: F.safari)), .hosts(["www.example.com"]), action: .allow)
