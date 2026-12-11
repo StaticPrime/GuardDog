@@ -437,11 +437,13 @@ public enum TrafficTree {
 
     /// Orders the nodes at every depth; `names` gives apps' names.
     private static func sorted(_ nodes: [TrafficNode], _ order: TrafficOrder, _ names: (String) -> String) -> [TrafficNode] {
+        // Each node's name once, rather than twice at every comparison (an app's is read from its program's path).
         nodes.map { node in
             var node = node
             node.children = sorted(node.children, order, names)
-            return node
-        }.sorted { a, b in
+            return (node: node, name: sortName(node, names))
+        }.sorted { first, second in
+            let a = first.node, b = second.node
             // Groups go after the app's domains and hosts.
             let aGroup = if case .group = a.kind { true } else { false }
             let bGroup = if case .group = b.kind { true } else { false }
@@ -451,9 +453,9 @@ public enum TrafficTree {
             case .connections where a.totalConnections != b.totalConnections: return a.totalConnections > b.totalConnections
             case .lastActivity where a.lastActivity != b.lastActivity: return a.lastActivity > b.lastActivity
             case .denials where a.verdicts.denied != b.verdicts.denied: return a.verdicts.denied > b.verdicts.denied
-            default: return TrafficLedger.byName(sortName(a, names), sortName(b, names), a.id, b.id)
+            default: return TrafficLedger.byName(first.name, second.name, a.id, b.id)
             }
-        }
+        }.map(\.node)
     }
 
     private static func sortName(_ node: TrafficNode, _ names: (String) -> String) -> String {

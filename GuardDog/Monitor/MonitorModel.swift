@@ -652,7 +652,7 @@ final class MonitorModel {
         let lasts: (Rule) -> Bool = { rule in rule.lifetime.endDate.map { now < $0 } ?? true }
         var newest: [String: FlowFacts] = [:]
         for flow in ledger.flows.values {
-            let id = HostKey(flow.facts).id
+            let id = flow.hostID
             if (newest[id]?.started ?? .distantPast) <= flow.facts.started { newest[id] = flow.facts }
         }
         return { [weak self] host in
@@ -811,7 +811,7 @@ final class MonitorModel {
     /// The live connections behind a scope (since From Now, when it's on), newest first: for the inspector.
     func flows(for scope: TrafficScope) -> [LiveFlow] {
         let ids = Set(hosts(in: scope).map(\.id))
-        return ledger.flows(since: mark).filter { ids.contains(HostKey($0.facts).id) || (scope.isSingleApp && $0.facts.app.key == scope.app) }
+        return ledger.flows(since: mark).filter { ids.contains($0.hostID) || (scope.isSingleApp && $0.appKey == scope.app) }
             .sorted { $0.facts.started > $1.facts.started }
     }
 
@@ -823,7 +823,7 @@ final class MonitorModel {
     /// A connection like the ones to a host: what its rules are worked out for. See `judged(_:own:lookup:)`.
     func facts(for host: HostSummary) -> FlowFacts? {
         var own: FlowFacts?, lookup: FlowFacts?
-        for flow in ledger.flows.values where HostKey(flow.facts).id == host.id {
+        for flow in ledger.flows.values where flow.hostID == host.id {
             if FilterCore.isResolverLookup(flow.facts) {
                 if lookup.map({ flow.facts.started > $0.started }) ?? true { lookup = flow.facts }
             } else if own.map({ flow.facts.started > $0.started }) ?? true {

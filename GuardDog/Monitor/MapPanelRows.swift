@@ -558,7 +558,7 @@ final class RuleStandings {
             var own: [String: FlowFacts] = [:], lookups: [String: FlowFacts] = [:]
             // Newest first: the first of each kind found is the one wanted.
             for flow in monitor.flows(for: TrafficScope()) {
-                let id = HostKey(flow.facts).id
+                let id = flow.hostID
                 guard wanted.contains(id) else { continue }
                 if FilterCore.isResolverLookup(flow.facts) {
                     if lookups[id] == nil { lookups[id] = flow.facts }

@@ -2,7 +2,7 @@ import Foundation
 
 /// One connection as the Monitor keeps it: what the filter said about it as it started, and its traffic since.
 public struct LiveFlow: Sendable, Equatable, Identifiable {
-    public var facts: FlowFacts
+    public var facts: FlowFacts { didSet { keys = Keys(facts) } }
     public var received: UInt64
     public var sent: UInt64
     public var lastActivity: Date
@@ -12,10 +12,33 @@ public struct LiveFlow: Sendable, Equatable, Identifiable {
 
     public var id: UUID { facts.id }
     public var isOpen: Bool { closed == nil }
+    /// `facts.app.key`, kept with the connection.
+    public var appKey: String { keys.app }
+    /// `HostKey(facts).id`, kept with the connection.
+    public var hostID: String { keys.host }
+    /// The name of the process that made it for its app, kept with the connection.
+    public var viaName: String? { keys.via }
+
+    /// Its app's key and its host's id, worked out as its facts are set rather than each time they're asked for: the
+    /// Monitor sums up many thousands of connections by them every second, and making them is the costly part of that.
+    private var keys: Keys
+
+    private struct Keys: Sendable, Equatable {
+        var app: String
+        var host: String
+        var via: String?
+
+        init(_ facts: FlowFacts) {
+            app = facts.app.key
+            host = HostKey(app: app, direction: facts.direction, name: facts.remoteName).id
+            via = facts.via?.displayName
+        }
+    }
 
     public init(facts: FlowFacts, received: UInt64 = 0, sent: UInt64 = 0, lastActivity: Date? = nil, closed: Date? = nil,
                 verdict: FlowVerdict = .watching) {
         self.facts = facts
+        keys = Keys(facts)
         self.received = received
         self.sent = sent
         self.lastActivity = lastActivity ?? facts.started
@@ -38,16 +61,18 @@ public struct VerdictTally: Sendable, Equatable {
     public init() {}
 
     init(_ flows: [LiveFlow]) {
-        var rules = Set<UUID>()
-        for flow in flows {
-            if let entry = flow.verdict.entry, !entries.contains(entry) { entries.append(entry) }
-            switch flow.verdict.action {
-            case .allowed: allowed += 1
-            case .denied: denied += 1
-            case .waiting: waiting += 1
-            }
-            if let rule = flow.verdict.ruleID, rules.insert(rule).inserted { ruleIDs.append(rule) }
+        for flow in flows { add(flow.verdict) }
+    }
+
+    /// Counts one more connection's verdict.
+    mutating func add(_ verdict: FlowVerdict) {
+        if let entry = verdict.entry, !entries.contains(entry) { entries.append(entry) }
+        switch verdict.action {
+        case .allowed: allowed += 1
+        case .denied: denied += 1
+        case .waiting: waiting += 1
         }
+        if let rule = verdict.ruleID, !ruleIDs.contains(rule) { ruleIDs.append(rule) }
     }
 }
 
@@ -316,16 +341,18 @@ public struct TrafficLedger: Sendable {
     }
 
     private static func hosts(_ flows: some Sequence<LiveFlow>) -> [HostSummary] {
-        var byHost: [String: [LiveFlow]] = [:]
-        for flow in flows { byHost[HostKey(flow.facts).id, default: []].append(flow) }
-        return byHost.map { id, flows in host(id, flows) }
+        // In one pass, each connection added to its host's running sums: the Monitor does this every second, for every
+        // connection it holds.
+        var sums: [String: HostSums] = [:]
+        for flow in flows { sums[flow.hostID, default: HostSums(flow)].add(flow) }
+        return sums.map { id, sums in sums.summary(id) }
     }
 
     /// Each app's program, as its newest connection gave it.
     public var identities: [String: ProcessIdentity] {
         var newest: [String: FlowFacts] = [:]
-        for flow in flows.values where (newest[flow.facts.app.key]?.started ?? .distantPast) <= flow.facts.started {
-            newest[flow.facts.app.key] = flow.facts
+        for flow in flows.values where (newest[flow.appKey]?.started ?? .distantPast) <= flow.facts.started {
+            newest[flow.appKey] = flow.facts
         }
         return newest.mapValues(\.app)
     }
@@ -338,30 +365,68 @@ public struct TrafficLedger: Sendable {
         return AppSummary.build(filter.apply(hosts(), identities: identities), identities: identities, order: order)
     }
 
-    static func host(_ id: String, _ flows: [LiveFlow]) -> HostSummary {
-        let first = flows[0].facts
-        let addresses = Set(flows.compactMap(\.facts.remote?.address))
-        let scope = addresses.compactMap { IPAddress($0)?.scope }.first
-        return HostSummary(id: id, app: first.app.key, name: first.remoteName, direction: first.direction, addresses: addresses.sorted(),
-                           ports: Set(flows.compactMap(\.facts.remote?.port)).sorted(),
-                           transports: Set(flows.map(\.facts.transport)).sorted { $0.rawValue < $1.rawValue },
-                           scope: scope, viaNames: Set(flows.compactMap(\.facts.via?.displayName)).sorted(), verdicts: VerdictTally(flows),
-                           openConnections: flows.count { $0.isOpen }, totalConnections: flows.count,
-                           sent: flows.reduce(0) { $0 + $1.sent }, received: flows.reduce(0) { $0 + $1.received },
-                           firstSeen: flows.map(\.facts.started).min()!, lastActivity: flows.map(\.lastActivity).max()!,
-                           userIDs: Set(flows.compactMap(\.facts.userID)).sorted())
+    /// One host's connections, summed up as they're added.
+    private struct HostSums {
+        /// The first connection added: its app, name and direction are every one's.
+        let first: FlowFacts
+        let app: String
+        var addresses = Set<String>()
+        var ports = Set<UInt16>()
+        var transports = Set<TransportProtocol>()
+        var viaNames = Set<String>()
+        var userIDs = Set<UInt32>()
+        var verdicts = VerdictTally()
+        var open = 0
+        var total = 0
+        var sent: UInt64 = 0
+        var received: UInt64 = 0
+        var firstSeen = Date.distantFuture
+        var lastActivity = Date.distantPast
+
+        init(_ first: LiveFlow) {
+            self.first = first.facts
+            app = first.appKey
+        }
+
+        mutating func add(_ flow: LiveFlow) {
+            if let remote = flow.facts.remote {
+                addresses.insert(remote.address)
+                ports.insert(remote.port)
+            }
+            transports.insert(flow.facts.transport)
+            if let via = flow.viaName { viaNames.insert(via) }
+            if let user = flow.facts.userID { userIDs.insert(user) }
+            verdicts.add(flow.verdict)
+            if flow.isOpen { open += 1 }
+            total += 1
+            sent += flow.sent
+            received += flow.received
+            firstSeen = min(firstSeen, flow.facts.started)
+            lastActivity = max(lastActivity, flow.lastActivity)
+        }
+
+        func summary(_ id: String) -> HostSummary {
+            HostSummary(id: id, app: app, name: first.remoteName, direction: first.direction, addresses: addresses.sorted(),
+                        ports: ports.sorted(), transports: transports.sorted { $0.rawValue < $1.rawValue },
+                        scope: addresses.lazy.compactMap { IPAddress($0)?.scope }.first, viaNames: viaNames.sorted(), verdicts: verdicts,
+                        openConnections: open, totalConnections: total, sent: sent, received: received, firstSeen: firstSeen,
+                        lastActivity: lastActivity, userIDs: userIDs.sorted())
+        }
     }
 
     static func sorted(_ apps: [AppSummary], _ order: TrafficOrder) -> [AppSummary] {
-        apps.sorted { a, b in
+        // Each app's name once, rather than twice at every comparison: it's read from the program's path.
+        let named = apps.map { (app: $0, name: $0.identity.displayName) }
+        return named.sorted { first, second in
+            let a = first.app, b = second.app
             switch order {
-            case .traffic where a.sent + a.received != b.sent + b.received: a.sent + a.received > b.sent + b.received
-            case .connections where a.totalConnections != b.totalConnections: a.totalConnections > b.totalConnections
-            case .lastActivity where a.lastActivity != b.lastActivity: a.lastActivity > b.lastActivity
-            case .denials where a.verdicts.denied != b.verdicts.denied: a.verdicts.denied > b.verdicts.denied
-            default: byName(a.identity.displayName, b.identity.displayName, a.id, b.id)
+            case .traffic where a.sent + a.received != b.sent + b.received: return a.sent + a.received > b.sent + b.received
+            case .connections where a.totalConnections != b.totalConnections: return a.totalConnections > b.totalConnections
+            case .lastActivity where a.lastActivity != b.lastActivity: return a.lastActivity > b.lastActivity
+            case .denials where a.verdicts.denied != b.verdicts.denied: return a.verdicts.denied > b.verdicts.denied
+            default: return byName(first.name, second.name, a.id, b.id)
             }
-        }
+        }.map(\.app)
     }
 
     static func sorted(_ hosts: [HostSummary], _ order: TrafficOrder) -> [HostSummary] {

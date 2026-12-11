@@ -149,8 +149,12 @@ public struct ProcessIdentity: Codable, Hashable, Sendable {
 
     /// Whether the program runs in the Simulator: an app installed there, or part of a simulated device's system.
     public var isSimulator: Bool {
-        path.contains("/Library/Developer/CoreSimulator/")
+        // Byte by byte: asked of every connection, and a search that compares characters as Unicode does costs many
+        // times as much.
+        path.utf8.firstRange(of: Self.simulatorFolder.utf8) != nil
     }
+
+    private static let simulatorFolder = "/Library/Developer/CoreSimulator/"
 
     /// The app people know the program as: the outermost `.app` it sits in, else the program itself.
     public var appPath: String? { Self.outermostApp(forExecutable: path) }
