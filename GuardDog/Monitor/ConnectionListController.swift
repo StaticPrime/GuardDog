@@ -177,10 +177,11 @@ final class ConnectionListController: NSViewController, NSOutlineViewDataSource,
 
     /// The rows again, keeping what's open and chosen. Focusing on one app opens its row. While the rows are the same, in
     /// the same places, as they are between most of the Monitor's updates, what they show is updated where it is: making
-    /// every row again each second kept GuardDog busy for nothing.
+    /// every row again each second kept GuardDog busy for nothing. When rows came, went or moved, the outline is told
+    /// which (`OutlineUpdates`); it reloads only for another app or grouping.
     func reload() {
         var selected = monitor.selections
-        let before = Self.shape(rows)
+        let before = OutlineUpdates.levels(rows, id: \.id, children: \.children)
         // macOS's row chosen: programs new to it are chosen with it.
         let macOSBefore = rowsByID[TrafficTree.macOSID]
         let macOSChosen = macOSBefore.map { outlineView.isRowSelected(outlineView.row(forItem: $0)) } ?? false
@@ -209,7 +210,11 @@ final class ConnectionListController: NSViewController, NSOutlineViewDataSource,
             }
         }
         let elsewhere = monitor.sidebar != lastSidebar || monitor.grouping != lastGrouping
-        if hasLoaded, !elsewhere, Self.shape(rows) == before {
+        let levels = OutlineUpdates.levels(rows, id: \.id, children: \.children)
+        if hasLoaded, !elsewhere, levels == before {
+            refreshCells()
+        } else if hasLoaded, !elsewhere {
+            OutlineUpdates.apply(outlineView, from: before, to: levels, item: { [rowsByID] in rowsByID[$0] }, animated: false)
             refreshCells()
         } else {
             outlineView.reloadData()
@@ -223,20 +228,6 @@ final class ConnectionListController: NSViewController, NSOutlineViewDataSource,
         select(selected)
         isReloading = false
         flashNewDenials()
-    }
-
-    /// The rows' ids, in order, with their children's in brackets: the same shape means the same rows in the same places.
-    private static func shape(_ rows: [Row]) -> [String] {
-        var shape: [String] = []
-        func walk(_ row: Row) {
-            shape.append(row.id)
-            guard !row.children.isEmpty else { return }
-            shape.append("(")
-            row.children.forEach(walk)
-            shape.append(")")
-        }
-        rows.forEach(walk)
-        return shape
     }
 
     /// What the rows on screen (and those AppKit keeps ready beside them) show, updated in their own cells.
@@ -372,7 +363,7 @@ final class ConnectionListController: NSViewController, NSOutlineViewDataSource,
     }
 
     func outlineView(_ outlineView: NSOutlineView, rowViewForItem item: Any) -> NSTableRowView? {
-        MonitorRowView()
+        MonitorRowView.reused(in: outlineView)
     }
 
     // MARK: Cells
@@ -878,7 +869,23 @@ final class ConnectionListController: NSViewController, NSOutlineViewDataSource,
 
 /// A row of the list, which flashes red when one of its connections is denied.
 final class MonitorRowView: NSTableRowView {
+    private static let identifier = NSUserInterfaceItemIdentifier("MonitorRowView")
     private var flashLayer: CALayer?
+
+    /// A row view the outline put by when its row left the screen, or a new one. (One made anew for every row that
+    /// scrolls in leaves AppKit holding the old one's disclosure triangle: see `OutlineUpdates`.)
+    static func reused(in outlineView: NSOutlineView) -> MonitorRowView {
+        if let view = outlineView.makeView(withIdentifier: identifier, owner: nil) as? MonitorRowView { return view }
+        let view = MonitorRowView()
+        view.identifier = identifier
+        return view
+    }
+
+    override func prepareForReuse() {
+        super.prepareForReuse()
+        flashLayer?.removeAllAnimations()
+        flashLayer?.opacity = 0
+    }
 
     func flash() {
         wantsLayer = true

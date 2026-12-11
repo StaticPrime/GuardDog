@@ -485,7 +485,7 @@ final class RuleStandings {
             return found.generation != generation || found.entries != host.verdicts.entries
         }
         if !stale.isEmpty {
-            let facts = Self.facts(for: stale, monitor: monitor)
+            let facts = monitor.facts(for: stale)
             let disabled = state.library.disabledEntries
             for host in stale {
                 kept[host.id] = Kept(generation: generation, entries: host.verdicts.entries,
@@ -547,34 +547,6 @@ final class RuleStandings {
         }
         let listed = entry.map { entry in match.map { $0.rank < entry.rank } ?? true } ?? false
         return Ruling(exempt: false, match: match, listed: listed, entry: entry, facts: facts)
-    }
-
-    /// A connection like each host's, as the Monitor judges one (`MonitorModel.judged(_:own:lookup:)`): from the live
-    /// connections in one pass over them when there are many hosts to work out.
-    private static func facts(for hosts: [HostSummary], monitor: MonitorModel) -> [String: FlowFacts] {
-        var found: [String: FlowFacts] = [:]
-        if hosts.count > 8 {
-            let wanted = Set(hosts.map(\.id))
-            var own: [String: FlowFacts] = [:], lookups: [String: FlowFacts] = [:]
-            // Newest first: the first of each kind found is the one wanted.
-            for flow in monitor.flows(for: TrafficScope()) {
-                let id = flow.hostID
-                guard wanted.contains(id) else { continue }
-                if FilterCore.isResolverLookup(flow.facts) {
-                    if lookups[id] == nil { lookups[id] = flow.facts }
-                } else if own[id] == nil {
-                    own[id] = flow.facts
-                }
-            }
-            for host in hosts {
-                if let facts = monitor.judged(host, own: own[host.id], lookup: lookups[host.id]) { found[host.id] = facts }
-            }
-        } else {
-            for host in hosts {
-                if let facts = monitor.facts(for: host) { found[host.id] = facts }
-            }
-        }
-        return found
     }
 }
 

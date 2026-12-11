@@ -822,15 +822,26 @@ final class MonitorModel {
 
     /// A connection like the ones to a host: what its rules are worked out for. See `judged(_:own:lookup:)`.
     func facts(for host: HostSummary) -> FlowFacts? {
-        var own: FlowFacts?, lookup: FlowFacts?
-        for flow in ledger.flows.values where flow.hostID == host.id {
-            if FilterCore.isResolverLookup(flow.facts) {
-                if lookup.map({ flow.facts.started > $0.started }) ?? true { lookup = flow.facts }
-            } else if own.map({ flow.facts.started > $0.started }) ?? true {
-                own = flow.facts
+        facts(for: [host])[host.id]
+    }
+
+    /// A connection like the ones to each of these hosts, by the host's id, from one pass over the live connections.
+    func facts(for hosts: [HostSummary]) -> [String: FlowFacts] {
+        let wanted = Set(hosts.map(\.id))
+        var own: [String: FlowFacts] = [:], lookups: [String: FlowFacts] = [:]
+        for flow in ledger.flows.values where wanted.contains(flow.hostID) {
+            let facts = flow.facts
+            if FilterCore.isResolverLookup(facts) {
+                if lookups[flow.hostID].map({ facts.started > $0.started }) ?? true { lookups[flow.hostID] = facts }
+            } else if own[flow.hostID].map({ facts.started > $0.started }) ?? true {
+                own[flow.hostID] = facts
             }
         }
-        return judged(host, own: own, lookup: lookup)
+        var found: [String: FlowFacts] = [:]
+        for host in hosts {
+            if let facts = judged(host, own: own[host.id], lookup: lookups[host.id]) { found[host.id] = facts }
+        }
+        return found
     }
 
     /// What a host is judged by, from its newest live connection of its own and the newest of the DNS lookups macOS made

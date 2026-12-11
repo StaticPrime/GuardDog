@@ -115,42 +115,74 @@ final class MapPanelCell: NSTableCellView {
 
     required init?(coder: NSCoder) { fatalError("init(coder:) is not supported") }
 
-    func configure(_ content: Content) {
-        let titleFont = content.monospaced ? Theme.codeFont(11.5) : NSFont.systemFont(ofSize: content.isHost ? 12 : 12.5, weight: content.isHost ? .regular : .medium)
-        title.font = titleFont
-        title.textColor = .labelColor
-        title.lineBreakMode = content.isHost ? .byTruncatingMiddle : .byTruncatingTail
-        if let detail = content.detail {
-            let paragraph = NSMutableParagraphStyle()
-            paragraph.lineBreakMode = .byTruncatingTail
-            let text = NSMutableAttributedString(string: content.title, attributes: [.font: titleFont, .foregroundColor: NSColor.labelColor, .paragraphStyle: paragraph])
-            text.append(NSAttributedString(string: "  " + detail, attributes: [.font: NSFont.systemFont(ofSize: 10.5), .foregroundColor: NSColor.secondaryLabelColor,
-                                                                              .paragraphStyle: paragraph]))
-            title.attributedStringValue = text
-        } else {
-            title.stringValue = content.title
-        }
-        icon.image = content.image
-        icon.contentTintColor = content.image?.isTemplate == true ? .secondaryLabelColor : nil
-        iconSize?.constant = content.isHost ? 14 : 18
-        show(content.badges)
-        meter.show(samples: content.samples, totals: content.totals)
-        meter.toolTip = content.traffic
-        let figureText = NSMutableAttributedString()
+    /// What the row last showed: each part is set again only when it changes (the panel draws its rows again twice a
+    /// second, mostly with the same names and pictures).
+    private var shownTitle: (title: String, detail: String?, isHost: Bool, monospaced: Bool)?
+    private var shownFigures: (sent: String, received: String)?
+
+    private static let appFont = NSFont.systemFont(ofSize: 12.5, weight: .medium)
+    private static let hostFont = NSFont.systemFont(ofSize: 12)
+    private static let addressFont = Theme.codeFont(11.5)
+    private static let detailFont = NSFont.systemFont(ofSize: 10.5)
+    private static let figuresFont = NSFont.monospacedDigitSystemFont(ofSize: 9.5, weight: .regular)
+    private static let truncating: NSParagraphStyle = {
+        let paragraph = NSMutableParagraphStyle()
+        paragraph.lineBreakMode = .byTruncatingTail
+        return paragraph
+    }()
+    private static let figuresParagraph: NSParagraphStyle = {
         let paragraph = NSMutableParagraphStyle()
         paragraph.alignment = .right
         paragraph.maximumLineHeight = 11
-        let font = NSFont.monospacedDigitSystemFont(ofSize: 9.5, weight: .regular)
-        figureText.append(NSAttributedString(string: content.figures.sent + "\n", attributes: [.font: font, .foregroundColor: Theme.accentTextNS, .paragraphStyle: paragraph]))
-        figureText.append(NSAttributedString(string: content.figures.received, attributes: [.font: font, .foregroundColor: Theme.shieldTextNS, .paragraphStyle: paragraph]))
-        figures.attributedStringValue = figureText
-        figures.toolTip = content.traffic
+        return paragraph
+    }()
+
+    func configure(_ content: Content) {
+        if shownTitle.map({ $0 != (content.title, content.detail, content.isHost, content.monospaced) }) ?? true {
+            shownTitle = (content.title, content.detail, content.isHost, content.monospaced)
+            let titleFont = content.monospaced ? Self.addressFont : content.isHost ? Self.hostFont : Self.appFont
+            title.font = titleFont
+            title.textColor = .labelColor
+            title.lineBreakMode = content.isHost ? .byTruncatingMiddle : .byTruncatingTail
+            if let detail = content.detail {
+                let text = NSMutableAttributedString(string: content.title, attributes: [.font: titleFont, .foregroundColor: NSColor.labelColor,
+                                                                                        .paragraphStyle: Self.truncating])
+                text.append(NSAttributedString(string: "  " + detail, attributes: [.font: Self.detailFont, .foregroundColor: NSColor.secondaryLabelColor,
+                                                                                  .paragraphStyle: Self.truncating]))
+                title.attributedStringValue = text
+            } else {
+                title.stringValue = content.title
+            }
+        }
+        if icon.image !== content.image {
+            icon.image = content.image
+            icon.contentTintColor = content.image?.isTemplate == true ? .secondaryLabelColor : nil
+        }
+        iconSize?.constant = content.isHost ? 14 : 18
+        show(content.badges)
+        meter.show(samples: content.samples, totals: content.totals)
+        if meter.toolTip != content.traffic {
+            meter.toolTip = content.traffic
+            figures.toolTip = content.traffic
+        }
+        if shownFigures.map({ $0 != content.figures }) ?? true {
+            shownFigures = content.figures
+            let figureText = NSMutableAttributedString()
+            figureText.append(NSAttributedString(string: content.figures.sent + "\n", attributes: [.font: Self.figuresFont, .foregroundColor: Theme.accentTextNS,
+                                                                                                  .paragraphStyle: Self.figuresParagraph]))
+            figureText.append(NSAttributedString(string: content.figures.received, attributes: [.font: Self.figuresFont, .foregroundColor: Theme.shieldTextNS,
+                                                                                                .paragraphStyle: Self.figuresParagraph]))
+            figures.attributedStringValue = figureText
+        }
         toggle.configure(content.toggle, canDecide: content.canDecide, flipAction: content.flipAction, allowLabel: content.allowLabel,
                          denyLabel: content.denyLabel, explanation: content.toggleExplanation)
         // The row, as VoiceOver reads it ("macOS, 12 programs, …"); the control is its own element, saying what it does.
-        spoken = ([content.title] + [content.detail].compactMap { $0 } + content.badges.map(\.spoken) + [content.traffic, content.toggle.title])
+        let spoken = ([content.title] + [content.detail].compactMap { $0 } + content.badges.map(\.spoken) + [content.traffic, content.toggle.title])
             .joined(separator: ", ")
-        setAccessibilityLabel(spoken)
+        if spoken != self.spoken {
+            self.spoken = spoken
+            setAccessibilityLabel(spoken)
+        }
     }
 
     /// The figures show while the panel is wide enough.

@@ -21,9 +21,9 @@ final class MapPanelController: NSObject, NSOutlineViewDataSource, NSOutlineView
     /// The rows that were dropped at the last reload, kept a while longer: the outline doesn't keep its items, and may
     /// still point at them until it has reloaded and the run loop has turned.
     private var retired: [MapPanelRow] = []
-    /// Each row's children's ids in order, and the apps' ("" for them): when only the order changed, the rows move to
-    /// their places; when rows came or went, the outline reloads; otherwise only the rows on screen are drawn again.
-    private var levels: [String: [String]] = [:]
+    /// Each row's children's ids in order, and the apps' ("" for them): when they change, the outline is told which rows
+    /// came, went or moved (`OutlineUpdates`); otherwise only the rows on screen are drawn again.
+    private var levels: OutlineUpdates.Levels = [:]
     /// By Traffic: when each row's traffic began, kept from one reload to the next, and each row's rank this reload.
     private var ranking = TrafficRanking()
     private var ranks: [String: TrafficRank] = [:]
@@ -175,19 +175,21 @@ final class MapPanelController: NSObject, NSOutlineViewDataSource, NSOutlineView
             let added = programs.filter { !programsBefore.contains($0) && !selected.contains($0) }
             if !added.isEmpty, programs.filter(programsBefore.contains).allSatisfy(selected.contains) { monitor.selections += added }
         }
-        let levels = Self.levels(listed)
+        let levels = OutlineUpdates.levels(listed, id: \.id, children: \.children)
         if levels == self.levels {
             refreshVisibleRows()
-        } else if Self.sameRows(levels, self.levels) {
-            // Only the order changed (By Traffic, something just got busy): the rows slide to their places.
-            move(listed, parent: nil, from: self.levels)
-            self.levels = levels
-            refreshVisibleRows()
-            select(monitor.selections, scroll: false)
-        } else {
+        } else if self.levels.isEmpty {
             self.levels = levels
             outlineView.reloadData()
             select(monitor.selections, scroll: scrollsToChoice)
+        } else {
+            // Rows came, went or moved (By Traffic, something just got busy): the outline is told which, and when only
+            // the order changed, the rows slide to their places.
+            let reordered = OutlineUpdates.sameRows(levels, self.levels)
+            OutlineUpdates.apply(outlineView, from: self.levels, to: levels, item: { [rowsByID] in rowsByID[$0] }, animated: reordered)
+            self.levels = levels
+            refreshVisibleRows()
+            select(monitor.selections, scroll: reordered ? false : scrollsToChoice)
         }
         if monitor.sidebar != lastSidebar {
             // Focused on one app: its row opens (once it's listed).
@@ -202,50 +204,6 @@ final class MapPanelController: NSObject, NSOutlineViewDataSource, NSOutlineView
         }
         isSyncing = false
         flashNewDenials()
-    }
-
-    /// Each row's children's ids in order, and the apps' under "": the same levels mean the same rows in the same places.
-    private static func levels(_ rows: [MapPanelRow]) -> [String: [String]] {
-        var levels = ["": rows.map(\.id)]
-        func walk(_ row: MapPanelRow) {
-            guard !row.children.isEmpty else { return }
-            levels[row.id] = row.children.map(\.id)
-            row.children.forEach(walk)
-        }
-        rows.forEach(walk)
-        return levels
-    }
-
-    /// Whether two lists have the same rows under the same parents, whatever their order.
-    private static func sameRows(_ a: [String: [String]], _ b: [String: [String]]) -> Bool {
-        a.count == b.count && a.allSatisfy { key, ids in b[key].map { Set($0) == Set(ids) } == true }
-    }
-
-    /// Moves the rows the outline shows to their new places, animated, the open rows' children too: for a list whose
-    /// rows are the same but in another order. A closed row whose children moved has them read again, so they're in
-    /// their new order when it opens.
-    private func move(_ rows: [MapPanelRow], parent: MapPanelRow?, from old: [String: [String]]) {
-        var closed: [MapPanelRow] = []
-        func move(_ rows: [MapPanelRow], parent: MapPanelRow?) {
-            var current = old[parent?.id ?? ""] ?? []
-            for (index, row) in rows.enumerated() {
-                guard let from = current.firstIndex(of: row.id), from != index else { continue }
-                outlineView.moveItem(at: from, inParent: parent, to: index, inParent: parent)
-                current.remove(at: from)
-                current.insert(row.id, at: index)
-            }
-            for row in rows where !row.children.isEmpty {
-                if outlineView.isItemExpanded(row) {
-                    move(row.children, parent: row)
-                } else if old[row.id] != row.children.map(\.id) {
-                    closed.append(row)
-                }
-            }
-        }
-        outlineView.beginUpdates()
-        move(rows, parent: parent)
-        outlineView.endUpdates()
-        for row in closed { outlineView.reloadItem(row, reloadChildren: true) }
     }
 
     /// macOS's programs its control acts on: those a decision for the whole row covers in Details too
@@ -311,16 +269,29 @@ final class MapPanelController: NSObject, NSOutlineViewDataSource, NSOutlineView
         return standings.allows(change, any: row.children.compactMap(\.host), state: state) ? .allow : .deny
     }
 
+    /// The apps in order, each one's row id and name worked out once, not at every comparison (a name is worked out from
+    /// the program's path).
     private func sortedApps(_ apps: [AppSummary]) -> [AppSummary] {
-        apps.sorted { a, b in
-            comesFirst("a:" + a.id, "a:" + b.id, bytes: (a.sent + a.received, b.sent + b.received), names: (a.identity.displayName, b.identity.displayName))
+        var names: [String: String] = [:]
+        func name(_ app: AppSummary) -> String {
+            if let name = names[app.id] { return name }
+            let name = app.identity.displayName
+            names[app.id] = name
+            return name
         }
+        return apps.map { (app: $0, id: "a:" + $0.id) }
+            .sorted { a, b in
+                comesFirst(a.id, b.id, bytes: (a.app.sent + a.app.received, b.app.sent + b.app.received), names: (name(a.app), name(b.app)))
+            }
+            .map(\.app)
     }
 
     private func sortedHosts(_ hosts: [HostSummary]) -> [HostSummary] {
-        hosts.sorted { a, b in
-            comesFirst("h:" + a.id, "h:" + b.id, bytes: (a.sent + a.received, b.sent + b.received), names: (a.name, b.name))
-        }
+        hosts.map { (host: $0, id: "h:" + $0.id) }
+            .sorted { a, b in
+                comesFirst(a.id, b.id, bytes: (a.host.sent + a.host.received, b.host.sent + b.host.received), names: (a.host.name, b.host.name))
+            }
+            .map(\.host)
     }
 
     /// Each row's rate now (an app's is its hosts', macOS's its programs'), a bar a second for its meter, and what fills a
@@ -427,8 +398,7 @@ final class MapPanelController: NSObject, NSOutlineViewDataSource, NSOutlineView
             image = MacOSRow.icon
             monospaced = false
         case let .host(host):
-            let symbol = host.direction == .incoming ? "arrow.down.left.circle" : (host.scope == .localNetwork ? "house" : "globe")
-            image = NSImage(systemSymbolName: symbol, accessibilityDescription: nil)
+            image = host.direction == .incoming ? Self.incoming : (host.scope == .localNetwork ? Self.localNetwork : Self.internet)
             monospaced = IPAddress(host.name) != nil
         }
         var detail: String?, explanation: String?
@@ -442,6 +412,11 @@ final class MapPanelController: NSObject, NSOutlineViewDataSource, NSOutlineView
                                     flipAction: row.flipAction, allowLabel: MapPanelText.decision(.allow, row: row, monitor: monitor),
                                     denyLabel: MapPanelText.decision(.deny, row: row, monitor: monitor), toggleExplanation: explanation)
     }
+
+    /// A host's picture: made once, as the rows are drawn again twice a second.
+    private static let incoming = NSImage(systemSymbolName: "arrow.down.left.circle", accessibilityDescription: nil)
+    private static let localNetwork = NSImage(systemSymbolName: "house", accessibilityDescription: nil)
+    private static let internet = NSImage(systemSymbolName: "globe", accessibilityDescription: nil)
 
     /// An app that's an extension, or whose developer explains its connections; a host a blocklist denies.
     private func badges(for row: MapPanelRow) -> [MapPanelCell.Badge] {
@@ -503,7 +478,7 @@ final class MapPanelController: NSObject, NSOutlineViewDataSource, NSOutlineView
     }
 
     func outlineView(_ outlineView: NSOutlineView, rowViewForItem item: Any) -> NSTableRowView? {
-        MonitorRowView()
+        MonitorRowView.reused(in: outlineView)
     }
 
     func outlineView(_ outlineView: NSOutlineView, viewFor tableColumn: NSTableColumn?, item: Any) -> NSView? {
