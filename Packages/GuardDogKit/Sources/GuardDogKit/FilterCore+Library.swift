@@ -369,6 +369,7 @@ extension FilterCore {
             guard generation == listGeneration else { return }
             blocklist = index
             indexedGeneration = generation
+            self.generation += 1
             reconsiderAlerts(at: clock())
         }
     }

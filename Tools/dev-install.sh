@@ -46,6 +46,11 @@ fi
 echo "Copying it into /Applications…"
 STAGING=$(mktemp -d "${TMPDIR:-/tmp}/GuardDog.XXXXXX")
 ditto "$APP" "$STAGING/GuardDog.app"
+# A copy GuardDog's installer put there belongs to root, and only root can take it away.
+if [ -e /Applications/GuardDog.app ] && [ ! -O /Applications/GuardDog.app ]; then
+    echo "The copy in /Applications came from GuardDog's installer and belongs to root: sudo asks for your password to replace it."
+    sudo rm -rf /Applications/GuardDog.app || { rm -rf "$STAGING"; fail "the installed copy couldn't be replaced"; }
+fi
 rm -rf /Applications/GuardDog.app
 mv "$STAGING/GuardDog.app" /Applications/GuardDog.app
 rmdir "$STAGING"

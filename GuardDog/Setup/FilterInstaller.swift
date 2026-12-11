@@ -16,6 +16,8 @@ enum ExtensionState: Equatable {
 /// What installing the filter came to.
 enum ActivationResult: Equatable {
     case completed
+    /// Installed in place of another version of the filter, which macOS was running.
+    case replaced
     /// macOS finishes installing it when the Mac restarts.
     case needsRestart
 }
@@ -105,8 +107,9 @@ final class SystemFilterInstaller: FilterInstalling {
             let handler = RequestHandler()
             handler.needsApproval = { [weak self] in self?.onApprovalNeeded?() }
             handler.finished = { [weak self, weak handler] result in
+                let replaced = handler?.replaced == true
                 self?.handlers.removeAll { $0 === handler }
-                continuation.resume(returning: result == .willCompleteAfterReboot ? .needsRestart : .completed)
+                continuation.resume(returning: result == .willCompleteAfterReboot ? .needsRestart : replaced ? .replaced : .completed)
             }
             handler.failed = { [weak self, weak handler] error in
                 self?.handlers.removeAll { $0 === handler }
@@ -163,12 +166,15 @@ private final class RequestHandler: NSObject, OSSystemExtensionRequestDelegate, 
     var needsApproval: (() -> Void)?
     var finished: ((OSSystemExtensionRequest.Result) -> Void)?
     var failed: ((Error) -> Void)?
+    /// Whether the request replaced another version of the filter.
+    private(set) var replaced = false
 
     /// A new version replaces the one installed: the filter that came with this copy of GuardDog is the one that runs.
     func request(_ request: OSSystemExtensionRequest, actionForReplacingExtension existing: OSSystemExtensionProperties,
                  withExtension replacement: OSSystemExtensionProperties) -> OSSystemExtensionRequest.ReplacementAction {
         Logger(subsystem: "com.pugglesoft.GuardDog", category: "Setup")
             .info("Replacing the filter \(existing.bundleVersion, privacy: .public) with \(replacement.bundleVersion, privacy: .public)")
+        replaced = true
         return .replace
     }
 

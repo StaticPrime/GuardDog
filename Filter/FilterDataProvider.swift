@@ -12,7 +12,8 @@ import os
 /// bytes — the server name of a TLS greeting or the Host of an HTTP request — so those connections are decided once
 /// their first bytes arrive. After that, the filter sees no more of a connection's data, unless someone captures its
 /// program (`CaptureService`): then every byte of the connections the rules let through is looked at both ways, passed
-/// on, and sent to the one who asked.
+/// on, and sent to the one who asked. It does keep hold of each connection it let through while it's open, and drops
+/// it as soon as a rule comes to deny it (`FilterService`).
 ///
 /// macOS calls the filter on one queue at a time, so the work here stays small: the program's identity is cached by
 /// audit token (each process's signature is read once), and the rules are filed so a decision takes microseconds.

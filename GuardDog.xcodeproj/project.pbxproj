@@ -417,10 +417,10 @@
 			isa = PBXNativeTarget;
 			buildConfigurationList = 474400000000000000000048 /* Build configuration list for PBXNativeTarget "GuardDogFilter" */;
 			buildPhases = (
+				474400000000000000000044 /* Stamp a Debug Build */,
 				474400000000000000000041 /* Sources */,
 				474400000000000000000042 /* Frameworks */,
 				474400000000000000000043 /* Resources */,
-				474400000000000000000044 /* Stamp a Debug Build */,
 			);
 			buildRules = (
 			);
@@ -636,15 +636,17 @@
 			inputFileListPaths = (
 			);
 			inputPaths = (
+				"$(SRCROOT)/Filter/Info.plist",
 			);
 			name = "Stamp a Debug Build";
 			outputFileListPaths = (
 			);
 			outputPaths = (
+				"$(DERIVED_FILE_DIR)/Info.plist",
 			);
 			runOnlyForDeploymentPostprocessing = 0;
 			shellPath = /bin/sh;
-			shellScript = "# A debug build's filter gets a new build number every time, so that installing it replaces the one macOS is running\n# (macOS keeps a filter whose version hasn't changed), and an XPC service name to match. Release builds keep the\n# project's build number.\nif [ \"$CONFIGURATION\" != Debug ]; then exit 0; fi\nversion=\"$CURRENT_PROJECT_VERSION.$(date +%s)\"\nplist=\"$TARGET_BUILD_DIR/$INFOPLIST_PATH\"\n/usr/libexec/PlistBuddy -c \"Set :CFBundleVersion $version\" \"$plist\"\n/usr/libexec/PlistBuddy -c \"Set :NetworkExtension:NEMachServiceName $GUARDDOG_TEAM_ID.com.pugglesoft.GuardDog.filter.$version\" \"$plist\"\n";
+			shellScript = "# A debug build's filter gets a new build number every time, so that installing it replaces the one macOS is running\n# (macOS keeps a filter whose version hasn't changed), and an XPC service name to match. The stamped copy of\n# Filter/Info.plist is the one Xcode then processes, so the filter is signed and embedded again with it. Release\n# builds use Filter/Info.plist itself, with the project's build number.\nout=\"$DERIVED_FILE_DIR/Info.plist\"\nmkdir -p \"$DERIVED_FILE_DIR\"\ncp \"$SRCROOT/Filter/Info.plist\" \"$out\"\nif [ \"$CONFIGURATION\" != Debug ]; then exit 0; fi\nstamp=\".$(date +%s)\"\nfor key in :CFBundleVersion :NetworkExtension:NEMachServiceName; do\n    value=$(/usr/libexec/PlistBuddy -c \"Print $key\" \"$out\")\n    /usr/libexec/PlistBuddy -c \"Set $key $value$stamp\" \"$out\"\ndone\n";
 		};
 /* End PBXShellScriptBuildPhase section */
 
@@ -788,7 +790,7 @@
 				ENABLE_HARDENED_RUNTIME = YES;
 				ENABLE_USER_SCRIPT_SANDBOXING = NO;
 				GENERATE_INFOPLIST_FILE = NO;
-				INFOPLIST_FILE = Filter/Info.plist;
+				INFOPLIST_FILE = "$(DERIVED_FILE_DIR)/Info.plist";
 				LD_RUNPATH_SEARCH_PATHS = (
 					"$(inherited)",
 					"@executable_path/../Frameworks",

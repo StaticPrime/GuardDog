@@ -171,6 +171,9 @@ final class FilterSetup {
             case .completed:
                 personAsked = true
                 await ensureFilterOn(generation)
+            case .replaced:
+                personAsked = true
+                await ensureFilterOn(generation, resaving: true)
             }
         } catch {
             guard generation == self.generation else { return }
@@ -179,9 +182,21 @@ final class FilterSetup {
         }
     }
 
-    private func ensureFilterOn(_ generation: Int) async {
+    /// Turns the filter on in macOS's settings, unless the person turned it off there. `resaving`: the filter was just
+    /// replaced, so its setting is saved again even when it's on. macOS starts a filter only if it's signed as the copy of
+    /// GuardDog that saved the setting was: saving it again from this copy keeps a build signed another way (a debug
+    /// build in place of a release, or the other way round) from being refused, which would leave the Mac unfiltered.
+    private func ensureFilterOn(_ generation: Int, resaving: Bool = false) async {
         if await installer.isFilterEnabled() {
             guard generation == self.generation else { return }
+            if resaving {
+                do {
+                    try await installer.enableFilter()
+                } catch {
+                    log.error("The filter's setting couldn't be saved again: \(error.localizedDescription, privacy: .public)")
+                }
+                guard generation == self.generation else { return }
+            }
             await connect(generation)
             return
         }

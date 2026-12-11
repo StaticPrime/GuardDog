@@ -53,6 +53,12 @@ public struct FlowResolution: Sendable, Equatable {
     public var flowID: UUID
     public var verdict: FlowVerdict
     public var resume: Bool
+
+    public init(flowID: UUID, verdict: FlowVerdict, resume: Bool) {
+        self.flowID = flowID
+        self.verdict = verdict
+        self.resume = resume
+    }
 }
 
 public enum FilterCoreError: Error, Equatable, LocalizedError {
@@ -124,6 +130,8 @@ public final class FilterCore: @unchecked Sendable {
     /// The second cues were last counted in, and how many were sent in it (`ConnectionCue.perSecond`).
     var cueSecond = Date.distantPast
     var cuesThisSecond = 0
+    /// See `rulingGeneration`.
+    var generation = 0
 
     private struct Waiting {
         var flowID: UUID
@@ -332,20 +340,12 @@ public final class FilterCore: @unchecked Sendable {
         if let own = ownProcessID, facts.pid == own { return .allow(.exempt) }
         if !settings.filterSwitch.isOn(at: now) { return .allow(.filterOff) }
         var askRule: UUID?
-        var match = compiled.decide(facts, isActive: { self.lasts($0, for: facts, at: now) })
-        // A name read from the connection's own first bytes, which the app writes itself, and that no DNS answer
-        // gave the address: with Settings ▸ Security's "Verify server names", it can deny but not allow. Any other
-        // rule decides as if there were no name.
-        if settings.security.verifiesServerNames, Self.isUnverifiedName(facts), match?.rule.action != .deny {
-            var unnamed = facts
-            unnamed.remoteHostname = nil
-            match = compiled.decide(unnamed, isActive: { self.lasts($0, for: unnamed, at: now) })
+        let ruling = ruling(facts, at: now)
+        if let entry = ruling.listed {
+            noteEntryUse(entry, at: now)
+            return .deny(FlowVerdict(.denied, .blocklist, entry: entry))
         }
-        if let listed = blocklist.match(facts, disabled: library.disabledEntries), match.map({ $0.rank < listed.rank }) ?? true {
-            noteEntryUse(listed.entry, at: now)
-            return .deny(FlowVerdict(.denied, .blocklist, entry: listed.entry))
-        }
-        if let match {
+        if let match = ruling.match {
             noteUse(match.rule.id, at: now)
             switch match.rule.action {
             case .allow: return .allow(FlowVerdict(.allowed, .rule, rule: match.rule.id))
@@ -368,6 +368,56 @@ public final class FilterCore: @unchecked Sendable {
             return silently(facts, action: settings.fallback.action, reason: .fallback, at: now)
         }
         return hold(facts, presenter: presenter, askRule: askRule, changed: changed, at: now)
+    }
+
+    /// What the rules and the blocklists say of a connection: the blocklist entry that denies it, else the rule that
+    /// decides it first, if any.
+    private func ruling(_ facts: FlowFacts, at now: Date) -> (listed: String?, match: RuleMatch?) {
+        var match = compiled.decide(facts, isActive: { self.lasts($0, for: facts, at: now) })
+        // A name read from the connection's own first bytes, which the app writes itself, and that no DNS answer
+        // gave the address: with Settings ▸ Security's "Verify server names", it can deny but not allow. Any other
+        // rule decides as if there were no name.
+        if settings.security.verifiesServerNames, Self.isUnverifiedName(facts), match?.rule.action != .deny {
+            var unnamed = facts
+            unnamed.remoteHostname = nil
+            match = compiled.decide(unnamed, isActive: { self.lasts($0, for: unnamed, at: now) })
+        }
+        if let listed = blocklist.match(facts, disabled: library.disabledEntries), match.map({ $0.rank < listed.rank }) ?? true {
+            return (listed.entry, nil)
+        }
+        return (nil, match)
+    }
+
+    /// Changes whenever something that decides connections may have: the rules, the settings, the profile, the groups
+    /// or the blocklists. The filter then looks again at the connections open (`reconsider`).
+    public var rulingGeneration: Int { lock.withLock { generation } }
+
+    /// The connections already open that a rule or a blocklist now denies, with their verdicts: the filter cuts them
+    /// off. Nothing else ends an open connection: one that no rule covers stays open, whatever the mode, and none is
+    /// asked about. Those GuardDog never decides (the resolver's lookups, its own) stay open too, as does everything
+    /// while the filter is off.
+    public func reconsider(_ open: [FlowFacts]) -> [UUID: FlowVerdict] {
+        lock.withLock {
+            let now = clock()
+            guard settings.filterSwitch.isOn(at: now) else { return [:] }
+            var denied: [UUID: FlowVerdict] = [:]
+            for facts in open where !Self.isResolverLookup(facts) && (ownProcessID == nil || facts.pid != ownProcessID) {
+                let ruling = ruling(facts, at: now)
+                let verdict: FlowVerdict
+                if let entry = ruling.listed {
+                    noteEntryUse(entry, at: now)
+                    verdict = FlowVerdict(.denied, .blocklist, entry: entry)
+                } else if let rule = ruling.match?.rule, rule.action == .deny {
+                    noteUse(rule.id, at: now)
+                    verdict = FlowVerdict(.denied, .rule, rule: rule.id)
+                } else {
+                    continue
+                }
+                denied[facts.id] = verdict
+                cue(facts, verdict)
+            }
+            return denied
+        }
     }
 
     /// The filter's own process, whose connections are always allowed.
@@ -852,6 +902,8 @@ public final class FilterCore: @unchecked Sendable {
         let start = rules.count
         rules.append(contentsOf: new)
         compiled.append(new.filter(applies))
+        // Only a rule that denies can end a connection that's open (a silent mode that allows adds one per new kind).
+        if new.contains(where: { $0.action == .deny && $0.isEnabled }) { generation += 1 }
         for (offset, rule) in new.enumerated() {
             indexByID[rule.id] = start + offset
             if rule.isEnabled, case let .program(program) = rule.process, program.checksIdentity, !program.identity.path.isEmpty,
@@ -877,6 +929,7 @@ public final class FilterCore: @unchecked Sendable {
     }
 
     func rulesDidChange() {
+        generation += 1
         compiled = CompiledRules(rules.filter(applies))
         reindex()
         rulesChanged = true
@@ -884,6 +937,7 @@ public final class FilterCore: @unchecked Sendable {
     }
 
     func settingsDidChange() {
+        generation += 1
         settingsChanged = true
         events.append(.settings(settings))
         if settings.advanced.extraLocalNetworks != appliedLocalNetworks {
@@ -893,6 +947,7 @@ public final class FilterCore: @unchecked Sendable {
     }
 
     func libraryDidChange() {
+        generation += 1
         libraryChanged = true
         events.append(.library(library))
     }

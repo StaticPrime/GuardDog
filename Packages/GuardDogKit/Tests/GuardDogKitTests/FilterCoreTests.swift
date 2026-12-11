@@ -352,6 +352,49 @@ struct FilterCoreTests {
         #expect(core.currentRules.count == 2 && Set(core.currentRules.map(\.id)).count == 2, "an added copy gets its own identifier")
     }
 
+    @Test("open connections a rule now denies are cut off, whatever let them through; nothing else ends one")
+    func reconsiderOpen() throws {
+        // Safari may reach www.example.com for 5 minutes.
+        let allowFor5 = F.rule(.program(ProgramMatch(identity: F.safari)), .hosts(["www.example.com"]), lifetime: .until(clock.now + 300))
+        let core = core([allowFor5])
+        let safari = F.flow(), curl = F.flow(app: F.curl, host: "downloads.example.org")
+        let lookup = F.flow(app: SampleTraffic.mDNSResponder, host: nil, address: "9.9.9.9", port: 53, transport: .udp)
+        #expect(core.reconsider([safari, curl, lookup]).isEmpty, "no rule denies them, and the mode ends none")
+
+        // A rule denying curl: its connection is cut, and neither Safari's nor the resolver's lookup.
+        let before = core.rulingGeneration
+        let denyCurl = F.rule(.program(ProgramMatch(identity: F.curl)), action: .deny)
+        try core.addRules([denyCurl, F.rule(.any, .addresses(["9.9.9.9"]), action: .deny, ports: .single(53))])
+        #expect(core.rulingGeneration != before)
+        #expect(core.reconsider([safari, curl, lookup]) == [curl.id: FlowVerdict(.denied, .rule, rule: denyCurl.id)])
+        #expect(core.currentRules.first { $0.id == denyCurl.id }?.useCount == 1, "a cut counts as the rule's use")
+
+        // Safari's Allow for 5 minutes ends, over a rule denying it: then its connection is cut too.
+        let denySafari = F.rule(action: .deny)
+        try core.addRules([denySafari])
+        #expect(core.reconsider([safari]).isEmpty, "the Allow for this host decides first while it lasts")
+        let beforeEnd = core.rulingGeneration
+        clock.advance(300)
+        core.tick()
+        #expect(core.rulingGeneration != beforeEnd)
+        #expect(core.reconsider([safari])[safari.id]?.ruleID == denySafari.id)
+
+        // With the filter off, nothing is cut.
+        var settings = core.currentSettings
+        settings.filterSwitch = .off
+        core.setSettings(settings)
+        #expect(core.reconsider([safari, curl]).isEmpty)
+
+        // The Allow rules a silent mode adds can't deny anything, so they don't ask for a look at what's open.
+        settings.filterSwitch = .on
+        settings.mode = .allowSilently
+        core.setSettings(settings)
+        let quiet = core.rulingGeneration
+        if case .allow = core.decide(F.flow(app: F.webKit, host: "other.example.net"), presenter: .helper) {} else { Issue.record("allowed silently") }
+        #expect(core.currentRules.contains { $0.needsReview && $0.action == .allow })
+        #expect(core.rulingGeneration == quiet)
+    }
+
     @Test("updating a rule keeps its use; deleting takes it away")
     func updateAndDelete() throws {
         let rule = F.rule(.any, action: .allow)

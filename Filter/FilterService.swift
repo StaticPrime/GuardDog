@@ -64,6 +64,9 @@ final class FilterService: @unchecked Sendable {
     private var peeking: [UUID: FlowFacts] = [:]
     /// The resolver's lookups, whose answers are read for names.
     private var lookups: Set<UUID> = []
+    /// The connections let through (or waiting for an answer) that are still open: looked at again whenever the rules
+    /// change, and cut off when they now deny them.
+    private var letThrough: [UUID: OpenFlow] = [:]
     private var recorder = HistoryRecorder()
     private var pendingEvents: [FilterEvent] = []
     private var pendingTraffic: [UUID: FlowTraffic] = [:]
@@ -87,6 +90,13 @@ final class FilterService: @unchecked Sendable {
     /// GuardDog is being uninstalled and its data was deleted: nothing is written again, though macOS may keep the
     /// filter running until the Mac restarts.
     private var isErased = false
+
+    private struct OpenFlow {
+        let flow: NEFilterSocketFlow
+        let facts: FlowFacts
+        /// The rules' `rulingGeneration` it was last decided by.
+        var generation: Int
+    }
 
     let startedAt = Date()
 
@@ -397,6 +407,7 @@ final class FilterService: @unchecked Sendable {
             peeking.removeValue(forKey: facts.id)
         }
         let hidden = core.hides(facts)
+        let generation = core.rulingGeneration
         let decision = core.decide(facts, presenter: presenter(for: facts))
         var newAlert = false
         lock.withLock {
@@ -407,6 +418,7 @@ final class FilterService: @unchecked Sendable {
                 held.removeValue(forKey: facts.id)
                 heldFromData.remove(facts.id)
                 verdict = allowed
+                if allowed.reason != .exempt { keepOpen(facts, flow, generation) }
             case let .deny(denied):
                 held.removeValue(forKey: facts.id)
                 heldFromData.remove(facts.id)
@@ -415,6 +427,7 @@ final class FilterService: @unchecked Sendable {
             case let .pause(_, isNew):
                 verdict = .waiting
                 newAlert = isNew
+                keepOpen(facts, flow, generation)
             }
             guard !hidden else { return }
             recorder.started(facts, verdict: verdict)
@@ -442,6 +455,7 @@ final class FilterService: @unchecked Sendable {
             if closed {
                 lookups.remove(id)
                 peeking.removeValue(forKey: id)
+                letThrough.removeValue(forKey: id)
             }
             guard var record = open[id] else { return }
             record.traffic = traffic
@@ -458,6 +472,39 @@ final class FilterService: @unchecked Sendable {
                 if !clients.isEmpty { pendingTraffic[id] = traffic }
             }
         }
+    }
+
+    /// Keeps hold of a connection let through, or waiting, while it's open. Behind `lock`.
+    private func keepOpen(_ facts: FlowFacts, _ flow: NEFilterFlow, _ generation: Int) {
+        guard let socket = flow as? NEFilterSocketFlow else { return }
+        if letThrough.count >= Self.openKept, let oldest = letThrough.values.min(by: { $0.facts.started < $1.facts.started }) {
+            letThrough.removeValue(forKey: oldest.facts.id)
+        }
+        letThrough[facts.id] = OpenFlow(flow: socket, facts: facts, generation: generation)
+    }
+
+    /// Cuts off the open connections the rules now deny, once what decides connections has changed since they were
+    /// decided: a rule that denies them, an Allow rule that ended or was turned off, a blocklist, a profile, or the filter
+    /// coming back on. macOS drops each at once, both ways, and the app sees its connection fail. Only on `flushQueue`.
+    private func cutOffDenied() {
+        let current = core.rulingGeneration
+        let open = lock.withLock { letThrough.values.filter { $0.generation != current && held[$0.facts.id] == nil } }
+        guard !open.isEmpty, let provider else { return }
+        let denied = core.reconsider(open.map(\.facts))
+        let cut = open.compactMap { flow in denied[flow.facts.id].map { (flow, $0) } }
+        for (flow, _) in cut { provider.update(flow.flow, using: .drop(), for: .any) }
+        lock.withLock {
+            for flow in open {
+                if denied[flow.facts.id] != nil {
+                    letThrough.removeValue(forKey: flow.facts.id)
+                } else {
+                    letThrough[flow.facts.id]?.generation = current
+                }
+            }
+        }
+        guard !cut.isEmpty else { return }
+        apply(cut.map { FlowResolution(flowID: $0.0.facts.id, verdict: $0.1, resume: false) })
+        log.info("Cut off \(cut.count) open connection(s) the rules now deny")
     }
 
     private func keepClosed(_ record: FlowRecord) {
@@ -492,6 +539,7 @@ final class FilterService: @unchecked Sendable {
                 if let flow = held.removeValue(forKey: resolution.flowID), resolution.resume {
                     resumes.append((flow, resolution.verdict, fromData))
                 }
+                if resolution.verdict.action == .denied { letThrough.removeValue(forKey: resolution.flowID) }
                 recorder.decided(resolution.flowID, verdict: resolution.verdict, at: now)
                 guard var record = open[resolution.flowID] else { continue }
                 record.verdict = resolution.verdict
@@ -740,6 +788,7 @@ final class FilterService: @unchecked Sendable {
         }
         let (coreEvents, resolutions) = core.drain()
         apply(resolutions)
+        cutOffDenied()
         let changes = core.takeChanges()
         let erased = lock.withLock { isErased }
         if !erased, let settings = changes.settings {
