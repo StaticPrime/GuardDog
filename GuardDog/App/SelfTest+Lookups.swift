@@ -1,3 +1,4 @@
+#if DEBUG
 import AppKit
 import GuardDogKit
 
@@ -80,3 +81,4 @@ extension SelfTest {
         app.settings.monitorLayout = kept.layout
     }
 }
+#endif

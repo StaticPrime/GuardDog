@@ -1,3 +1,4 @@
+#if DEBUG
 import AppKit
 import GuardDogKit
 
@@ -146,3 +147,4 @@ extension SelfTest {
         monitor.apply([.closed(FlowTraffic(id: id, received: 2_000, sent: 300, at: now))])
     }
 }
+#endif
