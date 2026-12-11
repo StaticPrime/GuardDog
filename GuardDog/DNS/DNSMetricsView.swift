@@ -162,9 +162,10 @@ struct DNSServerCard: View {
         }
         .padding(10)
         .frame(maxWidth: .infinity, alignment: .leading)
-        .background(RoundedRectangle(cornerRadius: 8, style: .continuous).fill(Theme.surface))
+        .glassCard(cornerRadius: 8)
+        // A server that's failing or set aside says so around its card.
         .overlay(RoundedRectangle(cornerRadius: 8, style: .continuous)
-            .strokeBorder(status == .setAside ? Theme.danger : status == .failing ? Theme.warning : Theme.divider))
+            .strokeBorder(status == .setAside ? Theme.danger : status == .failing ? Theme.warning : .clear))
         .accessibilityElement(children: .combine)
     }
 

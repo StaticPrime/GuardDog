@@ -9,26 +9,28 @@ struct InspectorView: View {
 
     var body: some View {
         ScrollView {
-            VStack(alignment: .leading, spacing: 12) {
-                if monitor.sidebar == .dns {
-                    DNSInspector(app: app)
-                } else if monitor.sidebar.listsRules {
-                    RulesInspector(app: app)
-                } else if monitor.sidebar.isRules {
-                    OrganizeInspector(app: app)
-                } else if let entry = monitor.logChoice {
-                    LogLineCards(app: app, entry: monitor.log.first { $0.id == entry.id } ?? entry)
-                } else if let selection = monitor.selection, let node = monitor.node(for: selection) {
-                    SelectionCards(app: app, node: node)
-                } else if monitor.selections.count > 1 {
-                    ChosenSummary(app: app)
-                } else {
-                    MonitorSummary(app: app)
+            GlassGroup {
+                VStack(alignment: .leading, spacing: 12) {
+                    if monitor.sidebar == .dns {
+                        DNSInspector(app: app)
+                    } else if monitor.sidebar.listsRules {
+                        RulesInspector(app: app)
+                    } else if monitor.sidebar.isRules {
+                        OrganizeInspector(app: app)
+                    } else if let entry = monitor.logChoice {
+                        LogLineCards(app: app, entry: monitor.log.first { $0.id == entry.id } ?? entry)
+                    } else if let selection = monitor.selection, let node = monitor.node(for: selection) {
+                        SelectionCards(app: app, node: node)
+                    } else if monitor.selections.count > 1 {
+                        ChosenSummary(app: app)
+                    } else {
+                        MonitorSummary(app: app)
+                    }
                 }
             }
             .padding(12)
         }
-        .background(Theme.canvas)
+        .windowGlass()
         .accessibilityLabel("Inspector")
     }
 }

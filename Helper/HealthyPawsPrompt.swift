@@ -14,11 +14,12 @@ enum HealthyPawsPrompt {
     static func show() {
         guard !isShown else { return }
         let closer = SheetCloser()
-        let host = NSHostingController(rootView: HealthyPawsQuestion(closer: closer))
+        let host = NSHostingController(rootView: HealthyPawsQuestion(closer: closer).floatingGlass())
         host.sizingOptions = .preferredContentSize
         let panel = KeyablePanel(contentViewController: host)
         panel.title = "HealthyPaws"
         panel.styleMask = [.titled, .closable, .nonactivatingPanel]
+        panel.wearGlass()
         panel.level = .floating
         panel.collectionBehavior = [.canJoinAllSpaces, .fullScreenAuxiliary]
         panel.identifier = NSUserInterfaceItemIdentifier("GuardDogHealthyPawsQuestion")

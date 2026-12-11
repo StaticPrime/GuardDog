@@ -43,7 +43,12 @@ struct HelperPanelView: View {
             footer
         }
         .frame(width: 340)
-        .background(Theme.canvas)
+        // Under the icon, the popover is glass already; in a window of its own, the panel brings its own. Either way
+        // what's carded in it is a thin pane.
+        .environment(\.isOnGlass, true)
+        .background {
+            if inWindow { FloatingGround().ignoresSafeArea() } else { Theme.paneWash }
+        }
     }
 
     // MARK: Parts
@@ -289,7 +294,7 @@ struct HelperPanelView: View {
             Spacer()
         }
         .padding(9)
-        .background(RoundedRectangle(cornerRadius: 8, style: .continuous).fill(Theme.accent.opacity(Theme.badgeTint)))
+        .badgeBackground(Theme.accent, in: RoundedRectangle(cornerRadius: 8, style: .continuous))
     }
 
     private var blocked: some View {

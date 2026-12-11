@@ -38,7 +38,7 @@ struct DNSPage: View {
                 log
             }
         }
-        .background(Theme.surface)
+        .background(Theme.surfaceWash)
         .onAppear { dns.watch() }
         .onDisappear { dns.unwatch() }
     }
@@ -54,7 +54,7 @@ struct DNSPage: View {
         }
         .scrollBounceBehavior(.basedOnSize)
         .frame(height: min(max(figuresHeight, 60), Self.figuresLimit))
-        .background(Theme.canvas)
+        .background(Theme.canvasWash)
         .overlay(alignment: .bottom) { Rectangle().fill(Theme.divider).frame(height: 1) }
         .accessibilityLabel("DNS figures")
     }
@@ -84,7 +84,7 @@ struct DNSPage: View {
         }
         .padding(.horizontal, 14)
         .padding(.vertical, 7)
-        .background(Theme.bar)
+        .background(Theme.barWash)
         .overlay(alignment: .bottom) { Rectangle().fill(Theme.divider).frame(height: 1) }
     }
 
@@ -202,6 +202,8 @@ struct DNSPage: View {
                     }
                 }
             }
+            .scrollContentBackground(.hidden)
+            .alternatingRowBackgrounds(.disabled)
             .accessibilityLabel("DNS lookups")
         }
     }

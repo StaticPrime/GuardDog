@@ -91,7 +91,7 @@ final class MapSearchBar: NSView, NSTextFieldDelegate {
     override func draw(_ dirtyRect: NSRect) {
         let radius = bounds.height / 2
         let shape = NSBezierPath(roundedRect: bounds.insetBy(dx: 0.75, dy: 0.75), xRadius: radius - 0.75, yRadius: radius - 0.75)
-        Theme.surfaceNS.setFill()
+        Theme.surfaceWashNS.setFill()
         shape.fill()
         (isEditing ? Theme.accentNS : Theme.dividerNS).setStroke()
         shape.lineWidth = isEditing ? 1.5 : 1

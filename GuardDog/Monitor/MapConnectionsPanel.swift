@@ -22,7 +22,7 @@ struct MapConnectionsPanel: View {
             Rectangle().fill(Theme.divider).frame(height: 1)
             footer
         }
-        .background(Theme.surface)
+        .background(Theme.surfaceWash)
     }
 
     // MARK: The header
@@ -66,7 +66,7 @@ struct MapConnectionsPanel: View {
         .padding(.horizontal, 10)
         .padding(.top, 8)
         .padding(.bottom, 5)
-        .background(Theme.bar)
+        .background(Theme.barWash)
     }
 
     @ViewBuilder private var capsules: some View {
@@ -215,7 +215,7 @@ private struct NarrowingCapsule: View {
         .padding(.leading, 6)
         .padding(.trailing, 5)
         .frame(height: 22)
-        .background(Capsule().fill(Theme.accent.opacity(Theme.badgeTint)))
+        .badgeBackground(Theme.accent, in: Capsule())
         .help(help)
         .accessibilityElement(children: .contain)
         .accessibilityLabel(spoken ?? text)
@@ -248,7 +248,7 @@ private struct TotalTile: View {
         .padding(.horizontal, 8)
         .padding(.vertical, 6)
         .frame(maxWidth: .infinity)
-        .background(RoundedRectangle(cornerRadius: 8, style: .continuous).fill(tint.opacity(Theme.badgeTint)))
+        .badgeBackground(tint, in: RoundedRectangle(cornerRadius: 8, style: .continuous))
         .help(help)
         .accessibilityElement(children: .ignore)
         .accessibilityLabel("\(title) \(bytes == 0 ? "nothing" : ByteText.string(bytes))")

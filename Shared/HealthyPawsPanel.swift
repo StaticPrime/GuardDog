@@ -22,11 +22,12 @@ enum HealthyPawsPanel {
             return
         }
         let closer = SheetCloser()
-        let host = NSHostingController(rootView: HealthyPawsChecksView(checks: checks, closer: closer))
+        let host = NSHostingController(rootView: HealthyPawsChecksView(checks: checks, closer: closer).floatingGlass())
         host.sizingOptions = .preferredContentSize
         let panel = KeyablePanel(contentViewController: host)
         panel.title = "HealthyPaws"
         panel.styleMask = [.titled, .closable, .nonactivatingPanel]
+        panel.wearGlass()
         panel.level = .floating
         panel.collectionBehavior = [.canJoinAllSpaces, .fullScreenAuxiliary]
         panel.identifier = NSUserInterfaceItemIdentifier("GuardDogHealthyPawsChecks")

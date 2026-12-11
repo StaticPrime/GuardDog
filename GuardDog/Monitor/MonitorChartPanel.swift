@@ -40,7 +40,7 @@ struct MonitorChartPanel: View {
         .padding(.horizontal, 14)
         .padding(.top, 8)
         .padding(.bottom, 6)
-        .background(Theme.surface)
+        .background(Theme.surfaceWash)
     }
 
     /// The Map view's panel: the chart, then zoom out and in, back, the time shown, forward and Now.
@@ -264,7 +264,7 @@ struct MonitorFilterBar: View {
         .controlSize(.small)
         .padding(.horizontal, 14)
         .frame(height: 34)
-        .background(Theme.bar)
+        .background(Theme.barWash)
         .overlay(alignment: .top) { Rectangle().fill(Theme.divider).frame(height: 1) }
         .overlay(alignment: .bottom) { Rectangle().fill(Theme.divider).frame(height: 1) }
     }
@@ -317,7 +317,7 @@ private struct FromNowCapsule: View {
         .foregroundStyle(Theme.accentText)
         .padding(.horizontal, 8)
         .frame(height: 22)
-        .background(Capsule().fill(Theme.accent.opacity(Theme.badgeTint)))
+        .badgeBackground(Theme.accent, in: Capsule())
         .fixedSize()
         .help("From Now: only what happened since \(since.formatted(date: .omitted, time: .standard)) is listed")
         .accessibilityElement(children: .contain)

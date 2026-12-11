@@ -154,12 +154,14 @@ final class CaptureController: NSObject, NSMenuItemValidation, NSWindowDelegate 
     // MARK: The window
 
     private func show(_ session: CaptureSession) {
-        let host = NSHostingController(rootView: CaptureView(session: session, stop: { [weak self] in self?.stop(session.id) },
-                                                             close: { [weak self] in self?.panels[session.id]?.close() }))
+        let view = CaptureView(session: session, stop: { [weak self] in self?.stop(session.id) },
+                               close: { [weak self] in self?.panels[session.id]?.close() })
+        let host = NSHostingController(rootView: view.floatingGlass())
         host.sizingOptions = .preferredContentSize
         let panel = KeyablePanel(contentViewController: host)
         panel.title = "Capture Traffic"
         panel.styleMask = [.titled, .closable, .nonactivatingPanel]
+        panel.wearGlass()
         panel.becomesKeyOnlyIfNeeded = true
         panel.level = .floating
         panel.collectionBehavior = [.canJoinAllSpaces, .fullScreenAuxiliary]

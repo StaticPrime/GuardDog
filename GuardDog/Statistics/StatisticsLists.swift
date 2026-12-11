@@ -30,8 +30,7 @@ struct StatisticsCard<Accessory: View, Content: View>: View {
         }
         .padding(14)
         .frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .topLeading)
-        .background(RoundedRectangle(cornerRadius: 10, style: .continuous).fill(Theme.surface))
-        .overlay(RoundedRectangle(cornerRadius: 10, style: .continuous).strokeBorder(Theme.divider))
+        .glassCard(cornerRadius: 10)
         .accessibilityElement(children: .contain)
         .accessibilityLabel(title)
     }

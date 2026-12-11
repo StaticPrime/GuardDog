@@ -72,7 +72,7 @@ struct BlocklistsView: View {
                 }
             }
         }
-        .background(Theme.surface)
+        .background(Theme.surfaceWash)
     }
 
     private func summary(_ lists: [Blocklist]) -> String {
@@ -137,6 +137,8 @@ struct BlocklistsView: View {
         } primaryAction: { ids in
             if let id = ids.first { app.monitor.sidebar = .blocklist(id) }
         }
+        .scrollContentBackground(.hidden)
+        .alternatingRowBackgrounds(.disabled)
         .accessibilityLabel("Blocklists")
     }
 }
@@ -197,7 +199,7 @@ struct BlocklistEntriesView: View {
                 table
             }
         }
-        .background(Theme.surface)
+        .background(Theme.surfaceWash)
         .task(id: Reload(query: query, library: state.library)) { await load() }
     }
 
@@ -232,7 +234,7 @@ struct BlocklistEntriesView: View {
         }
         .padding(.horizontal, 14)
         .padding(.vertical, 8)
-        .background(Theme.canvas)
+        .background(Theme.canvasWash)
         .overlay(alignment: .bottom) { Rectangle().fill(Theme.divider).frame(height: 1) }
     }
 
@@ -250,7 +252,7 @@ struct BlocklistEntriesView: View {
         .font(.gd(12))
         .padding(.horizontal, 14)
         .frame(height: 30)
-        .background(Theme.bar)
+        .background(Theme.barWash)
         .overlay(alignment: .bottom) { Rectangle().fill(Theme.divider).frame(height: 1) }
     }
 
@@ -300,6 +302,8 @@ struct BlocklistEntriesView: View {
                     .background(.bar)
             }
         }
+        .scrollContentBackground(.hidden)
+        .alternatingRowBackgrounds(.disabled)
         .accessibilityLabel("Blocklist entries")
     }
 

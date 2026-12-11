@@ -75,10 +75,12 @@ struct ConnectionLogView: View {
                     menu(for: chosen)
                     HealthyPawsScanButton(programs: chosen.map(\.app))
                 }
+                .scrollContentBackground(.hidden)
+                .alternatingRowBackgrounds(.disabled)
                 .accessibilityLabel("Connection log")
             }
         }
-        .background(Theme.surface)
+        .background(Theme.surfaceWash)
     }
 
     /// The line chosen, which the inspector shows.

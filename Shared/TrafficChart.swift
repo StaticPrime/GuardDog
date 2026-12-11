@@ -322,8 +322,7 @@ private struct HoverFigures: View {
         .monospacedDigit()
         .padding(.horizontal, 8)
         .padding(.vertical, 5)
-        .background(RoundedRectangle(cornerRadius: 6, style: .continuous).fill(Theme.surface.opacity(0.94)))
-        .overlay(RoundedRectangle(cornerRadius: 6, style: .continuous).strokeBorder(Theme.divider))
+        .glassPane(in: RoundedRectangle(cornerRadius: 6, style: .continuous))
         .padding(4)
         .allowsHitTesting(false)
     }

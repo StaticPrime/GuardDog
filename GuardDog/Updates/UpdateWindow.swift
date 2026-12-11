@@ -130,7 +130,7 @@ struct UpdateView: View {
         }
         .padding(.horizontal, 40)
         .frame(width: UpdateWindowController.size.width, height: UpdateWindowController.size.height)
-        .background(Theme.surface)
+        .glassPane(in: RoundedRectangle(cornerRadius: UpdateWindowController.cornerRadius, style: .continuous))
         // A hairline edge, so the window stands out from a dark desktop as well as a light one.
         .overlay(RoundedRectangle(cornerRadius: UpdateWindowController.cornerRadius, style: .continuous).strokeBorder(Theme.divider))
         .animation(.easeInOut(duration: 0.25), value: model.stage)

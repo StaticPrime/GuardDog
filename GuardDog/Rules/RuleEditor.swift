@@ -264,7 +264,7 @@ struct ActionCapsule: View {
         .foregroundStyle(color)
         .padding(.horizontal, 7)
         .padding(.vertical, 2)
-        .background(Capsule().fill(color.opacity(Theme.badgeTint)))
+        .badgeBackground(color, in: Capsule())
         .overlay(alignment: .topTrailing) {
             if needsReview {
                 Circle().fill(Theme.shield).frame(width: 7, height: 7).offset(x: 2, y: -2)

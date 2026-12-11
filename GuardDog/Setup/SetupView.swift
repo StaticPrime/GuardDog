@@ -12,7 +12,7 @@ struct SetupView: View {
                     .frame(maxWidth: .infinity, minHeight: geometry.size.height)
             }
         }
-        .background(Theme.canvas)
+        .background(Theme.canvasWash)
     }
 
     /// Centered in the window when it fits; scrolled when the window is too short for it.
@@ -126,8 +126,7 @@ struct SetupView: View {
         }
         .padding(16)
         .frame(width: 360, alignment: .leading)
-        .background(RoundedRectangle(cornerRadius: 12, style: .continuous).fill(Theme.surface))
-        .overlay(RoundedRectangle(cornerRadius: 12, style: .continuous).strokeBorder(Theme.divider))
+        .glassCard(cornerRadius: 12)
     }
 
     private var stepsDone: Int {

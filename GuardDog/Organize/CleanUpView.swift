@@ -166,11 +166,11 @@ struct CleanUpView: View {
             .frame(maxWidth: .infinity, alignment: .leading)
             .padding(.horizontal, 14)
             .padding(.vertical, 8)
-            .background(Theme.canvas)
+            .background(Theme.canvasWash)
             .overlay(alignment: .bottom) { Rectangle().fill(Theme.divider).frame(height: 1) }
             content(findings)
         }
-        .background(Theme.surface)
+        .background(Theme.surfaceWash)
         .task(id: kind) { await state.refreshEnded() }
     }
 
@@ -342,6 +342,8 @@ private struct RuleFindingTable: View {
             if let id = ids.first, let rule = app.state.rule(id) { app.actions.edit(rule) }
         }
         .onDeleteCommand { app.actions.delete(app.actions.changeable(Array(app.monitor.ruleSelection)).map(\.id)) }
+        .scrollContentBackground(.hidden)
+        .alternatingRowBackgrounds(.disabled)
         .accessibilityLabel("Rules to clean up")
     }
 }
@@ -370,7 +372,7 @@ private struct EndedRulesTable: View {
                 }
                 .padding(.horizontal, 14)
                 .frame(height: 30)
-                .background(Theme.bar)
+                .background(Theme.barWash)
                 Table(ended, selection: $selection) {
                     TableColumn("Action") { item in ActionCapsule(action: item.rule.action) }
                         .width(min: 56, ideal: 64, max: 80)
@@ -390,6 +392,8 @@ private struct EndedRulesTable: View {
                     Button("Keep Forever") { keep(Array(ids)) }
                     Button("Forget") { forget(Array(ids)) }
                 }
+                .scrollContentBackground(.hidden)
+                .alternatingRowBackgrounds(.disabled)
                 .accessibilityLabel("Ended rules")
             }
         }

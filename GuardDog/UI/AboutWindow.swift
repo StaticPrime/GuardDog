@@ -17,14 +17,14 @@ final class AboutWindowController: NSWindowController {
         let window = AboutWindow(contentRect: .zero, styleMask: [.titled, .closable], backing: .buffered, defer: true)
         window.title = "About GuardDog"
         window.titleVisibility = .hidden
-        window.titlebarAppearsTransparent = true
+        window.wearGlass()
         window.isMovableByWindowBackground = true
         window.isExcludedFromWindowsMenu = true
         window.isRestorable = false
         window.isReleasedWhenClosed = false
         // It stays light in Dark Mode, so the logo looks the way it was drawn.
         window.appearance = NSAppearance(named: .aqua)
-        let host = NSHostingController(rootView: AboutView())
+        let host = NSHostingController(rootView: AboutView().windowGlass())
         window.contentViewController = host
         window.setContentSize(host.view.fittingSize)
         super.init(window: window)

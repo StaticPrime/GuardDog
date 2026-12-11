@@ -50,7 +50,7 @@ final class PanelWindow: NSObject {
         panel.identifier = Self.identifier
         panel.title = "GuardDog"
         panel.titleVisibility = .hidden
-        panel.titlebarAppearsTransparent = true
+        panel.wearGlass()
         // It stays where it opens.
         panel.isMovable = false
         panel.isMovableByWindowBackground = false

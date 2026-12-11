@@ -89,9 +89,11 @@ struct GroupsView: View {
             } primaryAction: { ids in
                 if let id = ids.first { app.monitor.sidebar = .group(id) }
             }
+            .scrollContentBackground(.hidden)
+            .alternatingRowBackgrounds(.disabled)
             .accessibilityLabel("Rule groups")
         }
-        .background(Theme.surface)
+        .background(Theme.surfaceWash)
     }
 
     @ViewBuilder private func menu(_ group: RuleGroup) -> some View {
@@ -120,7 +122,7 @@ struct PageNote: View {
             .frame(maxWidth: .infinity, alignment: .leading)
             .padding(.horizontal, 14)
             .padding(.vertical, 8)
-            .background(Theme.canvas)
+            .background(Theme.canvasWash)
             .overlay(alignment: .bottom) { Rectangle().fill(Theme.divider).frame(height: 1) }
     }
 }
@@ -184,10 +186,12 @@ struct ProfilesView: View {
                 } primaryAction: { ids in
                     if let id = ids.first { app.monitor.sidebar = .profile(id) }
                 }
+                .scrollContentBackground(.hidden)
+                .alternatingRowBackgrounds(.disabled)
                 .accessibilityLabel("Profiles")
             }
         }
-        .background(Theme.surface)
+        .background(Theme.surfaceWash)
     }
 
     private func networks(turningOn profile: Profile) -> String {
@@ -287,10 +291,12 @@ struct NetworksView: View {
                 } primaryAction: { ids in
                     if let network = networks.first(where: { ids.contains($0.id) }) { startRenaming(network) }
                 }
+                .scrollContentBackground(.hidden)
+                .alternatingRowBackgrounds(.disabled)
                 .accessibilityLabel("Networks")
             }
         }
-        .background(Theme.surface)
+        .background(Theme.surfaceWash)
     }
 
     /// The network the Mac is on, and what happens on networks GuardDog hasn't seen.
@@ -323,7 +329,7 @@ struct NetworksView: View {
         }
         .padding(.horizontal, 14)
         .padding(.vertical, 10)
-        .background(Theme.canvas)
+        .background(Theme.canvasWash)
         .overlay(alignment: .bottom) { Rectangle().fill(Theme.divider).frame(height: 1) }
     }
 

@@ -68,6 +68,30 @@ extension SelfTest {
             low += probe.low
         }
         check("GuardDog's colors for words read at 4.5:1 or more on what they sit on, in light and dark", low.isEmpty, low.joined(separator: "; "))
+        checkGlassContrast()
+    }
+
+    /// Words still read at 4.5:1 or more on glass, with the desktop behind it at its worst (`GlassLook`): the washes of
+    /// a window's pages over its frosted ground, the connection list's stripes on theirs, and the wash of a floating pane
+    /// over Liquid Glass.
+    private static func checkGlassContrast() {
+        var low: [String] = []
+        for var probe in ContrastProbe.both {
+            let frosted = probe.shown(Theme.dynamic(light: GlassLook.frostedExtremes.light, dark: GlassLook.frostedExtremes.dark))
+            let liquid = probe.shown(Theme.dynamic(light: GlassLook.liquidExtremes.light, dark: GlassLook.liquidExtremes.dark))
+            let list = probe.shown(Theme.surfaceWash, over: frosted)
+            let grounds = [("canvas", probe.shown(Theme.canvasWash, over: frosted)), ("bar", probe.shown(Theme.barWash, over: frosted)),
+                           ("panel", list), ("striped row", probe.shown(Theme.stripeNS, over: list)),
+                           ("floating pane", probe.shown(Theme.paneWash, over: liquid))]
+            let words = [("words", Theme.textPrimary), ("the quieter text", Theme.textSecondary), ("the quietest text", Theme.textTertiary),
+                         ("the orange for words", Theme.accentText), ("the blue for words", Theme.shieldText),
+                         ("the danger color", Theme.danger), ("the success color", Theme.success), ("the warning color", Theme.warning)]
+            for (ground, color) in grounds {
+                for (what, text) in words { probe.expect("\(what) on the glass \(ground)", probe.shown(text), on: color) }
+            }
+            low += probe.low
+        }
+        check("GuardDog's words read at 4.5:1 or more on its glass, over the darkest and lightest desktops", low.isEmpty, low.joined(separator: "; "))
     }
 }
 #endif

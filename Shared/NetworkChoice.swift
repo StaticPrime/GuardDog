@@ -65,11 +65,12 @@ enum NewNetworkPanel {
     static func show(_ network: KnownNetwork, state: FilterState) {
         panel?.close()
         let closer = SheetCloser()
-        let host = NSHostingController(rootView: NewNetworkView(network: network, state: state, closer: closer))
+        let host = NSHostingController(rootView: NewNetworkView(network: network, state: state, closer: closer).floatingGlass())
         host.sizingOptions = .preferredContentSize
         let panel = KeyablePanel(contentViewController: host)
         panel.title = "New Network"
         panel.styleMask = [.titled, .closable, .nonactivatingPanel]
+        panel.wearGlass()
         panel.becomesKeyOnlyIfNeeded = false
         panel.level = .floating
         panel.collectionBehavior = [.canJoinAllSpaces, .fullScreenAuxiliary]

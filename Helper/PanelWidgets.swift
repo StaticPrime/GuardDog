@@ -193,8 +193,7 @@ struct PanelWidgetFace: View {
             .padding(.horizontal, 10)
             .padding(.vertical, 8)
             .padding(.top, controlsInset)
-            .background(RoundedRectangle(cornerRadius: 8, style: .continuous).fill(Theme.surface))
-            .overlay(RoundedRectangle(cornerRadius: 8, style: .continuous).strokeBorder(Theme.divider))
+            .glassCard(cornerRadius: 8)
             .accessibilityElement(children: .ignore)
             // With no role of its own, the tile's value wouldn't be read.
             .accessibilityAddTraits(.isStaticText)

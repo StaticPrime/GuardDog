@@ -105,7 +105,9 @@ extension View {
     /// A settings pane: as tall as its content, up to what fits on the screen, scrolling beyond that.
     func settingsPane() -> some View {
         let screen = NSScreen.main?.visibleFrame.height ?? 800
-        return self.frame(maxHeight: max(360, screen - 160))
+        return self.scrollContentBackground(.hidden)
+            .frame(maxHeight: max(360, screen - 160))
+            .windowGlass()
     }
 }
 

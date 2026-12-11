@@ -27,7 +27,7 @@ private struct StatisticsDashboard: View {
             content
         }
         .frame(maxWidth: .infinity, maxHeight: .infinity)
-        .background(Theme.canvas)
+        .background(Theme.canvasWash)
         .onGeometryChange(for: CGFloat.self) { $0.size.width } action: { width = $0 }
     }
 
@@ -132,7 +132,7 @@ private struct StatisticsBar: View {
         }
         .padding(.horizontal, 14)
         .frame(height: 38)
-        .background(Theme.bar)
+        .background(Theme.barWash)
         .overlay(alignment: .bottom) { Rectangle().fill(Theme.divider).frame(height: 1) }
     }
 

@@ -206,8 +206,7 @@ private struct MapLegend: View {
         }
         .padding(.horizontal, 10)
         .frame(height: 26)
-        .background(Capsule().fill(Theme.surface.opacity(0.95)))
-        .overlay(Capsule().strokeBorder(Theme.divider))
+        .glassPane(in: Capsule())
         .shadow(color: .black.opacity(0.12), radius: 3, y: 1)
         .fixedSize()
         .accessibilityElement(children: .contain)
@@ -272,8 +271,7 @@ private struct MapNote: View {
         .padding(.trailing, button == nil ? 8 : 3)
         .frame(height: 28)
         .frame(maxWidth: 420, alignment: .leading)
-        .background(Capsule().fill(Theme.surface.opacity(0.95)))
-        .overlay(Capsule().strokeBorder(Theme.divider))
+        .glassPane(in: Capsule())
         .shadow(color: .black.opacity(0.12), radius: 3, y: 1)
         .fixedSize(horizontal: false, vertical: true)
         .help(help)
@@ -300,8 +298,7 @@ private struct ShowAllButton: View {
                   help: "Show All: every place and this Mac", action: action)
             .fixedSize()
             .padding(2)
-            .background(Capsule().fill(Theme.surface.opacity(0.95)))
-            .overlay(Capsule().strokeBorder(Theme.divider))
+            .glassPane(in: Capsule())
             .shadow(color: .black.opacity(0.12), radius: 3, y: 1)
     }
 }
@@ -355,8 +352,7 @@ struct MapPlaceCard: View {
         }
         .padding(12)
         .frame(width: Self.width)
-        .background(RoundedRectangle(cornerRadius: 12, style: .continuous).fill(Theme.surface))
-        .overlay(RoundedRectangle(cornerRadius: 12, style: .continuous).strokeBorder(Theme.divider))
+        .glassPane(in: RoundedRectangle(cornerRadius: 12, style: .continuous))
         .shadow(color: .black.opacity(0.16), radius: 8, y: 2)
         .accessibilityElement(children: .contain)
         .accessibilityLabel("\(place.fullTitle), \(place.figures)")
@@ -461,8 +457,7 @@ private struct MapHoverLabel: View {
                 }
                 .padding(.horizontal, 9)
                 .padding(.vertical, 6)
-                .background(RoundedRectangle(cornerRadius: 7, style: .continuous).fill(Theme.surface.opacity(0.97)))
-                .overlay(RoundedRectangle(cornerRadius: 7, style: .continuous).strokeBorder(Theme.divider))
+                .glassPane(in: RoundedRectangle(cornerRadius: 7, style: .continuous))
                 .shadow(color: .black.opacity(0.14), radius: 4, y: 1)
                 .fixedSize()
                 .frame(width: left ? max(point.x - 12, 0) : nil, height: above ? max(point.y - 10, 0) : nil,

@@ -7,6 +7,28 @@ import AppKit
 class ChoosingOutlineView: NSOutlineView {
     /// Whether clicking the only row chosen lets go of it.
     var clickLetsGo = false
+    /// Whether the list lies washed over the window's glass, with every other row striped. It draws both itself, as
+    /// AppKit's own background and alternating rows are solid.
+    var isWashed = false
+
+    override func drawBackground(inClipRect clipRect: NSRect) {
+        super.drawBackground(inClipRect: clipRect)
+        guard isWashed, rowHeight > 0 else { return }
+        Theme.surfaceWashNS.setFill()
+        clipRect.fill(using: .sourceOver)
+        Theme.stripeNS.setFill()
+        // Down the rows, and on past the last one to the bottom of the list.
+        var top = numberOfRows > 0 ? rect(ofRow: 0).minY : 0
+        var row = 0
+        while top < clipRect.maxY {
+            let height = row < numberOfRows ? rect(ofRow: row).height : rowHeight + intercellSpacing.height
+            if row % 2 == 1, top + height > clipRect.minY {
+                NSBezierPath(roundedRect: NSRect(x: 10, y: top, width: bounds.width - 20, height: height), xRadius: 5, yRadius: 5).fill()
+            }
+            top += height
+            row += 1
+        }
+    }
 
     override func mouseDown(with event: NSEvent) {
         let point = convert(event.locationInWindow, from: nil)

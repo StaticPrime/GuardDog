@@ -200,7 +200,7 @@ struct RuleFilterBar: View {
         }
         .padding(.horizontal, 10)
         .frame(height: 30)
-        .background(Theme.bar)
+        .background(Theme.barWash)
         .overlay(alignment: .bottom) { Rectangle().fill(Theme.divider).frame(height: 1) }
         .accessibilityElement(children: .contain)
         .accessibilityLabel("Rule filters")

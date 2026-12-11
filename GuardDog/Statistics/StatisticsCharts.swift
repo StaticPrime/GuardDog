@@ -344,8 +344,7 @@ struct ChartTooltip: View {
         .padding(.horizontal, 9)
         .padding(.vertical, 7)
         .frame(minWidth: 150, alignment: .leading)
-        .background(RoundedRectangle(cornerRadius: 7, style: .continuous).fill(Theme.surface))
-        .overlay(RoundedRectangle(cornerRadius: 7, style: .continuous).strokeBorder(Theme.divider))
+        .glassPane(in: RoundedRectangle(cornerRadius: 7, style: .continuous))
         .shadow(color: .black.opacity(0.14), radius: 5, y: 2)
     }
 }

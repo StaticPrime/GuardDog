@@ -78,7 +78,7 @@ final class MonitorContentController: NSViewController, NSSplitViewDelegate {
         stack.addArrangedSubview(listSplit)
         listSplit.widthAnchor.constraint(equalTo: stack.widthAnchor).isActive = true
         listSplit.setContentHuggingPriority(.defaultLow, for: .vertical)
-        view = stack
+        view = GlassBackdropView(holding: stack)
         showWhatFits()
         follow(self, read: { controller in
             _ = controller.app.setup.state.isRunning
@@ -231,7 +231,7 @@ struct MonitorTop: View {
                 }
                 .padding(.horizontal, 14)
                 .frame(height: 26)
-                .background(Theme.bar)
+                .background(Theme.barWash)
             }
         }
     }
@@ -307,7 +307,7 @@ struct MonitorHeader: View {
                 }
                 .padding(.horizontal, 14)
                 .frame(height: 34)
-                .background(Theme.bar)
+                .background(Theme.barWash)
                 .overlay(alignment: .bottom) { Rectangle().fill(Theme.divider).frame(height: 1) }
             }
         }

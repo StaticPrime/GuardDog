@@ -56,7 +56,8 @@ final class MapPanelController: NSObject, NSOutlineViewDataSource, NSOutlineView
         outlineView.indentationPerLevel = 10
         outlineView.columnAutoresizingStyle = .uniformColumnAutoresizingStyle
         outlineView.usesAlternatingRowBackgroundColors = false
-        outlineView.backgroundColor = Theme.surfaceNS
+        // The panel it's in lays the wash over the window's glass.
+        outlineView.backgroundColor = .clear
         outlineView.allowsMultipleSelection = true
         outlineView.allowsEmptySelection = true
         outlineView.autoresizesOutlineColumn = false
@@ -74,8 +75,7 @@ final class MapPanelController: NSObject, NSOutlineViewDataSource, NSOutlineView
         scrollView.hasVerticalScroller = true
         scrollView.autohidesScrollers = true
         scrollView.borderType = .noBorder
-        scrollView.drawsBackground = true
-        scrollView.backgroundColor = Theme.surfaceNS
+        scrollView.drawsBackground = false
         reload()
         follow(self, read: { panel in
             _ = panel.state.rules

@@ -38,7 +38,7 @@ struct PageHeader<Trailing: View>: View {
         }
         .padding(.horizontal, 14)
         .frame(height: 34)
-        .background(Theme.bar)
+        .background(Theme.barWash)
         .overlay(alignment: .bottom) { Rectangle().fill(Theme.divider).frame(height: 1) }
     }
 }
@@ -160,7 +160,7 @@ struct RulesView: View {
                 table(rows)
             }
         }
-        .background(Theme.surface)
+        .background(Theme.surfaceWash)
         .task(id: monitor.sidebar) { await state.refreshRules() }
         // Recent Changes lists the newest change first; the other lists go back to ordering by the process.
         .onChange(of: monitor.sidebar, initial: true) { old, new in
@@ -277,6 +277,8 @@ struct RulesView: View {
             if let id = ids.first, let rule = state.rule(id) { actions.edit(rule) }
         }
         .onDeleteCommand { actions.delete(actions.changeable(Array(monitor.ruleSelection)).map(\.id)) }
+        .scrollContentBackground(.hidden)
+        .alternatingRowBackgrounds(.disabled)
         .accessibilityLabel("Rules")
     }
 
@@ -485,7 +487,7 @@ private struct GroupBanner: View {
         }
         .padding(.horizontal, 14)
         .padding(.vertical, 8)
-        .background(Theme.canvas)
+        .background(Theme.canvasWash)
         .overlay(alignment: .bottom) { Rectangle().fill(Theme.divider).frame(height: 1) }
     }
 }
@@ -515,7 +517,7 @@ private struct ProfileBanner: View {
         }
         .padding(.horizontal, 14)
         .padding(.vertical, 8)
-        .background(Theme.canvas)
+        .background(Theme.canvasWash)
         .overlay(alignment: .bottom) { Rectangle().fill(Theme.divider).frame(height: 1) }
     }
 }

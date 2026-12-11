@@ -100,6 +100,11 @@ final class RowBadge: NSButton {
     override func draw(_ dirtyRect: NSRect) {
         let color = isEmphasized ? NSColor.alternateSelectedControlTextColor : tint
         let shape = NSBezierPath(roundedRect: bounds.insetBy(dx: 0.5, dy: 0.5), xRadius: (bounds.height - 1) / 2, yRadius: (bounds.height - 1) / 2)
+        // A solid ground under the tint, so the words read the same on glass.
+        if !isEmphasized {
+            Theme.surfaceNS.setFill()
+            shape.fill()
+        }
         color.withAlphaComponent(isEmphasized ? 0.2 : Theme.badgeTint).setFill()
         shape.fill()
         color.withAlphaComponent(isEmphasized ? 0.5 : 0.28).setStroke()

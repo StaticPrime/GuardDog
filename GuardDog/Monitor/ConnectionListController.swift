@@ -132,7 +132,7 @@ final class ConnectionListController: NSViewController, NSOutlineViewDataSource,
         outlineView.style = .inset
         // The inset style's wide gaps between cells would push the last columns out of a narrow window.
         outlineView.intercellSpacing = NSSize(width: 6, height: 0)
-        outlineView.usesAlternatingRowBackgroundColors = true
+        outlineView.isWashed = true
         outlineView.rowHeight = 24
         outlineView.columnAutoresizingStyle = .firstColumnOnlyAutoresizingStyle
         // ⇧-click chooses the rows between, ⌘-click adds a row or takes it away; with none chosen, the Monitor shows all.
@@ -152,7 +152,10 @@ final class ConnectionListController: NSViewController, NSOutlineViewDataSource,
         if let column = Column.allCases.first(where: { $0.sorts && $0.order == monitor.order }) {
             outlineView.sortDescriptors = [NSSortDescriptor(key: column.rawValue, ascending: column == .name)]
         }
+        // The list lets the window's glass through (see `ChoosingOutlineView.isWashed`).
+        outlineView.backgroundColor = .clear
         let scroll = NSScrollView()
+        scroll.drawsBackground = false
         scroll.documentView = outlineView
         scroll.hasVerticalScroller = true
         scroll.hasHorizontalScroller = true

@@ -484,9 +484,8 @@ struct AlertPanelView: View {
                     .frame(width: AlertPanelController.width)
             }
         }
-        .background(RoundedRectangle(cornerRadius: model.isMinimized ? 22 : 18, style: .continuous).fill(.regularMaterial))
-        .overlay(RoundedRectangle(cornerRadius: model.isMinimized ? 22 : 18, style: .continuous).strokeBorder(Theme.divider))
         .clipShape(RoundedRectangle(cornerRadius: model.isMinimized ? 22 : 18, style: .continuous))
+        .glassPane(in: RoundedRectangle(cornerRadius: model.isMinimized ? 22 : 18, style: .continuous))
         .fixedSize()
     }
 }

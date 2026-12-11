@@ -129,6 +129,11 @@ struct ColorDot: View {
 }
 
 extension View {
+    /// A badge's ground: the color of its words, lightly, on a solid panel, so they read the same on glass as off it.
+    func badgeBackground(_ color: Color, in shape: some Shape) -> some View {
+        background(shape.fill(color.opacity(Theme.badgeTint))).background(shape.fill(Theme.surface))
+    }
+
     func pointingHand() -> some View {
         onHover { inside in
             if inside { NSCursor.pointingHand.push() } else { NSCursor.pop() }
@@ -170,8 +175,7 @@ struct InspectorCard<Content: View>: View {
         }
         .frame(maxWidth: .infinity, alignment: .leading)
         .padding(12)
-        .background(RoundedRectangle(cornerRadius: 10, style: .continuous).fill(Theme.surface))
-        .overlay(RoundedRectangle(cornerRadius: 10, style: .continuous).strokeBorder(Theme.divider))
+        .glassCard(cornerRadius: 10)
     }
 }
 
@@ -230,8 +234,7 @@ struct StatTile: View {
         .frame(maxWidth: .infinity, alignment: .leading)
         .padding(.horizontal, 9)
         .padding(.vertical, 7)
-        .background(RoundedRectangle(cornerRadius: 8, style: .continuous).fill(Theme.surface))
-        .overlay(RoundedRectangle(cornerRadius: 8, style: .continuous).strokeBorder(Theme.divider))
+        .glassCard(cornerRadius: 8)
         .accessibilityElement(children: .combine)
     }
 }
