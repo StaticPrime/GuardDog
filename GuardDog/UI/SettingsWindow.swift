@@ -46,7 +46,7 @@ final class SettingsWindowController: NSWindowController {
             case .dns: SidebarSymbols.dns
             case .menuBar: "menubar.rectangle"
             case .security: "lock.shield"
-            case .integrations: "link"
+            case .integrations: "puzzlepiece.extension"
             case .advanced: "slider.horizontal.3"
             }
         }
