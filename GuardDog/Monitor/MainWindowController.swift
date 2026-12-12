@@ -2,30 +2,47 @@ import AppKit
 import GuardDogKit
 import SwiftUI
 
-/// GuardDog's window: the sidebar (All Connections, DNS and the rules), the connections (on the map, in detail or as
-/// statistics, as the toolbar's View chooses) or the rules beside it, and the inspector on the right, under a unified
-/// toolbar. Until the network filter runs, the setup takes their place.
-final class MainWindowController: NSWindowController, NSWindowDelegate, NSToolbarDelegate, NSMenuItemValidation, NSToolbarItemValidation {
+/// GuardDog's window, in the look GuardDog shares with TidyPaws and HealthyPaws: the page's deep backdrop behind
+/// everything, the sidebar (All Connections, DNS and the rules) on a floating panel, the page's header with its title
+/// and controls, the connections (on the map, in detail or as statistics, as the header's View chooses) or the rules
+/// on a panel under it, and the inspector on a floating panel on the right. The title bar is hidden and there's no
+/// toolbar: every command is in the menu bar too. Until the network filter runs, the setup takes the page's place.
+final class MainWindowController: NSWindowController, NSWindowDelegate, NSMenuItemValidation {
     let app: AppModel
-    let split = NSSplitViewController()
+    let split = WindowSplitController()
     let sidebar: SidebarController
     let sidebarItem: NSSplitViewItem
     let content: MonitorContentController
     let inspectorItem: NSSplitViewItem
+    /// What the window's frame shows: the backdrop, and the panes shown.
+    let chrome = WindowChrome()
+    /// The header's search field: the Monitor's search, which the rules, the blocklists and the statistics use too.
+    let searchField = HeaderSearchFieldView(placeholder: "Apps, hosts, rules")
 
     static let frameAutosaveName = "GuardDogMainWindow"
     static let splitAutosaveName = "GuardDogMainSplit"
-    /// Named anew when the toolbar's items change, so a toolbar saved before shows the new ones.
-    static let toolbarIdentifier = "GuardDogToolbar"
+
+    /// Opens the window with the sidebar or the page focused, not the header's search, which is a Tab or ⌘F away.
+    override func showWindow(_ sender: Any?) {
+        super.showWindow(sender)
+        guard !hasShown, let window else { return }
+        hasShown = true
+        guard let editor = searchField.currentEditor(), window.firstResponder === editor, searchField.stringValue.isEmpty
+        else { return }
+        window.selectKeyView(following: searchField)
+        if window.firstResponder === searchField.currentEditor() { window.makeFirstResponder(nil) }
+    }
+
+    private var hasShown = false
 
     init(app: AppModel) {
         self.app = app
-        sidebar = SidebarController(monitor: app.monitor, state: app.state, actions: app.actions)
-        sidebarItem = NSSplitViewItem(sidebarWithViewController: sidebar)
-        content = MonitorContentController(app: app)
-        let inspectorHost = NSHostingController(rootView: InspectorView(app: app))
+        sidebar = SidebarController(monitor: app.monitor, state: app.state, actions: app.actions, setup: app.setup)
+        sidebarItem = NSSplitViewItem(viewController: sidebar)
+        content = MonitorContentController(app: app, chrome: chrome, searchField: searchField)
+        let inspectorHost = NSHostingController(rootView: InspectorView(app: app).environment(\.isOnSurfacePanel, true))
         inspectorHost.sizingOptions = []
-        inspectorItem = NSSplitViewItem(inspectorWithViewController: inspectorHost)
+        inspectorItem = NSSplitViewItem(viewController: InspectorPaneController(inspectorHost))
         inspectorItem.minimumThickness = 280
         inspectorItem.maximumThickness = 440
         inspectorItem.canCollapse = true
@@ -33,29 +50,48 @@ final class MainWindowController: NSWindowController, NSWindowDelegate, NSToolba
         let window = NSWindow(contentRect: NSRect(x: 0, y: 0, width: 1280, height: 820),
                               styleMask: [.titled, .closable, .miniaturizable, .resizable, .fullSizeContentView],
                               backing: .buffered, defer: false)
+        // Named for the Window menu and VoiceOver; the title bar itself is hidden, its buttons over the backdrop.
         window.title = "GuardDog"
-        window.minSize = NSSize(width: 900, height: 560)
+        window.titleVisibility = .hidden
+        window.titlebarAppearsTransparent = true
+        window.titlebarSeparatorStyle = .none
+        // Under the backdrop: the darkest of its blues.
+        window.backgroundColor = Theme.hexNS(0x06142B)
+        window.minSize = NSSize(width: 1000, height: 640)
         window.isRestorable = false
         window.tabbingMode = .disallowed
         window.isReleasedWhenClosed = false
         super.init(window: window)
+        chrome.controller = self
         window.delegate = self
+        searchField.target = self
+        searchField.action = #selector(searchChanged(_:))
+        searchField.toolTip = HeaderItem.search.help
 
+        // The panes are clear, side by side over the backdrop; each draws its own panel, so the dividers are clear too.
+        split.splitView = ClearSplitView()
+        split.splitView.isVertical = true
+        split.splitView.dividerStyle = .thin
         sidebarItem.minimumThickness = SidebarController.fullWidths.lowerBound
         sidebarItem.maximumThickness = SidebarController.fullWidths.upperBound
         sidebarItem.canCollapse = true
+        // The sidebar and the inspector keep their widths as the window is resized; the page takes what it gains or loses.
+        for item in [sidebarItem, inspectorItem] {
+            item.holdingPriority = NSLayoutConstraint.Priority(rawValue: 260)
+            item.collapseBehavior = .preferResizingSiblingsWithFixedSplitView
+        }
         split.addSplitViewItem(sidebarItem)
         let contentItem = NSSplitViewItem(viewController: content)
         contentItem.minimumThickness = 600
         split.addSplitViewItem(contentItem)
         split.addSplitViewItem(inspectorItem)
         if Self.remembersLayout { split.splitView.autosaveName = Self.splitAutosaveName }
-        window.contentViewController = split
+        window.contentViewController = WindowRootController(chrome: chrome, split: split)
         window.setContentSize(NSSize(width: 1280, height: 820))
         if !Self.remembersLayout || UserDefaults.standard.object(forKey: "NSSplitView Subview Frames " + Self.splitAutosaveName) == nil {
             split.splitView.layoutSubtreeIfNeeded()
             split.splitView.setPosition(SidebarController.initialWidth, ofDividerAt: 0)
-            split.splitView.setPosition(1280 - 300, ofDividerAt: 1)
+            split.splitView.setPosition(1280 - 300 - split.splitView.dividerThickness, ofDividerAt: 1)
         }
         // The sidebar as it was last time: the rail of icons (at first) or the full sidebar, hidden or not; and the
         // inspector, closed at first, then open or closed as it was left.
@@ -63,13 +99,6 @@ final class MainWindowController: NSWindowController, NSWindowDelegate, NSToolba
         if app.settings.sidebarHidden { sidebarItem.isCollapsed = true }
         if !app.settings.inspectorShown { inspectorItem.isCollapsed = true }
 
-        let toolbar = NSToolbar(identifier: Self.toolbarIdentifier)
-        toolbar.delegate = self
-        toolbar.displayMode = .iconAndLabel
-        toolbar.allowsUserCustomization = true
-        toolbar.autosavesConfiguration = Self.remembersLayout
-        window.toolbar = toolbar
-        window.toolbarStyle = .unified
         if !Self.remembersLayout || !window.setFrameUsingName(Self.frameAutosaveName) { window.center() }
         if Self.remembersLayout { window.setFrameAutosaveName(Self.frameAutosaveName) }
         window.level = app.settings.floatsOnTop ? .floating : .normal
@@ -83,20 +112,16 @@ final class MainWindowController: NSWindowController, NSWindowDelegate, NSToolba
             _ = controller.app.state.settings
             _ = controller.app.state.library.profiles
             _ = controller.app.monitor.sidebar
-        }, changed: { controller in controller.updateSubtitle() })
+        }, changed: { controller in controller.updateChrome() })
         // Focus on This, the inspector's lines and links change the search: the field shows it.
         follow(self, read: { _ = $0.app.monitor.search }, changed: { controller in
-            guard let field = controller.searchField, field.stringValue != controller.app.monitor.search else { return }
-            field.stringValue = controller.app.monitor.search
+            guard controller.searchField.stringValue != controller.app.monitor.search else { return }
+            controller.searchField.stringValue = controller.app.monitor.search
         })
-        // The toolbar's View shows the layout on screen, and the connections shown last are kept to go back to.
+        // The connections shown last are kept to go back to from a rules page.
         lastConnections = app.monitor.sidebar.isRules ? .allConnections : app.monitor.sidebar
-        follow(self, read: { controller in
-            _ = controller.app.monitor.sidebar
-            _ = controller.app.settings.monitorLayout
-        }, changed: { controller in
+        follow(self, read: { _ = $0.app.monitor.sidebar }, changed: { controller in
             if !controller.app.monitor.sidebar.isRules { controller.lastConnections = controller.app.monitor.sidebar }
-            controller.updateLayoutControl()
         })
         follow(self, read: { _ = $0.app.settings.sidebarStyle }, changed: { $0.applySidebarStyle() })
         // A sidebar hidden and an inspector opened or closed: kept for next time.
@@ -104,11 +129,8 @@ final class MainWindowController: NSWindowController, NSWindowDelegate, NSToolba
                                                queue: .main) { [weak self] _ in
             MainActor.assumeIsolated { self?.panesResized() }
         }
-        updateSubtitle()
-    }
-
-    private var searchField: NSSearchField? {
-        (window?.toolbar?.items.first { $0.itemIdentifier == ToolbarItem.search } as? NSSearchToolbarItem)?.searchField
+        updateChrome()
+        panesResized()
     }
 
     /// The search field over the Map view's list, once the Map view has been shown.
@@ -120,8 +142,8 @@ final class MainWindowController: NSWindowController, NSWindowDelegate, NSToolba
         return content.mapSplit?.arrangedSubviews.first.flatMap(find)
     }
 
-    /// Whether the window keeps its size, its panes' widths, its toolbar and its columns from one run to the next: always,
-    /// except in a self-test or a snapshot, which start from the same layout each time and leave the person's alone.
+    /// Whether the window keeps its size, its panes' widths and its columns from one run to the next: always, except
+    /// in a self-test or a snapshot, which start from the same layout each time and leave the person's alone.
     static var remembersLayout: Bool {
         #if DEBUG
         !DebugLaunchOptions.isAutomated
@@ -132,20 +154,21 @@ final class MainWindowController: NSWindowController, NSWindowDelegate, NSToolba
 
     required init?(coder: NSCoder) { fatalError("init(coder:) is not supported") }
 
-    /// The subtitle says what GuardDog is doing, and how much, or where setting up the filter stands.
-    func updateSubtitle() {
+    /// The page's backdrop (the setup's is the Monitor's), and the window's subtitle: what GuardDog does with new
+    /// connections and the profile that's on, or where setting up the filter stands. The hidden title bar doesn't
+    /// show the subtitle; the Window menu and VoiceOver have the title.
+    func updateChrome() {
         guard let window else { return }
+        let backdrop = app.setup.state.isRunning ? app.monitor.sidebar.backdrop : .monitor
+        if chrome.backdrop != backdrop { chrome.backdrop = backdrop }
+        let subtitle: String
         if app.setup.state.isRunning {
-            let apps = app.monitor.allApps.count
-            let open = app.monitor.totals.open
             let profile = app.state.activeProfile.map { " · \($0.name)" } ?? ""
-            window.subtitle = "\(FilterStatusBadge.doing(app.state.settings, mode: app.state.mode))\(profile) · \(apps) \(apps == 1 ? "app" : "apps") · \(open) open"
+            subtitle = FilterStatusBadge.doing(app.state.settings, mode: app.state.mode) + profile
         } else {
-            window.subtitle = app.setup.state.title
+            subtitle = app.setup.state.title
         }
-        updateModeItem()
-        updateLayoutControl()
-        window.toolbar?.validateVisibleItems()
+        if window.subtitle != subtitle { window.subtitle = subtitle }
     }
 
     // MARK: The window
@@ -158,181 +181,39 @@ final class MainWindowController: NSWindowController, NSWindowDelegate, NSToolba
         app.monitorVisibilityChanged(false)
     }
 
-    // MARK: Toolbar
+    // MARK: The header and the sidebar's foot
 
-    enum ToolbarItem {
-        static let sidebar = NSToolbarItem.Identifier("SidebarStyle")
-        static let status = NSToolbarItem.Identifier("FilterStatus")
-        static let mode = NSToolbarItem.Identifier("Mode")
-        static let profile = NSToolbarItem.Identifier("Profile")
-        static let layout = NSToolbarItem.Identifier("Layout")
-        static let allow = NSToolbarItem.Identifier("Allow")
-        static let deny = NSToolbarItem.Identifier("Deny")
-        static let newRule = NSToolbarItem.Identifier("NewRule")
-        static let search = NSToolbarItem.Identifier("Search")
-        static let inspector = NSToolbarItem.Identifier("Inspector")
-    }
-
-    func toolbarDefaultItemIdentifiers(_ toolbar: NSToolbar) -> [NSToolbarItem.Identifier] {
-        [.sidebarTrackingSeparator, ToolbarItem.sidebar, ToolbarItem.status, ToolbarItem.mode, ToolbarItem.profile, ToolbarItem.layout, .flexibleSpace,
-         ToolbarItem.allow, ToolbarItem.deny, ToolbarItem.newRule, ToolbarItem.search, .inspectorTrackingSeparator, ToolbarItem.inspector]
-    }
-
-    func toolbarAllowedItemIdentifiers(_ toolbar: NSToolbar) -> [NSToolbarItem.Identifier] {
-        toolbarDefaultItemIdentifiers(toolbar) + [.space, .flexibleSpace]
-    }
-
-    func toolbar(_ toolbar: NSToolbar, itemForItemIdentifier identifier: NSToolbarItem.Identifier,
-                 willBeInsertedIntoToolbar flag: Bool) -> NSToolbarItem? {
-        switch identifier {
-        case ToolbarItem.sidebar:
-            // At the start of the window's own part of the toolbar, beside the rail, which has room for nothing more.
-            let item = NSToolbarItem(itemIdentifier: identifier)
-            item.label = "Sidebar"
-            item.paletteLabel = "Sidebar"
-            item.image = NSImage(systemSymbolName: "sidebar.left", accessibilityDescription: "Sidebar")
-            item.target = self
-            item.action = #selector(toggleSidebarStyle(_:))
-            item.isBordered = true
-            item.isNavigational = true
-            item.visibilityPriority = .high
-            sidebarToolbarItem = item
-            updateSidebarItem()
-            return item
-        case ToolbarItem.status:
-            let item = NSToolbarItem(itemIdentifier: identifier)
-            item.label = "Filter"
-            item.paletteLabel = "Filter Status"
-            item.toolTip = "What GuardDog’s network filter is doing"
-            let host = NSHostingView(rootView: FilterStatusBadge(setup: app.setup, state: app.state))
-            host.sizingOptions = [.intrinsicContentSize]
-            item.view = host
-            item.visibilityPriority = .high
-            return item
-        case ToolbarItem.mode:
-            let item = NSMenuToolbarItem(itemIdentifier: identifier)
-            item.label = "Mode"
-            item.paletteLabel = "Mode"
-            item.toolTip = "What GuardDog does with connections no rule covers, and the filter switch"
-            item.image = NSImage(systemSymbolName: "shield.lefthalf.filled", accessibilityDescription: "Mode")
-            item.showsIndicator = true
-            item.menu = MenuBuilder.modeMenu()
-            item.visibilityPriority = .high
-            modeItem = item
-            updateModeItem()
-            return item
-        case ToolbarItem.profile:
-            let item = NSMenuToolbarItem(itemIdentifier: identifier)
-            item.label = "Profile"
-            item.paletteLabel = "Profile"
-            item.toolTip = "The profile that’s on: its rules apply, along with the rules for every profile"
-            item.image = NSImage(systemSymbolName: SidebarSymbols.profile, accessibilityDescription: "Profile")
-            item.showsIndicator = true
-            item.menu = MenuBuilder.profilesMenu()
-            item.visibilityPriority = .low
-            profileItem = item
-            updateModeItem()
-            return item
-        case ToolbarItem.layout:
-            let item = NSToolbarItem(itemIdentifier: identifier)
-            item.label = "View"
-            item.paletteLabel = "View"
-            let layouts = MonitorLayout.allCases
-            let images = layouts.map { NSImage(systemSymbolName: $0.symbol, accessibilityDescription: $0.title) ?? NSImage() }
-            let control = NSSegmentedControl(images: images, trackingMode: .selectOne, target: self, action: #selector(chooseLayout(_:)))
-            for (index, layout) in layouts.enumerated() {
-                control.setToolTip("\(layout.title) (\(MenuBuilder.layoutShortcut(layout)))", forSegment: index)
-            }
-            control.setAccessibilityLabel("View")
-            item.view = control
-            // In a narrow window's overflow menu, and with text only: the layouts as a menu.
-            let menuItem = NSMenuItem(title: "View", action: nil, keyEquivalent: "")
-            menuItem.submenu = MenuBuilder.layoutMenu()
-            item.menuFormRepresentation = menuItem
-            item.visibilityPriority = .high
-            layoutControl = control
-            updateLayoutControl()
-            return item
-        case ToolbarItem.allow, ToolbarItem.deny:
-            let allow = identifier == ToolbarItem.allow
-            let item = NSToolbarItem(itemIdentifier: identifier)
-            item.label = allow ? "Allow" : "Deny"
-            item.paletteLabel = item.label
-            item.toolTip = allow ? "Allow the Chosen App or Host (⌥⌘A)" : "Deny the Chosen App or Host (⌥⌘D)"
-            item.image = NSImage(systemSymbolName: allow ? "checkmark.circle" : "xmark.circle", accessibilityDescription: item.label)
-            item.target = self
-            item.action = allow ? #selector(allowSelection(_:)) : #selector(denySelection(_:))
-            item.isBordered = true
-            return item
-        case ToolbarItem.newRule:
-            let item = NSToolbarItem(itemIdentifier: identifier)
-            item.label = "New Rule"
-            item.paletteLabel = "New Rule"
-            item.toolTip = "New Rule (⌘N)"
-            item.image = NSImage(systemSymbolName: "plus", accessibilityDescription: "New Rule")
-            item.target = self
-            item.action = #selector(newRule(_:))
-            item.isBordered = true
-            return item
-        case ToolbarItem.search:
-            let item = NSSearchToolbarItem(itemIdentifier: identifier)
-            item.label = "Search"
-            item.paletteLabel = "Search"
-            item.toolTip = "Search Apps, Hosts, Addresses and Rules (⌘F)"
-            item.searchField.placeholderString = "Apps, hosts, rules"
-            item.searchField.target = self
-            item.searchField.action = #selector(searchChanged(_:))
-            item.searchField.sendsSearchStringImmediately = true
-            item.preferredWidthForSearchField = 220
-            return item
-        case ToolbarItem.inspector:
-            let item = NSToolbarItem(itemIdentifier: identifier)
-            item.label = "Inspector"
-            item.paletteLabel = "Inspector"
-            item.toolTip = "Show or Hide the Inspector (⌃⌘I)"
-            item.image = NSImage(systemSymbolName: "sidebar.right", accessibilityDescription: "Inspector")
-            item.target = self
-            item.action = #selector(toggleInspector(_:))
-            item.isBordered = true
-            return item
-        default:
-            return nil
+    /// The header's controls on the page shown, in order: the Sidebar button; on the connections, the View, and Allow
+    /// and Deny while what's chosen can be decided; on the rules' pages, New Rule; then the search and the Inspector
+    /// button. During the setup, the Sidebar and Inspector buttons alone.
+    var headerItems: [HeaderItem] {
+        guard app.setup.state.isRunning else { return [.sidebar, .inspector] }
+        var items: [HeaderItem] = [.sidebar]
+        let page = app.monitor.sidebar
+        if !page.isRules {
+            items.append(.layout)
+            if canPerform(#selector(allowSelection(_:))) { items += [.allow, .deny] }
+        } else if page != .dns {
+            items.append(.newRule)
         }
+        return items + [.search, .inspector]
+    }
+
+    /// What the sidebar foot's menus have chosen, under the names of the toolbar items they replace: the mode the Mode
+    /// menu has checked (the profile's, when it sets one) or that the filter is off, and the profile that's on.
+    struct MenuChoice { let title: String }
+    var modeItem: MenuChoice? {
+        MenuChoice(title: app.state.settings.filterSwitch.isOn(at: Date()) ? app.state.mode.title : "Filter Off")
+    }
+    var profileItem: MenuChoice? { MenuChoice(title: app.state.activeProfile?.name ?? "No Profile") }
+
+    /// The toolbar's search item, as SelfTest+MapSearch still looks for it: the header's search is `searchField`.
+    enum ToolbarItem {
+        static let search = NSToolbarItem.Identifier("Search")
     }
 
     @objc func searchChanged(_ sender: NSSearchField) {
         app.monitor.search = sender.stringValue
-    }
-
-    private(set) weak var modeItem: NSMenuToolbarItem?
-    private(set) weak var sidebarToolbarItem: NSToolbarItem?
-    private(set) weak var profileItem: NSMenuToolbarItem?
-    /// The toolbar's View: a segment for each layout.
-    private(set) weak var layoutControl: NSSegmentedControl?
-
-    /// The toolbar's View shows the layout on screen (no segment while the rules or the setup show), and is turned off
-    /// while the layouts can't be chosen, as their menu items are.
-    private func updateLayoutControl() {
-        guard let layoutControl else { return }
-        layoutControl.isEnabled = canPerform(#selector(showMapLayout(_:)))
-        let shown = layoutShown.flatMap { MonitorLayout.allCases.firstIndex(of: $0) } ?? -1
-        if layoutControl.selectedSegment != shown { layoutControl.selectedSegment = shown }
-    }
-
-    /// The Mode item shows the mode (the profile's, when it sets one), or that the filter is off; the Profile item, the
-    /// profile that's on.
-    private func updateModeItem() {
-        let settings = app.state.settings
-        let mode = app.state.mode
-        if let modeItem {
-            let on = settings.filterSwitch.isOn(at: Date())
-            modeItem.title = on ? mode.title : "Filter Off"
-            modeItem.image = NSImage(systemSymbolName: on ? (mode == .ask ? "shield.lefthalf.filled" : "shield") : "shield.slash",
-                                     accessibilityDescription: modeItem.title)
-        }
-        if let profileItem {
-            profileItem.title = app.state.activeProfile?.name ?? "No Profile"
-        }
     }
 
     // MARK: Commands
@@ -358,9 +239,9 @@ final class MainWindowController: NSWindowController, NSWindowDelegate, NSToolba
         return selections.filter { $0.app.map(decided.contains) ?? false }
     }
 
-    /// Connection ▸ Allow (⌥⌘A) and the toolbar's Allow.
+    /// Connection ▸ Allow (⌥⌘A) and the header's Allow.
     @objc func allowSelection(_ sender: Any?) { actions.decide(decidingSelections, .allow) }
-    /// Connection ▸ Deny (⌥⌘D) and the toolbar's Deny. With macOS's row chosen, each of the Deny commands asks first.
+    /// Connection ▸ Deny (⌥⌘D) and the header's Deny. With macOS's row chosen, each of the Deny commands asks first.
     @objc func denySelection(_ sender: Any?) { denying { $0.decide($1, .deny) } }
     @objc func allowSelectionForAWhile(_ sender: Any?) { actions.decide(decidingSelections, .allow, duration: 300) }
     @objc func denySelectionForAWhile(_ sender: Any?) { denying { $0.decide($1, .deny, duration: 300) } }
@@ -432,7 +313,7 @@ final class MainWindowController: NSWindowController, NSWindowDelegate, NSToolba
     @objc func backUp(_ sender: Any?) { actions.backUp() }
     @objc func restoreBackup(_ sender: Any?) { actions.restore() }
 
-    /// Filter ▸ Profiles ▸ a profile (or No Profile), and the toolbar's Profile menu.
+    /// Filter ▸ Profiles ▸ a profile (or No Profile), and the sidebar foot's Profile menu.
     @objc func activateProfileItem(_ sender: NSMenuItem) { actions.activate(sender.representedObject as? UUID) }
     /// Filter ▸ Profiles ▸ Edit Profiles…
     @objc func showProfiles(_ sender: Any?) { app.monitor.sidebar = .profiles }
@@ -500,13 +381,6 @@ final class MainWindowController: NSWindowController, NSWindowDelegate, NSToolba
     @objc func showMapLayout(_ sender: Any?) { showLayout(.map) }
     @objc func showDetailsLayout(_ sender: Any?) { showLayout(.details) }
     @objc func showStatisticsLayout(_ sender: Any?) { showLayout(.statistics) }
-
-    /// The toolbar's View: the segment clicked.
-    @objc func chooseLayout(_ sender: NSSegmentedControl) {
-        let layouts = MonitorLayout.allCases
-        guard layouts.indices.contains(sender.selectedSegment) else { return }
-        showLayout(layouts[sender.selectedSegment])
-    }
 
     /// The connections in a layout. From a rules page, the connections shown last: the app chosen last while it's still
     /// listed, else All Connections.
@@ -576,7 +450,7 @@ final class MainWindowController: NSWindowController, NSWindowDelegate, NSToolba
 
     private func setSearch(_ text: String) {
         app.monitor.search = text
-        searchField?.stringValue = text
+        searchField.stringValue = text
     }
 
     /// Filter ▸ Ask (⌥⌘1), Allow Silently (⌥⌘2), Deny Silently (⌥⌘3).
@@ -609,10 +483,15 @@ final class MainWindowController: NSWindowController, NSWindowDelegate, NSToolba
 
     // MARK: The sidebar
 
-    /// The toolbar's Sidebar button steps through the sidebar's three looks in turn: the full sidebar, only its icons (the
+    /// The header's Sidebar button steps through the sidebar's three looks in turn: the full sidebar, only its icons (the
     /// rail), then hidden, and the full sidebar again. GuardDog opens next time as it was left. View ▸ Hide Sidebar (⌃⌘S)
-    /// hides it and shows it again as it was. Each step is at once, so a quick second click takes the next one.
+    /// hides it and shows it again as it was. Each step is at once, so a quick second click takes the next one; one
+    /// clicked while a pane slides in or out waits for it.
     @objc func toggleSidebarStyle(_ sender: Any?) {
+        split.whenStill { [weak self] in self?.nextSidebarStyle() }
+    }
+
+    private func nextSidebarStyle() {
         if sidebarItem.isCollapsed {
             if app.settings.sidebarStyle == .minimized {
                 // Hidden from the rail: the full sidebar, as wide as it was.
@@ -664,26 +543,33 @@ final class MainWindowController: NSWindowController, NSWindowDelegate, NSToolba
         if app.settings.sidebarHidden != hidden { app.settings.sidebarHidden = hidden }
         let inspectorShown = !inspectorItem.isCollapsed
         if app.settings.inspectorShown != inspectorShown { app.settings.inspectorShown = inspectorShown }
+        // The header makes room for the window's buttons while the sidebar is hidden, and lights its Inspector button.
+        if chrome.sidebarHidden != hidden { chrome.sidebarHidden = hidden }
+        if chrome.inspectorShown != inspectorShown { chrome.inspectorShown = inspectorShown }
         updateSidebarItem()
     }
 
-    /// The toolbar's Sidebar button says what it does next.
+    /// The header's Sidebar button says what it does next.
     private func updateSidebarItem() {
-        sidebarToolbarItem?.toolTip = sidebarItem.isCollapsed ? "Show the Full Sidebar"
+        let tip = sidebarItem.isCollapsed ? "Show the Full Sidebar"
             : app.settings.sidebarStyle == .minimized ? "Hide the Sidebar" : "Show Only the Sidebar’s Icons"
+        if chrome.sidebarButtonTip != tip { chrome.sidebarButtonTip = tip }
     }
 
-    /// View ▸ Show Inspector (⌃⌘I) and the toolbar's Inspector button.
+    /// What the header's Sidebar button does next, in its tip.
+    var sidebarButtonTip: String { chrome.sidebarButtonTip }
+
+    /// View ▸ Show Inspector (⌃⌘I) and the header's Inspector button.
     @objc func toggleInspector(_ sender: Any?) {
-        inspectorItem.animator().isCollapsed.toggle()
+        split.toggle(inspectorItem)
     }
 
-    /// Edit ▸ Find (⌘F): the search field over the list while the Map view shows, else the toolbar's. Both edit the same
+    /// Edit ▸ Find (⌘F): the search field over the list while the Map view shows, else the header's. Both edit the same
     /// search.
     @objc func focusSearch(_ sender: Any?) {
         if content.layoutShown == .map, mapSearchBar?.focus() == true { return }
-        guard let item = window?.toolbar?.items.first(where: { $0.itemIdentifier == ToolbarItem.search }) as? NSSearchToolbarItem else { return }
-        item.beginSearchInteraction()
+        guard let window, searchField.window === window, !searchField.isHiddenOrHasHiddenAncestor else { return }
+        window.makeFirstResponder(searchField)
     }
 
     /// Help ▸ Keyboard Shortcuts (⌘/).
@@ -821,13 +707,9 @@ final class MainWindowController: NSWindowController, NSWindowDelegate, NSToolba
         }
         return canPerform(menuItem.action)
     }
-
-    func validateToolbarItem(_ item: NSToolbarItem) -> Bool {
-        canPerform(item.action)
-    }
 }
 
-/// The toolbar's word on the filter: what it does with new connections while it runs, else where setting it up stands.
+/// A word on the filter, for Settings: what it does with new connections while it runs, else where setting it up stands.
 struct FilterStatusBadge: View {
     let setup: FilterSetup
     let state: FilterState

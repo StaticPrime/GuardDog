@@ -2,17 +2,24 @@ import AppKit
 import GuardDogKit
 import SwiftUI
 
-/// The middle of the window: the update banner, then the connections in the layout chosen (`MonitorLayout`), or the
-/// rules, or the setup until the network filter runs. Map: the apps and their connections beside the map, filling the
-/// column. Details: what's shown and how much is going on, the chart and the filter bar, the list, and the log under
-/// it. Statistics: what's shown, then the statistics, with their own time and figures. A layout's views
-/// are made the first time it shows, then kept and hidden while another shows, so switching is instant and keeps
-/// what's chosen, searched, paged and open.
+/// The middle of the window: the page's header on the backdrop (its title and its controls), and under it the page on
+/// a rounded panel: the update banner, then the connections in the layout chosen (`MonitorLayout`), or the rules, or
+/// the setup until the network filter runs. Map: the apps and their connections beside the map, filling the panel.
+/// Details: the chart and the filter bar, the list, and the log under it. Statistics: the statistics, with their own
+/// time and figures. A layout's views are made the first time it shows, then kept and hidden while another shows, so
+/// switching is instant and keeps what's chosen, searched, paged and open.
 final class MonitorContentController: NSViewController, NSSplitViewDelegate {
     let app: AppModel
+    let chrome: WindowChrome
     let list: ConnectionListController
+    /// The window's search field, in the header.
+    let searchField: NSSearchField
     private let stack = NSStackView()
-    /// The update banner, and how much is going on.
+    /// The page's title and its controls, over the panel.
+    private(set) var windowHeader: NSHostingView<WindowHeaderView>?
+    /// The panel the page sits on: solid, or clear for a page drawn on the backdrop (`PageGround`).
+    private(set) var panel: PanelView?
+    /// The update banner, and the rows chosen.
     private(set) var header: NSHostingView<MonitorHeader>?
     /// The chart and the filter bar, over the list.
     private(set) var monitorTop: NSHostingView<MonitorTop>?
@@ -33,8 +40,11 @@ final class MonitorContentController: NSViewController, NSSplitViewDelegate {
     /// The narrowest the map gets beside the panel.
     static let minimumMapWidth: CGFloat = 320
 
-    init(app: AppModel) {
+
+    init(app: AppModel, chrome: WindowChrome, searchField: NSSearchField) {
         self.app = app
+        self.chrome = chrome
+        self.searchField = searchField
         list = ConnectionListController(monitor: app.monitor, settings: app.settings, state: app.state, actions: app.actions)
         super.init(nibName: nil, bundle: nil)
     }
@@ -48,7 +58,7 @@ final class MonitorContentController: NSViewController, NSSplitViewDelegate {
         stack.distribution = .fill
         let header = NSHostingView(rootView: MonitorHeader(monitor: app.monitor, setup: app.setup, settings: app.settings))
         header.sizingOptions = [.intrinsicContentSize]
-        // The header is as tall as what it shows (nothing during setup, nor over the map without a banner); the
+        // The header is as tall as what it shows (nothing during setup, nor with no banner and nothing chosen); the
         // layout, the rules or the setup takes the rest.
         header.setContentHuggingPriority(.required, for: .vertical)
         header.setContentCompressionResistancePriority(.required, for: .vertical)
@@ -78,11 +88,33 @@ final class MonitorContentController: NSViewController, NSSplitViewDelegate {
         stack.addArrangedSubview(listSplit)
         listSplit.widthAnchor.constraint(equalTo: stack.widthAnchor).isActive = true
         listSplit.setContentHuggingPriority(.defaultLow, for: .vertical)
-        view = GlassBackdropView(holding: stack)
+        let metrics = WindowChromeMetrics.self
+        let panel = PanelView(look: .surface, radius: metrics.panelRadius, holding: stack)
+        self.panel = panel
+        let windowHeader = NSHostingView(rootView: WindowHeaderView(app: app, chrome: chrome, searchField: searchField))
+        // The header fills its band: what it holds never makes the window grow.
+        windowHeader.sizingOptions = []
+        self.windowHeader = windowHeader
+        let column = NSView()
+        for part in [windowHeader, panel] as [NSView] {
+            part.translatesAutoresizingMaskIntoConstraints = false
+            column.addSubview(part)
+        }
+        NSLayoutConstraint.activate([
+            windowHeader.topAnchor.constraint(equalTo: column.topAnchor, constant: metrics.headerTop),
+            windowHeader.heightAnchor.constraint(equalToConstant: metrics.headerHeight),
+            windowHeader.leadingAnchor.constraint(equalTo: column.leadingAnchor),
+            windowHeader.trailingAnchor.constraint(equalTo: column.trailingAnchor),
+            panel.topAnchor.constraint(equalTo: column.topAnchor, constant: metrics.panelTop),
+            panel.leadingAnchor.constraint(equalTo: column.leadingAnchor, constant: metrics.edge),
+            panel.trailingAnchor.constraint(equalTo: column.trailingAnchor, constant: -metrics.edge),
+            panel.bottomAnchor.constraint(equalTo: column.bottomAnchor, constant: -metrics.edge),
+        ])
+        view = column
         showWhatFits()
         follow(self, read: { controller in
             _ = controller.app.setup.state.isRunning
-            _ = controller.app.monitor.sidebar.isRules
+            _ = controller.app.monitor.sidebar
             _ = controller.app.settings.drawer
             _ = controller.app.settings.monitorLayout
         }, changed: { $0.showWhatFits() })
@@ -127,6 +159,8 @@ final class MonitorContentController: NSViewController, NSSplitViewDelegate {
             statisticsHost = add(host)
         }
         showDrawer(app.settings.drawer)
+        let ground = PageGround.of(app.monitor.sidebar, layout: app.settings.monitorLayout, running: running)
+        panel?.look = ground == .surface ? .surface : .clear
     }
 
     /// The Map layout: the panel of apps and connections, then the map, which takes what the window gains or loses. The
@@ -237,40 +271,37 @@ struct MonitorTop: View {
     }
 }
 
-/// Above the connections: the update banner when there's a new version, then what's shown (All Connections, the
-/// search, or the app the Monitor is focused on, with a button to show them all) and, in Details, how much is going on.
-/// Over the map, the panel says it all; over the statistics, only what's shown, as they count for a time of their own.
+/// Above the connections, on the page's panel: the update banner when there's a new version, then, in Details and the
+/// statistics, the rows chosen (which they count alone), with ✕ to choose none and count everything again. The page's
+/// title, the app the Monitor is focused on (with ✕ to show every app) and the search are in the window's header.
 struct MonitorHeader: View {
     let monitor: MonitorModel
     let setup: FilterSetup
     let settings: AppSettings
 
-    /// What the header says over the connections.
+    /// What the connections shown are.
     enum Title: Equatable {
         /// All Connections, or what's searched for.
         case shown(String)
-        /// The app the Monitor is focused on (its key), with ✕ to show them all.
+        /// The app the Monitor is focused on (its key).
         case app(String)
     }
 
-    /// Its title: none during the setup, over the rules, or over the map, whose panel says it all.
+    /// What's shown, while the header can say what's chosen of it: none during the setup, over the rules, or over the
+    /// map, whose panel says it all.
     var title: Title? {
         guard setup.state.isRunning, !monitor.sidebar.isRules, settings.monitorLayout != .map else { return nil }
         if case let .app(key) = monitor.sidebar { return .app(key) }
         return .shown(monitor.search.isEmpty ? "All Connections" : "Matching “\(monitor.search)”")
     }
 
-    /// Whether it says how much was sent and received and how many connections are open: in Details only, as the
-    /// statistics count for a time of their own.
-    var showsFigures: Bool { settings.monitorLayout == .details }
-
-    /// The ✕ beside the app focused on.
+    /// Every app again, while the Monitor is focused on one (as the window header's ✕ does).
     func showAllApps() {
         monitor.sidebar = .allConnections
     }
 
-    /// The rows chosen, in words, beside the title: in Details and the statistics, which count only them. None when
-    /// nothing's chosen, as everything counts.
+    /// The rows chosen, in words: in Details and the statistics, which count only them. None when nothing's chosen, as
+    /// everything counts.
     var chosenText: String? {
         guard title != nil else { return nil }
         return monitor.selectionsTitle
@@ -284,52 +315,16 @@ struct MonitorHeader: View {
     var body: some View {
         VStack(spacing: 0) {
             UpdateBannerView(banner: UpdateController.shared.banner)
-            if let title {
+            if let chosenText {
                 HStack(spacing: 14) {
-                    switch title {
-                    case let .app(key):
-                        focusedApp(key)
-                    case let .shown(text):
-                        Text(text)
-                            .font(.gd(13, .semibold))
-                            .foregroundStyle(Theme.textPrimary)
-                    }
-                    if let chosenText { chosen(chosenText) }
+                    chosen(chosenText)
                     Spacer(minLength: 8)
-                    if showsFigures {
-                        TrafficFigure(symbol: "arrow.up", label: "Sent", bytes: monitor.totals.sent, color: Theme.sent)
-                        TrafficFigure(symbol: "arrow.down", label: "Received", bytes: monitor.totals.received, color: Theme.received)
-                        Text(openText)
-                            .font(.gd(12))
-                            .foregroundStyle(Theme.textSecondary)
-                            .monospacedDigit()
-                    }
                 }
                 .padding(.horizontal, 14)
                 .frame(height: 34)
                 .background(Theme.barWash)
                 .overlay(alignment: .bottom) { Rectangle().fill(Theme.divider).frame(height: 1) }
             }
-        }
-    }
-
-    /// The app the Monitor is focused on: its icon and name, and ✕ to show every app again.
-    private func focusedApp(_ key: String) -> some View {
-        let identity = monitor.app(key)?.identity ?? monitor.identity(key)
-        return HStack(spacing: 6) {
-            if let identity {
-                Image(nsImage: AppIcons.icon(for: identity)).resizable().frame(width: 18, height: 18).accessibilityHidden(true)
-            }
-            Text(identity?.displayName ?? "One App")
-                .font(.gd(13, .semibold))
-                .foregroundStyle(Theme.textPrimary)
-                .lineLimit(1)
-            Button(action: showAllApps) {
-                Image(systemName: "xmark.circle.fill").font(.system(size: 12)).foregroundStyle(Theme.textTertiary)
-            }
-            .buttonStyle(.plain)
-            .help("Show All Apps")
-            .accessibilityLabel("Show All Apps")
         }
     }
 
@@ -355,10 +350,6 @@ struct MonitorHeader: View {
         .overlay(Capsule().strokeBorder(Theme.accentText.opacity(0.35), lineWidth: 1))
         .accessibilityElement(children: .contain)
         .accessibilityLabel("Chosen: \(text)")
-    }
-
-    private var openText: String {
-        monitor.showsHistory ? "\(monitor.connectionCount) connections" : "\(monitor.totals.open) open"
     }
 }
 

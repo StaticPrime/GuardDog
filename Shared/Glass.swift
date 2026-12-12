@@ -5,8 +5,10 @@ import SwiftUI
 /// frosted glass they have (materials and visual effect views). macOS makes either one solid by itself while Reduce
 /// Transparency is on.
 ///
-/// It comes in two layers. A window is frosted all over (`GlassBackdrop`), with its pages washed thinly over that
-/// (`Theme.canvasWash` and the others), so the desktop's colors come through without the words losing their contrast.
+/// It comes in two layers. A window of pages (Settings, About) is frosted all over (`GlassBackdrop`), with its pages
+/// washed thinly over that (`Theme.canvasWash` and the others), so the desktop's colors come through without the words
+/// losing their contrast. (GuardDog's main window is drawn on deep backdrops instead, with its pages on solid panels:
+/// see `WindowChrome`.)
 /// What floats on a page or over the desktop (a card, a control over the map, an alert) is glass of its own
 /// (`glassCard`, `glassPane`, `floatingGlass`): Liquid Glass where there is any.
 ///
@@ -80,14 +82,16 @@ extension EnvironmentValues {
     /// Set inside a floating pane of glass: what's carded in it is a thin pane rather than more glass, which can't see
     /// through glass.
     @Entry var isOnGlass = false
+    /// Set on what the main window holds on a solid panel (the inspector): what would be frosted all over is the
+    /// panel's own surface instead.
+    @Entry var isOnSurfacePanel = false
 }
 
 extension View {
-    /// A window of pages (Settings, About): frosted all over, the page washed over it.
+    /// A window of pages (Settings, About): frosted all over, the page washed over it. On the main window's solid
+    /// panels, the panel shows instead.
     func windowGlass() -> some View {
-        background {
-            Theme.canvasWash.background(GlassBackdrop()).ignoresSafeArea()
-        }
+        modifier(WindowGlass())
     }
 
     /// A window floating over other apps (a question, a capture): Liquid Glass, or before it frosted glass.
@@ -129,6 +133,18 @@ struct FloatingGround: View {
             Rectangle().fill(Theme.paneWash).glassEffect(.regular, in: Rectangle())
         } else {
             Theme.paneWash.background(GlassBackdrop(alwaysActive: true))
+        }
+    }
+}
+
+private struct WindowGlass: ViewModifier {
+    @Environment(\.isOnSurfacePanel) private var isOnSurfacePanel
+
+    func body(content: Content) -> some View {
+        content.background {
+            if !isOnSurfacePanel {
+                Theme.canvasWash.background(GlassBackdrop()).ignoresSafeArea()
+            }
         }
     }
 }

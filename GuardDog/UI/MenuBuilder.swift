@@ -145,20 +145,11 @@ enum MenuBuilder {
         return pages + layoutItems(keys: true) + rest
     }
 
-    /// View ▸ Map (⌃⌘1), Details (⌃⌘2) and Statistics (⌃⌘3): the Monitor's layouts. The menu bar's copy has the key
-    /// equivalents; the toolbar's View (as a menu, in a narrow window's overflow) doesn't, so no key equivalent is used
-    /// twice.
+    /// View ▸ Map (⌃⌘1), Details (⌃⌘2) and Statistics (⌃⌘3): the Monitor's layouts, as the header's View chooses them.
     static func layoutItems(keys: Bool) -> [NSMenuItem] {
         MonitorLayout.allCases.map { layout in
             item(layout.title, layoutAction(layout), keys ? layoutKey(layout) : "", layoutModifiers, symbol: layout.symbol)
         }
-    }
-
-    /// The toolbar's View as a menu.
-    static func layoutMenu() -> NSMenu {
-        let menu = NSMenu(title: "View")
-        layoutItems(keys: false).forEach(menu.addItem)
-        return menu
     }
 
     static func layoutAction(_ layout: MonitorLayout) -> Selector {
@@ -287,8 +278,8 @@ enum MenuBuilder {
         ]
     }
 
-    /// The modes and the filter switch. The menu bar's copy has the key equivalents; the toolbar's Mode menu doesn't,
-    /// so no key equivalent is used twice.
+    /// The modes and the filter switch. The menu bar's copy has the key equivalents; the sidebar foot's doesn't, so no
+    /// key equivalent is used twice.
     private static func modeItems(keys: Bool) -> [NSMenuItem] {
         [
             item(FilterMode.ask.title, #selector(W.setModeAsk(_:)), keys ? "1" : "", [.command, .option]),
@@ -300,15 +291,15 @@ enum MenuBuilder {
         ]
     }
 
-    /// The toolbar's Mode menu.
+    /// The sidebar foot's menu of the modes and the filter switch, opened by what the filter is doing.
     static func modeMenu() -> NSMenu {
         let menu = NSMenu(title: "Mode")
         modeItems(keys: false).forEach(menu.addItem)
         return menu
     }
 
-    /// Filter ▸ Profiles and the toolbar's Profile menu: No Profile, each profile, and Edit Profiles. Made again each
-    /// time it opens, from the profiles there are then.
+    /// Filter ▸ Profiles and the sidebar foot's Profile menu: No Profile, each profile, and Edit Profiles. Made again
+    /// each time it opens, from the profiles there are then.
     static func profilesMenu() -> NSMenu {
         let menu = NSMenu(title: "Profiles")
         menu.delegate = ProfilesMenuDelegate.shared

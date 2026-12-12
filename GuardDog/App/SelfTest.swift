@@ -57,7 +57,7 @@ enum SelfTest {
         let resolvedOffMain = await Task.detached { Theme.dynamicNS(light: 0xE97502, dark: 0xFF9F43).usingColorSpace(.sRGB) != nil }.value
         check("the theme's colors resolve off the main thread, as SwiftUI's animation thread resolves them", resolvedOffMain)
         checkThemeContrast()
-        checkToolbar(controller)
+        checkWindowFrame(controller)
         checkMenus()
         await checkSetup()
         await checkSidebarStyles(app, controller)
@@ -98,18 +98,17 @@ enum SelfTest {
         await checkUninstall(app)
     }
 
-    // MARK: The toolbar and menus
+    // MARK: The window's frame and menus
 
-    private static func checkToolbar(_ controller: MainWindowController) {
-        let identifiers = controller.window?.toolbar?.items.map(\.itemIdentifier.rawValue) ?? []
-        typealias Item = MainWindowController.ToolbarItem
-        let expected = [NSToolbarItem.Identifier.sidebarTrackingSeparator, Item.sidebar, Item.status, Item.mode, Item.profile, Item.layout,
-                        .flexibleSpace, Item.allow, Item.deny, Item.newRule, Item.search, .inspectorTrackingSeparator, Item.inspector].map(\.rawValue)
-        check("the toolbar has the sidebar button, the status, the mode, the profile, the view, Allow, Deny, New Rule, search and the inspector button, in that order",
-              identifiers == expected, identifiers.joined(separator: ", "))
-        let labelled = controller.window?.toolbar?.items.filter { $0.view != nil || $0.action != nil }.allSatisfy { !$0.label.isEmpty } ?? false
-        check("every toolbar item has a label", labelled)
-        check("the toolbar shows icons with labels", controller.window?.toolbar?.displayMode == .iconAndLabel)
+    /// No toolbar, a hidden title bar over the backdrop, and a header whose controls each have a label and a tip.
+    private static func checkWindowFrame(_ controller: MainWindowController) {
+        guard let window = controller.window else { return }
+        check("the window has no toolbar, and its title bar is hidden, its buttons over the backdrop",
+              window.toolbar == nil && window.titleVisibility == .hidden && window.titlebarAppearsTransparent
+                  && window.styleMask.contains(.fullSizeContentView))
+        check("…and is at least 1000 by 640 points", window.minSize.width >= 1000 && window.minSize.height >= 640, "\(window.minSize)")
+        check("every control the header can show has a label and a tip",
+              HeaderItem.allCases.allSatisfy { !$0.label.isEmpty && !$0.help.isEmpty })
     }
 
     private static func checkMenus() {
@@ -216,8 +215,9 @@ enum SelfTest {
 
         let before = (monitor.revision, monitor.totals.received)
         check("traffic keeps arriving", await waitFor(6) { monitor.revision > before.0 && monitor.totals.received > before.1 })
-        check("the subtitle says what GuardDog does with new connections", controller.window?.subtitle.hasPrefix("Asking about new connections") == true,
-              controller.window?.subtitle ?? "")
+        check("the sidebar’s foot says GuardDog is asking about new connections", FilterStateWords.word(app.setup, app.state) == "Asking",
+              FilterStateWords.word(app.setup, app.state))
+        await checkHeader(app, controller)
 
         // The sidebar's choice.
         guard let safari = monitor.allApps.first(where: { $0.identity == SampleTraffic.safari }) else {
