@@ -21,25 +21,30 @@ struct RulesArea: View {
     }
 }
 
-/// A bar across the top of a page: its title and count, and its buttons at the end.
+/// A bar across the top of a page with its buttons at the end. The page's title is in the window's header, so the bar
+/// doesn't repeat it, nor count what's below; a page without buttons has no bar. `title`, `count` and `symbol` stay for
+/// the pages that pass them, and for VoiceOver.
 struct PageHeader<Trailing: View>: View {
     let title: String
     var count: Int?
     var symbol: String?
     @ViewBuilder var trailing: Trailing
+    @Environment(\.isOnBackdrop) private var isOnBackdrop
 
     var body: some View {
-        HStack(spacing: 10) {
-            if let symbol { Image(systemName: symbol).foregroundStyle(Theme.accent) }
-            Text(title).font(.gd(13, .semibold)).foregroundStyle(Theme.textPrimary).lineLimit(1).layoutPriority(1)
-            if let count { Text("\(count)").font(.gd(12)).foregroundStyle(Theme.textSecondary).monospacedDigit() }
-            Spacer(minLength: 8)
-            trailing
+        if Trailing.self != EmptyView.self {
+            HStack(spacing: 10) {
+                Spacer(minLength: 8)
+                trailing
+            }
+            .padding(.horizontal, 14)
+            .frame(height: 38)
+            .overlay(alignment: .bottom) {
+                if !isOnBackdrop { Rectangle().fill(Theme.divider).frame(height: 1) }
+            }
+            .accessibilityElement(children: .contain)
+            .accessibilityLabel(title)
         }
-        .padding(.horizontal, 14)
-        .frame(height: 34)
-        .background(Theme.barWash)
-        .overlay(alignment: .bottom) { Rectangle().fill(Theme.divider).frame(height: 1) }
     }
 }
 
