@@ -22,12 +22,14 @@ enum HealthyPawsPanel {
             return
         }
         let closer = SheetCloser()
-        let host = NSHostingController(rootView: HealthyPawsChecksView(checks: checks, closer: closer).floatingGlass())
+        let host = NSHostingController(rootView: HealthyPawsChecksView(checks: checks, closer: closer))
         host.sizingOptions = .preferredContentSize
         let panel = KeyablePanel(contentViewController: host)
         panel.title = "HealthyPaws"
         panel.styleMask = [.titled, .closable, .nonactivatingPanel]
         panel.wearGlass()
+        // On the menu bar panel's deep blue, which is dark whatever the Mac's look.
+        panel.appearance = NSAppearance(named: .darkAqua)
         panel.level = .floating
         panel.collectionBehavior = [.canJoinAllSpaces, .fullScreenAuxiliary]
         panel.identifier = NSUserInterfaceItemIdentifier("GuardDogHealthyPawsChecks")
@@ -108,6 +110,9 @@ final class HealthyPawsChecks {
     }
 }
 
+/// The checks, on the menu bar panel's deep blue backdrop with white words: each program on a card, its symbol in the
+/// colours made for the backdrop (green, amber and coral, each 3:1 or better on a card there), and Close as a frosted
+/// paw button, beside a white Open HealthyPaws when something was found.
 private struct HealthyPawsChecksView: View {
     let checks: HealthyPawsChecks
     let closer: SheetCloser
@@ -118,35 +123,46 @@ private struct HealthyPawsChecksView: View {
 
     var body: some View {
         VStack(alignment: .leading, spacing: 12) {
-            ScrollView {
-                VStack(alignment: .leading, spacing: 10) {
-                    ForEach(checks.items) { row($0) }
-                }
-                .frame(maxWidth: .infinity, alignment: .leading)
+            // All of them when they fit, and scrolling when they don't.
+            ViewThatFits(in: .vertical) {
+                rows
+                ScrollView { rows }
             }
-            .frame(height: min(280, CGFloat(checks.items.count) * 42))
-            HStack {
+            .frame(maxHeight: 320)
+            HStack(spacing: 8) {
+                Spacer()
+                PawButton("Close", symbol: "xmark", look: .frosted, compact: true) { closer.close() }
+                    .keyboardShortcut(.cancelAction)
                 if found {
-                    Button("Open HealthyPaws") {
+                    PawButton("Open HealthyPaws", compact: true) {
                         if let url = HealthyPaws.appURL {
                             NSWorkspace.shared.openApplication(at: url, configuration: .init())
                         }
                     }
                 }
-                Spacer()
-                Button("Close") { closer.close() }
-                    .keyboardShortcut(.cancelAction)
             }
         }
         .padding(16)
         .frame(width: 380)
+        .background {
+            LinearGradient(colors: [Backdrop.monitor.colors.top, Backdrop.monitor.colors.bottom], startPoint: .top, endPoint: .bottom)
+                .ignoresSafeArea()
+        }
+        .environment(\.colorScheme, .dark)
+    }
+
+    private var rows: some View {
+        VStack(alignment: .leading, spacing: 8) {
+            ForEach(checks.items) { row($0) }
+        }
+        .frame(maxWidth: .infinity, alignment: .leading)
     }
 
     private func row(_ item: HealthyPawsChecks.Item) -> some View {
         HStack(alignment: .top, spacing: 10) {
             Group {
                 if item.isWaiting {
-                    ProgressView().controlSize(.small)
+                    ProgressView().controlSize(.small).tint(Theme.onBackdrop)
                 } else {
                     Image(systemName: symbol(item)).font(.system(size: 17)).foregroundStyle(color(item))
                 }
@@ -154,11 +170,15 @@ private struct HealthyPawsChecksView: View {
             .frame(width: 22)
             .accessibilityHidden(true)
             VStack(alignment: .leading, spacing: 2) {
-                Text(item.name).font(.gd(12.5, .semibold)).foregroundStyle(Theme.textPrimary).lineLimit(1)
-                Text(words(item)).font(.gd(11.5)).foregroundStyle(Theme.textSecondary)
+                Text(item.name).font(.gd(12.5, .semibold)).foregroundStyle(Theme.onBackdrop).lineLimit(1)
+                Text(words(item)).font(.gd(11.5)).foregroundStyle(Theme.onBackdropSecondary)
                     .fixedSize(horizontal: false, vertical: true)
             }
+            Spacer(minLength: 0)
         }
+        .padding(.horizontal, 12)
+        .padding(.vertical, 10)
+        .background(RoundedRectangle(cornerRadius: 12, style: .continuous).fill(Theme.cardFill))
         .accessibilityElement(children: .combine)
     }
 
@@ -173,10 +193,10 @@ private struct HealthyPawsChecksView: View {
 
     private func color(_ item: HealthyPawsChecks.Item) -> Color {
         switch item.verdict?.result {
-        case .clean: Theme.success
-        case .suspicious: Theme.warning
-        case .threat: Theme.danger
-        case .failed, nil: Theme.textSecondary
+        case .clean: Theme.onBackdropGood
+        case .suspicious: Theme.onBackdropCaution
+        case .threat: Theme.onBackdropAlarm
+        case .failed, nil: Theme.onBackdropSecondary
         }
     }
 
@@ -192,3 +212,28 @@ private struct HealthyPawsChecksView: View {
         }
     }
 }
+
+#if DEBUG
+extension HealthyPawsChecks {
+    /// Made-up checks for the panel's pictures: one under way, one clean, one suspicious and one threat.
+    static func sample() -> HealthyPawsChecks {
+        let checks = HealthyPawsChecks()
+        let threat = LinkThreat(name: "OSX.Sample.Dropper", type: "mac", isCertain: true, reason: "A made-up match.")
+        let odd = LinkThreat(name: "Unsigned helper", type: "mac", isCertain: false, reason: "A made-up match.")
+        checks.items = [
+            Item(id: "/Applications/Safari.app", name: "Safari", verdict: LinkVerdict(result: .clean)),
+            Item(id: "/usr/local/bin/sync-tool", name: "sync-tool", verdict: LinkVerdict(result: .suspicious, threats: [odd])),
+            Item(id: "/Users/Shared/updater", name: "updater", verdict: LinkVerdict(result: .threat, threats: [threat])),
+            Item(id: "/Applications/Mail.app", name: "Mail"),
+        ]
+        return checks
+    }
+}
+
+extension HealthyPawsPanel {
+    /// What the HealthyPaws window holds, with made-up checks, for the panel's pictures.
+    static func samplePicture() -> some View {
+        HealthyPawsChecksView(checks: .sample(), closer: SheetCloser())
+    }
+}
+#endif
