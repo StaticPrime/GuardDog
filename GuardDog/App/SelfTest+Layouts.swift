@@ -3,7 +3,7 @@ import AppKit
 import GuardDogKit
 import SwiftUI
 
-/// The Monitor's layouts: Map (the first), Details and Statistics, chosen from the toolbar's View and the View menu; what
+/// The Monitor's layouts: Map (the first), Details and Statistics, chosen from the header's View and the View menu; what
 /// each shows, and the header over it; one chosen from a rules page, and the app focused on with its ✕; Show Log from the
 /// other layouts, and no map under the Details list (it has a view of its own); switching keeping what's chosen, searched,
 /// paged and open, and the views themselves; and the choice remembered. It runs before the other Monitor checks, while
@@ -33,7 +33,7 @@ extension SelfTest {
             return
         }
 
-        // Map: the panel and the map fill the column, with no header, chart or list; the sidebar and inspector stay.
+        // Map: the panel and the map fill the page's panel, with no chart or list; the sidebar and inspector stay.
         if first != .map { controller.showMapLayout(nil) }
         check("the Map layout shows the apps’ panel beside the map, and no chart, list or statistics",
               await waitFor { shows(.map, content) }, parts(content))
@@ -41,14 +41,15 @@ extension SelfTest {
         let panel = split?.arrangedSubviews.first, map = split?.arrangedSubviews.last
         check("…the panel on the left, the map on the right",
               panel is NSHostingView<MapConnectionsPanel> && map is NSHostingView<WorldMapView> && (panel?.frame.maxX ?? 0) <= (map?.frame.minX ?? 0))
-        // The header keeps the toolbar's height (the column's safe area) and adds nothing of its own over the map.
+        // Over the map, the panel's header adds nothing of its own: the window's header has the title.
         let banner = UpdateController.shared.banner.visibleUpdate != nil
-        let toolbarHeight = content.view.safeAreaInsets.top
         let headerHeight = content.header?.frame.height ?? -1
-        check("…filling the column from the toolbar to the bottom, with no header above them",
+        let panelHeight = content.panel?.frame.height ?? -1
+        check("…filling the page’s panel from top to bottom, with nothing above them, under the window’s header",
               content.header?.rootView.title == nil
-                  && (banner || (headerHeight <= toolbarHeight + 0.5 && abs((split?.frame.height ?? 0) + toolbarHeight - content.view.bounds.height) < 1)),
-              "header \(headerHeight) under a toolbar of \(toolbarHeight), split \(split?.frame.height ?? -1) of \(content.view.bounds.height)")
+                  && (banner || (headerHeight < 0.5 && abs((split?.frame.height ?? 0) - panelHeight) < 1))
+                  && (content.panel?.frame.maxY ?? .infinity) <= (content.windowHeader?.frame.minY ?? 0),
+              "header \(headerHeight), split \(split?.frame.height ?? -1) of \(panelHeight)")
         let sidebarItem = controller.split.splitViewItems.first
         check("…beside the sidebar and the inspector, neither hidden",
               await waitFor { sidebarItem?.isCollapsed == false && !controller.inspectorItem.isCollapsed },
@@ -74,36 +75,28 @@ extension SelfTest {
                   "panel \(narrowest)–\(widest), map \(narrowestMap)")
         }
 
-        // The toolbar's View.
-        let item = controller.window?.toolbar?.items.first { $0.itemIdentifier == W.ToolbarItem.layout }
-        let control = item?.view as? NSSegmentedControl
+        // The header's View: a segment for each layout, the one shown lit, each choosing it as `showLayout` does.
         let layouts = MonitorLayout.allCases
-        check("the toolbar’s View has a segment for each layout, with its symbol, its name and a tip with its shortcut",
-              item?.label == "View" && control?.segmentCount == layouts.count && layouts.enumerated().allSatisfy { index, layout in
-                  control?.image(forSegment: index)?.accessibilityDescription == layout.title
-                      && control?.toolTip(forSegment: index) == "\(layout.title) (\(MenuBuilder.layoutShortcut(layout)))"
-              })
-        check("…with the layout shown chosen", control?.selectedSegment == layouts.firstIndex(of: .map) && control?.isEnabled == true)
-        func click(_ layout: MonitorLayout) {
-            guard let control, let index = layouts.firstIndex(of: layout) else { return }
-            control.selectedSegment = index
-            _ = control.sendAction(control.action, to: control.target)
-        }
+        check("the header’s View is there on the connections, with a tip for each layout with its shortcut",
+              controller.headerItems.contains(.layout) && HeaderItem.layout.label == "View"
+                  && layouts.allSatisfy { WindowHeaderView.layoutHelp($0) == "\($0.title) (\(MenuBuilder.layoutShortcut($0)))" })
+        check("…with the layout shown lit", controller.layoutShown == .map
+                  && controller.canPerform(#selector(W.showMapLayout(_:))))
+        func click(_ layout: MonitorLayout) { controller.showLayout(layout) }
         click(.details)
-        check("the toolbar’s View shows the Details layout: the chart, the list, and the log under it",
+        check("the header’s View shows the Details layout: the chart, the list, and the log under it",
               await waitFor { shows(.details, content) && onScreen(content.drawerHost) && settings.drawer == .log && monitor.logVisible }, parts(content))
-        check("…the drawer with room for the log, and the header over the chart",
-              (content.drawerHost?.frame.height ?? 0) >= 140 && (content.header?.frame.height ?? 0) >= toolbarHeight + 30,
-              "drawer \(content.drawerHost?.frame.height ?? -1), header \(content.header?.frame.height ?? -1)")
+        check("…the drawer with room for the log",
+              (content.drawerHost?.frame.height ?? 0) >= 140, "drawer \(content.drawerHost?.frame.height ?? -1)")
         let header = { content.header?.rootView }
-        check("…the header saying what’s shown, and how much was sent and received",
-              header()?.title == .shown("All Connections") && header()?.showsFigures == true,
-              "\(String(describing: header()?.title)), figures \(header()?.showsFigures == true ? "shown" : "not shown")")
+        check("…the window’s header titled All Connections, and nothing over the chart while nothing’s chosen",
+              WindowHeaderView.title(app) == "All Connections" && header()?.title == .shown("All Connections") && header()?.chosenText == nil,
+              "\(WindowHeaderView.title(app) ?? "no title"), \(header()?.chosenText ?? "nothing chosen")")
         click(.statistics)
         check("…and the Statistics layout: the statistics, with no chart, list or map", await waitFor { shows(.statistics, content) }, parts(content))
-        check("…under a header saying what’s shown, without the Monitor’s figures (the statistics count for a time of their own)",
-              header()?.title == .shown("All Connections") && header()?.showsFigures == false,
-              "\(String(describing: header()?.title)), figures \(header()?.showsFigures == true ? "shown" : "not shown")")
+        check("…under the same title",
+              WindowHeaderView.title(app) == "All Connections" && header()?.title == .shown("All Connections"),
+              "\(String(describing: header()?.title))")
         let stored = DebugLaunchOptions.sampleDefaults.string(forKey: "MonitorLayout")
         let reread = AppSettings(defaults: DebugLaunchOptions.sampleDefaults, sharedDefaults: DebugLaunchOptions.sampleDefaults).monitorLayout
         check("…remembered in the app’s settings at once", reread == .statistics,
@@ -125,21 +118,23 @@ extension SelfTest {
         check("…the one shown checked", checkmarks() == [.off, .off, .on])
         choose(.map)
         check("View ▸ Map shows the Map layout again", await waitFor { shows(.map, content) }, parts(content))
-        check("…checked, and chosen in the toolbar", checkmarks() == [.on, .off, .off] && control?.selectedSegment == 0)
+        check("…checked, and lit in the header", checkmarks() == [.on, .off, .off] && controller.layoutShown == .map)
 
         // From a rules page: back to the connections shown last, in the layout chosen.
         monitor.sidebar = .app(safari.id)
         _ = await waitFor { controller.lastConnections == .app(safari.id) }
         monitor.sidebar = .rules(.all)
-        check("a rules page takes the layout’s place, with no layout checked or chosen",
+        check("a rules page takes the layout’s place, with no layout checked, and no View in the header",
               await waitFor { content.rulesHost != nil && onScreen(content.rulesHost) && shown(content).isEmpty }
-                  && checkmarks() == [.off, .off, .off] && control?.selectedSegment == -1, parts(content))
+                  && checkmarks() == [.off, .off, .off] && controller.layoutShown == nil && !controller.headerItems.contains(.layout),
+              parts(content))
         choose(.details)
         check("choosing a layout from a rules page shows the connections shown last (the app chosen) in that layout",
               await waitFor { monitor.sidebar == .app(safari.id) && shows(.details, content) }, "\(monitor.sidebar); \(parts(content))")
-        // Focused on one app, the header names it, with ✕ to show every app.
-        check("…its header naming the app focused on, with ✕ to show all apps", header()?.title == .app(safari.id),
-              "\(String(describing: header()?.title))")
+        // Focused on one app, the window's header names it, with ✕ to show every app.
+        check("…the header naming the app focused on, with ✕ to show all apps",
+              header()?.title == .app(safari.id) && WindowHeaderView.title(app) == safari.identity.displayName,
+              "\(String(describing: header()?.title)), \(WindowHeaderView.title(app) ?? "no title")")
         header()?.showAllApps()
         check("…which shows all apps again", await waitFor { monitor.sidebar == .allConnections && header()?.title == .shown("All Connections") },
               "\(monitor.sidebar)")
@@ -148,7 +143,7 @@ extension SelfTest {
         monitor.sidebar = .dns
         _ = await waitFor { content.rulesHost != nil }
         click(.statistics)
-        check("…or All Connections, from the toolbar’s View", await waitFor { monitor.sidebar == .allConnections && shows(.statistics, content) },
+        check("…or All Connections, from the header’s View", await waitFor { monitor.sidebar == .allConnections && shows(.statistics, content) },
               "\(monitor.sidebar); \(parts(content))")
 
         // No map under the Details list: the map is a view of its own. Show Log away from Details: Details, with the log.
