@@ -53,6 +53,9 @@ final class AlertPresenter {
 
     func update() {
         var mine = isEnabled ? state.alerts(for: role) : []
+        #if DEBUG
+        mine = AlertSnapshots.alerts(mine)
+        #endif
         // Alerts not shown yet, passed while the person can't be interrupted.
         let shown = model.alert.map { current in mine.contains { $0.id == current.id } } ?? false
         if !shown, let passes = passesAlerts, mine.contains(where: { !passed.contains($0.id) }), passes() {
@@ -74,6 +77,9 @@ final class AlertPresenter {
             model.alert = updated
         } else {
             model.begin(first, settings: state.settings)
+            #if DEBUG
+            AlertSnapshots.setUp(model)
+            #endif
             isNew = true
         }
         let controller = controller ?? AlertPanelController(model: model)
@@ -312,6 +318,8 @@ final class AlertPanelController: NSWindowController {
         panel.isMovableByWindowBackground = true
         panel.becomesKeyOnlyIfNeeded = false
         panel.identifier = NSUserInterfaceItemIdentifier("GuardDogAlert")
+        // Dark whatever the Mac's look, as the window's pages and the menu bar panel are: its menus too.
+        panel.appearance = NSAppearance(named: .darkAqua)
         panel.setAccessibilityLabel("Connection Alert")
         // A borderless panel is otherwise just a window to VoiceOver: a dialog is something waiting for an answer.
         panel.setAccessibilitySubrole(.dialog)
@@ -472,10 +480,13 @@ final class KeyablePanel: NSPanel {
 
 // MARK: - The alert
 
+/// The alert on GuardDog's deep blue, dark whatever the Mac's look, with rounded corners and a fine edge; or,
+/// minimized, a chip.
 struct AlertPanelView: View {
     @Bindable var model: AlertModel
 
     var body: some View {
+        let shape = RoundedRectangle(cornerRadius: model.isMinimized ? 22 : AlertLook.radius, style: .continuous)
         Group {
             if model.isMinimized {
                 MinimizedAlerts(model: model)
@@ -484,23 +495,26 @@ struct AlertPanelView: View {
                     .frame(width: AlertPanelController.width)
             }
         }
-        .clipShape(RoundedRectangle(cornerRadius: model.isMinimized ? 22 : 18, style: .continuous))
-        .glassPane(in: RoundedRectangle(cornerRadius: model.isMinimized ? 22 : 18, style: .continuous))
+        .background(AlertBackdrop(glows: !model.isMinimized))
+        .clipShape(shape)
+        .overlay(shape.strokeBorder(AlertLook.edge))
+        .contentShape(shape)
+        .environment(\.colorScheme, .dark)
         .fixedSize()
     }
 }
 
-/// Minimized: a chip that counts the connections waiting, and opens the alert again.
+/// Minimized: a chip that says connections are waiting, and opens the alert again.
 private struct MinimizedAlerts: View {
     let model: AlertModel
 
     var body: some View {
         Button { model.isMinimized = false } label: {
             HStack(spacing: 8) {
-                PulsingDot(color: Theme.waiting)
-                Text(model.queue.count == 1 ? "1 connection waiting" : "\(model.queue.count) connections waiting")
-                    .font(.gd(12.5, .semibold))
-                    .foregroundStyle(Theme.textPrimary)
+                PulsingDot(color: Theme.glow)
+                Text(model.queue.count > 1 ? "Connections waiting" : "Connection waiting")
+                    .font(AlertLook.rounded(13, .semibold))
+                    .foregroundStyle(Theme.onBackdrop)
             }
             .padding(.horizontal, 14)
             .frame(height: 36)
@@ -520,41 +534,50 @@ private struct AlertContent: View {
     private var appName: String { facts.app.displayName }
 
     var body: some View {
-        VStack(alignment: .leading, spacing: 0) {
+        VStack(alignment: .leading, spacing: 14) {
             header
-                .padding(16)
-            Divider()
             choices
-                .padding(.horizontal, 16)
-                .padding(.vertical, 12)
+                .padding(14)
+                .frame(maxWidth: .infinity, alignment: .leading)
+                .backdropCard(radius: 16)
             sections
-            Divider()
             footer
-                .padding(.horizontal, 16)
-                .padding(.vertical, 12)
         }
+        .padding(AlertLook.inset)
+        .foregroundStyle(Theme.onBackdrop)
         .disabled(model.isBusy)
     }
 
     // MARK: Header
 
+    /// The app's icon on a glass disc, what it wants in big rounded words, and the port under them.
     private var header: some View {
         HStack(alignment: .top, spacing: 14) {
-            Image(nsImage: AppIcons.icon(for: facts.app))
-                .resizable()
-                .frame(width: 64, height: 64)
-                .accessibilityHidden(true)
+            PugDisc(size: AlertLook.disc) {
+                Image(nsImage: AppIcons.icon(for: facts.app))
+                    .resizable()
+                    .interpolation(.high)
+                    .frame(width: 44, height: 44)
+            }
             VStack(alignment: .leading, spacing: 4) {
                 TimelineView(.periodic(from: .now, by: 30)) { context in
                     headline(now: context.date)
                 }
-                if let via = facts.via {
-                    Text("via \(via.displayName)").font(.gd(12)).foregroundStyle(Theme.textSecondary)
+                Group {
+                    Text(detailLine)
+                    if let via = facts.via { Text("via \(via.displayName)") }
                 }
-                Text(detailLine).font(.gd(12)).foregroundStyle(Theme.textSecondary)
+                .font(.system(size: 13))
+                .foregroundStyle(Theme.onBackdropSecondary)
+                .fixedSize(horizontal: false, vertical: true)
             }
+            // Beside the disc's middle while it's short.
+            .frame(minHeight: AlertLook.disc)
             Spacer(minLength: 0)
-            IconButton(symbol: "minus", help: "Minimize (⌘M)", size: 24, iconSize: 11) { model.isMinimized = true }
+            Button { model.isMinimized = true } label: { Image(systemName: "minus") }
+                .buttonStyle(AlertSquareButtonStyle())
+                .help("Minimize (⌘M)")
+                .accessibilityLabel("Minimize (⌘M)")
         }
     }
 
@@ -569,12 +592,13 @@ private struct AlertContent: View {
         // The app's name opens a menu about it; the sentence wraps as one.
         var app = AttributedString(appName)
         app.link = URL(string: "guarddog-alert:app")
-        let appText = Text(app).font(.gd(15, .semibold))
-        let remoteText = Text(remoteName).font(.gd(15, .semibold))
+        let appText = Text(app).font(AlertLook.rounded(18))
+        let remoteText = Text(remoteName).font(AlertLook.rounded(18))
         let (who, whom) = facts.direction == .incoming ? (remoteText, appText) : (appText, remoteText)
-        return (who + Text(" \(verb) ").font(.gd(15)) + whom + Text(ago).font(.gd(12)).foregroundColor(Theme.textTertiary))
-            .foregroundStyle(Theme.textPrimary)
-            .tint(Theme.textPrimary)
+        return (who + Text(" \(verb) ").font(AlertLook.rounded(18, .medium)) + whom
+            + Text(ago).font(AlertLook.rounded(13, .medium)).foregroundColor(Theme.onBackdropSecondary))
+            .foregroundStyle(Theme.onBackdrop)
+            .tint(Theme.onBackdrop)
             .multilineTextAlignment(.leading)
             .frame(maxWidth: .infinity, alignment: .leading)
             .fixedSize(horizontal: false, vertical: true)
@@ -643,58 +667,66 @@ private struct AlertContent: View {
         }
     }
 
+    /// The port and protocol.
     private var detailLine: String {
-        var parts = ["on " + ServiceNames.describe(port: facts.servicePort, transport: facts.transport)]
-        if alert.connectionCount > 1 { parts.append("\(alert.connectionCount) connections") }
-        return parts.joined(separator: " · ")
+        "on " + ServiceNames.describe(port: facts.servicePort, transport: facts.transport)
     }
 
     // MARK: Choices
 
+    /// What the answer covers and how long it lasts, as frosted pill menus on a card.
     private var choices: some View {
-        Grid(alignment: .leading, horizontalSpacing: 10, verticalSpacing: 8) {
+        Grid(alignment: .leading, horizontalSpacing: 10, verticalSpacing: 10) {
             GridRow {
-                Text("Connections").font(.gd(12)).foregroundStyle(Theme.textSecondary).gridColumnAlignment(.trailing)
-                Picker("Connections", selection: $model.remote) {
-                    ForEach(alert.remoteChoices, id: \.self) { choice in
-                        Text(Self.title(choice)).tag(choice)
+                choiceLabel("Connections").gridColumnAlignment(.trailing)
+                // As wide as the choice, but no wider than the card: a whole IPv6 address is cut short instead.
+                AlertPillMenu(title: "Connections", value: Self.title(model.remote)) {
+                    Picker("Connections", selection: $model.remote) {
+                        ForEach(alert.remoteChoices, id: \.self) { choice in
+                            Text(Self.title(choice)).tag(choice)
+                        }
                     }
+                    .pickerStyle(.inline)
+                    .labelsHidden()
                 }
-                .labelsHidden()
-                // As wide as its longest choice, but no wider than the alert: a whole IPv6 address would push the
-                // labels off its left edge.
-                .fixedSize(horizontal: false, vertical: true)
             }
             if let port = facts.servicePort, facts.transport != .other {
                 GridRow {
                     Color.clear.frame(width: 1, height: 1)
-                    Toggle("Only \(facts.transport.title) port \(String(port))", isOn: $model.onlyPort)
-                        .font(.gd(12))
+                    AlertTick("Only \(facts.transport.title) port \(String(port))", isOn: $model.onlyPort)
                 }
             }
             GridRow {
-                Text("For").font(.gd(12)).foregroundStyle(Theme.textSecondary)
-                Picker("For", selection: $model.lifetime) {
-                    ForEach(AlertLifetime.allCases, id: \.self) { lifetime in
-                        Text(lifetime.title(appName: appName)).tag(lifetime)
+                choiceLabel("For")
+                AlertPillMenu(title: "For", value: model.lifetime.title(appName: appName)) {
+                    Picker("For", selection: $model.lifetime) {
+                        ForEach(AlertLifetime.allCases, id: \.self) { lifetime in
+                            Text(lifetime.title(appName: appName)).tag(lifetime)
+                        }
                     }
+                    .pickerStyle(.inline)
+                    .labelsHidden()
                 }
-                .labelsHidden()
-                .fixedSize(horizontal: false, vertical: true)
             }
             if let profile = model.state.activeProfile, model.lifetime != .once {
                 GridRow {
-                    Text("Where").font(.gd(12)).foregroundStyle(Theme.textSecondary)
-                    Picker("Where", selection: $model.inActiveProfile) {
-                        Text("In \(profile.name)").tag(true)
-                        Text("In every profile").tag(false)
+                    choiceLabel("Where")
+                    AlertPillMenu(title: "Where", value: model.inActiveProfile ? "In \(profile.name)" : "In every profile") {
+                        Picker("Where", selection: $model.inActiveProfile) {
+                            Text("In \(profile.name)").tag(true)
+                            Text("In every profile").tag(false)
+                        }
+                        .pickerStyle(.inline)
+                        .labelsHidden()
                     }
-                    .labelsHidden()
-                    .fixedSize(horizontal: false, vertical: true)
                     .help("A rule in a profile applies only while that profile is on")
                 }
             }
         }
+    }
+
+    private func choiceLabel(_ text: String) -> some View {
+        Text(text).font(.callout).foregroundStyle(Theme.onBackdropSecondary)
     }
 
     static func title(_ choice: AlertRemoteScope) -> String {
@@ -708,64 +740,56 @@ private struct AlertContent: View {
 
     // MARK: Sections
 
+    /// The sections there's something in: Warnings only when there are some, the developer's only when they wrote one.
+    private var shownSections: [AlertModel.Section] {
+        AlertModel.Section.allCases.filter { section in
+            (section != .warnings || !alert.warnings.isEmpty) && (section != .developer || model.policy != nil)
+        }
+    }
+
     private var sections: some View {
-        VStack(alignment: .leading, spacing: 0) {
-            HStack(spacing: 4) {
-                ForEach(AlertModel.Section.allCases, id: \.self) { section in
-                    let count = section == .warnings ? alert.warnings.count : 0
-                    if (section != .warnings || count > 0) && (section != .developer || model.policy != nil) {
-                        BarButton(title: count > 0 ? "\(section.rawValue) (\(count))" : section.rawValue, symbol: Self.symbol(section),
-                                  help: model.section == section ? "Hide \(section.rawValue)" : "Show \(section.rawValue)",
-                                  isOn: model.section == section) {
-                            model.section = model.section == section ? nil : section
-                        }
-                    }
-                }
-                Spacer()
-            }
-            .padding(.horizontal, 12)
-            .padding(.bottom, model.section == nil ? 10 : 6)
+        VStack(alignment: .leading, spacing: 10) {
+            AlertSectionBar(sections: shownSections, selection: $model.section)
             switch model.section {
-            case .details?: details.padding(.horizontal, 16).padding(.bottom, 12)
-            case .warnings?: warnings.padding(.horizontal, 16).padding(.bottom, 12)
-            case .developer?: developer.padding(.horizontal, 16).padding(.bottom, 12)
-            case .notes?: notesField.padding(.horizontal, 16).padding(.bottom, 12)
+            case .details?: card { details }
+            case .warnings?: card { warnings }
+            case .developer?: card { developer }
+            case .notes?: notesField
             case nil: EmptyView()
             }
         }
     }
 
-    static func symbol(_ section: AlertModel.Section) -> String {
-        switch section {
-        case .details: "info.circle"
-        case .warnings: "exclamationmark.triangle"
-        case .developer: "person.text.rectangle"
-        case .notes: "note.text"
-        }
+    /// A section's card, under the row.
+    private func card(@ViewBuilder _ content: () -> some View) -> some View {
+        content()
+            .padding(14)
+            .frame(maxWidth: .infinity, alignment: .leading)
+            .backdropCard(radius: 14)
     }
 
     private var details: some View {
-        VStack(alignment: .leading, spacing: 4) {
+        VStack(alignment: .leading, spacing: 5) {
             // What a well-known server is, from the notes inside GuardDog (nothing is looked up online).
             if let host = facts.remoteHostname, let note = ServerNotes.note(for: host) {
-                PropertyRow(label: "The server", value: note.about)
-                if let denied = note.ifDenied { PropertyRow(label: "If denied", value: denied) }
+                AlertFact("The server", note.about)
+                if let denied = note.ifDenied { AlertFact("If denied", denied) }
             }
-            PropertyRow(label: alert.addresses.count > 1 ? "Addresses" : "Address", value: alert.addresses.joined(separator: "\n"), monospaced: true)
-            if let host = facts.remoteHostname, DomainName.isInternational(host) { PropertyRow(label: "Written as", value: host, monospaced: true) }
+            AlertFact(alert.addresses.count > 1 ? "Addresses" : "Address", alert.addresses.joined(separator: "\n"), monospaced: true)
+            if let host = facts.remoteHostname, DomainName.isInternational(host) { AlertFact("Written as", host, monospaced: true) }
             identityRows(facts.app)
-            PropertyRow(label: "Process ID", value: "\(facts.pid)", monospaced: true)
-            if let user = facts.userID { PropertyRow(label: "User", value: Self.userName(user)) }
+            AlertFact("Process ID", "\(facts.pid)", monospaced: true)
+            if let user = facts.userID { AlertFact("User", Self.userName(user)) }
             if let via = facts.via {
-                Divider().padding(.vertical, 2)
-                PropertyRow(label: "Via", value: via.displayName)
+                Rectangle().fill(AlertLook.line).frame(height: 1).padding(.vertical, 3)
+                AlertFact("Via", via.displayName)
                 identityRows(via)
             }
             if let words = searchWords {
                 Button("Search the Web for “\(words)”") { WebSearch.search(words) }
-                    .controlSize(.small)
+                    .buttonStyle(PillButtonStyle(compact: true))
                     .help("Searches with the search engine chosen in Safari’s settings")
-                    .padding(.top, 4)
+                    .padding(.top, 6)
             }
         }
     }
@@ -777,11 +801,11 @@ private struct AlertContent: View {
 
     @ViewBuilder private func identityRows(_ identity: ProcessIdentity) -> some View {
         // What one of macOS's own programs is for, from the notes inside GuardDog (nothing is looked up online).
-        if let note = ProcessNotes.note(for: identity) { PropertyRow(label: "What it is", value: note) }
-        PropertyRow(label: "Path", value: identity.path.isEmpty ? "Not known" : identity.path, monospaced: true)
-        PropertyRow(label: "Signed by", value: identity.signer.verifiedTitle, tint: identity.signer.isTrusted ? Theme.textPrimary : Theme.warning)
-        if let team = identity.teamID { PropertyRow(label: "Team", value: team, monospaced: true) }
-        if let signingID = identity.signingID { PropertyRow(label: "Identifier", value: signingID, monospaced: true) }
+        if let note = ProcessNotes.note(for: identity) { AlertFact("What it is", note) }
+        AlertFact("Path", identity.path.isEmpty ? "Not known" : identity.path, monospaced: true)
+        AlertFact("Signed by", identity.signer.verifiedTitle, tint: identity.signer.isTrusted ? Theme.onBackdrop : Theme.onBackdropCaution)
+        if let team = identity.teamID { AlertFact("Team", team, monospaced: true) }
+        if let signingID = identity.signingID { AlertFact("Identifier", signingID, monospaced: true) }
     }
 
     static func userName(_ uid: UInt32) -> String {
@@ -790,26 +814,29 @@ private struct AlertContent: View {
     }
 
     private var warnings: some View {
-        VStack(alignment: .leading, spacing: 10) {
+        VStack(alignment: .leading, spacing: 12) {
             ForEach(alert.warnings, id: \.self) { warning in
-                HStack(alignment: .top, spacing: 8) {
+                HStack(alignment: .firstTextBaseline, spacing: 10) {
+                    // The coral says a warning is serious; VoiceOver says it in words.
                     Image(systemName: "exclamationmark.triangle.fill")
-                        .foregroundStyle(warning.isSerious ? Theme.danger : Theme.warning)
+                        .foregroundStyle(warning.isSerious ? Theme.onBackdropAlarm : Theme.onBackdropCaution)
                         .accessibilityHidden(true)
                     VStack(alignment: .leading, spacing: 3) {
-                        Text(warning.title).font(.gd(12.5, .semibold))
-                            // The icon's red says a warning is serious; VoiceOver says it in words.
+                        Text(warning.title).font(.system(size: 13, weight: .semibold))
                             .accessibilityLabel(warning.isSerious ? "Serious: \(warning.title)" : warning.title)
-                        Text(warning.message).font(.gd(12)).foregroundStyle(Theme.textSecondary).fixedSize(horizontal: false, vertical: true)
+                        Text(warning.message)
+                            .font(.system(size: 12.5))
+                            .foregroundStyle(Theme.onBackdropSecondary)
+                            .fixedSize(horizontal: false, vertical: true)
                         if case .codeChanged = warning {
-                            HStack(spacing: 6) {
+                            WrappingRow(spacing: 6) {
                                 Button("Deny Any Connection") { model.answerIdentity(.denyAny) }
                                 Button("Accept Change") { model.answerIdentity(.acceptChange) }
                                 Button("Turn Off Identity Check") { model.answerIdentity(.turnOffCheck) }
                             }
-                            .controlSize(.small)
+                            .buttonStyle(PillButtonStyle(compact: true))
                             .disabled(!model.isArmed)
-                            .padding(.top, 3)
+                            .padding(.top, 5)
                         }
                     }
                 }
@@ -821,37 +848,54 @@ private struct AlertContent: View {
     /// What the app's developer says about its connections (its Internet Access Policy), as plain text.
     @ViewBuilder private var developer: some View {
         if let policy = model.policy {
-            VStack(alignment: .leading, spacing: 6) {
+            VStack(alignment: .leading, spacing: 5) {
                 if let entry = model.policyEntry {
-                    PropertyRow(label: "Why", value: entry.purpose.isEmpty ? "The developer doesn’t say." : entry.purpose)
+                    AlertFact("Why", entry.purpose.isEmpty ? "The developer doesn’t say." : entry.purpose)
                     if let consequences = entry.denyConsequences {
-                        PropertyRow(label: "If denied", value: consequences, tint: Theme.warning)
+                        AlertFact("If denied", consequences, tint: Theme.onBackdropCaution)
                     }
                 } else {
                     Text("The developer’s policy doesn’t mention this connection.")
-                        .font(.gd(12))
-                        .foregroundStyle(Theme.warning)
+                        .font(.system(size: 12))
+                        .foregroundStyle(Theme.onBackdropCaution)
+                        .fixedSize(horizontal: false, vertical: true)
                 }
-                if let about = policy.applicationDescription { PropertyRow(label: "About the app", value: about) }
-                if let name = policy.developerName { PropertyRow(label: "Developer", value: name) }
+                if let about = policy.applicationDescription { AlertFact("About the app", about) }
+                if let name = policy.developerName { AlertFact("Developer", name) }
                 if let website = policy.website {
-                    LabeledContent("Website") {
-                        Link(website.host() ?? website.absoluteString, destination: website).font(.gd(12))
+                    HStack(alignment: .firstTextBaseline, spacing: 10) {
+                        Text("Website")
+                            .font(.system(size: 12))
+                            .foregroundStyle(Theme.onBackdropSecondary)
+                            .frame(width: 84, alignment: .trailing)
+                        Link(website.host() ?? website.absoluteString, destination: website)
+                            .font(.system(size: 12))
+                            .foregroundStyle(Theme.onBackdropAccent)
+                            .tint(Theme.onBackdropAccent)
                     }
-                    .font(.gd(12))
                 }
-                Text("Written by the app’s developer and kept inside the app. GuardDog shows it as it is.")
-                    .font(.gd(11))
-                    .foregroundStyle(Theme.textTertiary)
+                Text("Written by the app’s developer.")
+                    .font(.system(size: 11.5))
+                    .foregroundStyle(Theme.onBackdropSecondary)
+                    .padding(.top, 2)
             }
         }
     }
 
     private var notesField: some View {
-        TextField("Notes, kept with the rule", text: $model.notes, axis: .vertical)
+        let shape = RoundedRectangle(cornerRadius: 10, style: .continuous)
+        return TextField("Notes, kept with the rule", text: $model.notes,
+                         prompt: Text("Notes, kept with the rule").foregroundColor(AlertLook.prompt), axis: .vertical)
             .lineLimit(2...4)
-            .textFieldStyle(.roundedBorder)
-            .font(.gd(12))
+            .textFieldStyle(.plain)
+            .font(.system(size: 13))
+            .foregroundStyle(Theme.onBackdrop)
+            .padding(.horizontal, 11)
+            .padding(.vertical, 8)
+            .background {
+                shape.fill(AlertLook.well)
+                shape.strokeBorder(.white.opacity(0.22))
+            }
     }
 
     // MARK: Footer
@@ -864,35 +908,29 @@ private struct AlertContent: View {
         }
     }
 
-    /// The buttons, saying "Once" while Shift is held and "Forever" while ⌥ is.
+    /// Deny and Allow, the same size, saying "Once" while Shift is held and "Forever" while ⌥ is.
     private var answerButtons: some View {
         let keys = model.preferences.confirmsWithReturnAndEscape
         let suffix = model.modifiers.contains(.shift) ? " Once" : (model.modifiers.contains(.option) ? " Forever" : "")
-        return VStack(alignment: .leading, spacing: 6) {
+        return VStack(alignment: .leading, spacing: 10) {
             if model.ignoredInput {
-                Label("GuardDog ignored a click or key another program made. Settings ▸ Security can allow GUI scripting.",
-                      systemImage: "hand.raised")
-                    .font(.gd(11.5))
-                    .foregroundStyle(Theme.warning)
-                    .fixedSize(horizontal: false, vertical: true)
+                AlertNote(symbol: "hand.raised.fill", tint: Theme.onBackdropCaution,
+                          text: "GuardDog ignored a click or key another program made. Settings ▸ Security can allow GUI scripting.")
             }
-            HStack(spacing: 8) {
-                if let problem = model.problem {
-                    Text(problem).font(.gd(11.5)).foregroundStyle(Theme.danger).lineLimit(2)
-                } else if model.waitingElsewhere > 0 {
-                    Label("\(model.waitingElsewhere) more waiting", systemImage: "tray.full")
-                        .font(.gd(11.5))
-                        .foregroundStyle(Theme.textSecondary)
-                }
-                Spacer()
+            if let problem = model.problem {
+                AlertNote(symbol: "exclamationmark.triangle.fill", tint: Theme.onBackdropAlarm, text: problem)
+            } else if model.waitingElsewhere > 0 {
+                AlertNote(symbol: "tray.full.fill", text: "More waiting")
+            }
+            HStack(spacing: 10) {
                 Button("Deny" + suffix) { model.answer(.deny) }
+                    .buttonStyle(PawButtonStyle(look: .red, compact: true, wide: true))
                     .keyboardShortcut(keys ? .cancelAction : nil)
-                    .controlSize(.large)
                     .help(keys ? "Deny (Esc or ⌘.; with Shift, once; with ⌥, forever)" : "Deny (⌘.)")
                     .accessibilityAction { model.accessibilityAnswer(.deny) }
                 Button("Allow" + suffix) { model.answer(.allow) }
+                    .buttonStyle(PawButtonStyle(look: .green, compact: true, wide: true))
                     .keyboardShortcut(keys ? .defaultAction : nil)
-                    .controlSize(.large)
                     .help(keys ? "Allow (Return; with Shift, once; with ⌥, forever)" : "Allow")
                     .accessibilityAction { model.accessibilityAnswer(.allow) }
             }
@@ -902,27 +940,33 @@ private struct AlertContent: View {
 
     /// Deny was chosen for a connection the developer says the app needs: what stops working, and Deny Anyway.
     private func denialWarning(_ warning: String) -> some View {
-        VStack(alignment: .leading, spacing: 8) {
-            Label {
-                VStack(alignment: .leading, spacing: 3) {
-                    Text("\(appName)’s developer says denying this connection means:").font(.gd(12, .semibold))
-                    Text(warning).font(.gd(12)).foregroundStyle(Theme.textSecondary).fixedSize(horizontal: false, vertical: true)
+        VStack(alignment: .leading, spacing: 12) {
+            card {
+                HStack(alignment: .firstTextBaseline, spacing: 10) {
+                    Image(systemName: "exclamationmark.triangle.fill")
+                        .foregroundStyle(Theme.onBackdropCaution)
+                        .accessibilityHidden(true)
+                    VStack(alignment: .leading, spacing: 3) {
+                        Text("\(appName)’s developer says denying this connection means:")
+                            .font(.system(size: 13, weight: .semibold))
+                            .fixedSize(horizontal: false, vertical: true)
+                        Text(warning)
+                            .font(.system(size: 12.5))
+                            .foregroundStyle(Theme.onBackdropSecondary)
+                            .fixedSize(horizontal: false, vertical: true)
+                    }
                 }
-            } icon: {
-                Image(systemName: "exclamationmark.triangle.fill").foregroundStyle(Theme.warning)
             }
-            HStack(spacing: 8) {
-                Toggle("Don’t warn about \(appName) again", isOn: $model.silencesWarning)
-                    .font(.gd(11.5))
-                    .toggleStyle(.checkbox)
-                Spacer()
+            AlertTick("Don’t warn about \(appName) again", isOn: $model.silencesWarning)
+            HStack(spacing: 10) {
                 Button("Cancel") { model.confirmingDenial = false }
+                    .buttonStyle(PawButtonStyle(look: .frosted, compact: true, wide: true))
                     .keyboardShortcut(.cancelAction)
                 Button("Deny Anyway") { model.answer(.deny) }
+                    .buttonStyle(PawButtonStyle(look: .red, compact: true, wide: true))
                     .keyboardShortcut(.defaultAction)
                     .accessibilityAction { model.accessibilityAnswer(.deny) }
             }
-            .controlSize(.large)
         }
         .disabled(!model.isArmed)
     }
@@ -952,17 +996,18 @@ final class MenuAction: NSObject {
     @objc func run() { handler() }
 }
 
-/// A dot that slowly pulses: something is waiting.
+/// A dot that slowly pulses: something is waiting. It holds still while Reduce Motion is on.
 struct PulsingDot: View {
     let color: Color
     @State private var dim = false
+    @Environment(\.accessibilityReduceMotion) private var reduceMotion
 
     var body: some View {
         Circle()
             .fill(color)
             .frame(width: 9, height: 9)
-            .opacity(dim ? 0.35 : 1)
-            .animation(.easeInOut(duration: 0.9).repeatForever(autoreverses: true), value: dim)
+            .opacity(dim && !reduceMotion ? 0.35 : 1)
+            .animation(reduceMotion ? nil : .easeInOut(duration: 0.9).repeatForever(autoreverses: true), value: dim)
             .onAppear { dim = true }
             .accessibilityHidden(true)
     }
