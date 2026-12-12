@@ -44,8 +44,16 @@ enum PageGround {
     case surface, backdrop
 
     /// The setup until the filter runs, else the page the sidebar chose, in the layout chosen for the connections.
+    /// Pages made of cards, charts and a list or two sit on the backdrop and put their lists on panels of their own:
+    /// the setup, the connections' Details and Statistics, and DNS. The rest (the Map and the rules' lists) fill one
+    /// solid panel.
     static func of(_ item: SidebarItem, layout: MonitorLayout, running: Bool) -> PageGround {
-        .surface
+        guard running else { return .backdrop }
+        switch item {
+        case .allConnections, .app: return layout == .map ? .surface : .backdrop
+        case .dns: return .backdrop
+        default: return .surface
+        }
     }
 }
 
