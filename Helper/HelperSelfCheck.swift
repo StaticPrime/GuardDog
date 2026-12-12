@@ -28,7 +28,6 @@ enum HelperSelfCheck {
         checkBlockedChoices(helper)
         checkLinks(helper)
         checkSoundSwitch(helper)
-        checkPanelStaysPut(helper)
         checkIconMenu(helper)
         await checkPanelUnderIcon(helper)
         await checkHiddenIcon(helper)
@@ -315,13 +314,6 @@ enum HelperSelfCheck {
         check("…and on again", helper.preferences.playsSoundRules && helper.model.preferences.playsSoundRules && HelperPreferences.load().playsSoundRules)
     }
 
-    // MARK: Where the panel is
-
-    /// The panel stays where it opens: dragging it doesn't take it away from the icon.
-    private static func checkPanelStaysPut(_ helper: HelperDelegate) {
-        check("the panel under the icon can't be dragged away from it", !helper.popoverShouldDetach(NSPopover()))
-    }
-
     // MARK: The icon's menu
 
     /// A right-click on the icon: Check for Updates…, which says it's checking while it is, and says what it found.
@@ -367,32 +359,42 @@ enum HelperSelfCheck {
         check("the panel's row goes once nothing is newer, saying nothing for a check no one asked for", updates.available == nil && updates.notice == nil)
     }
 
-    /// The panel under the icon: on the screen as it opens, and growing down from the icon as what it shows grows (here,
-    /// the row a newer version adds), its top staying where it is.
+    /// The panel under the icon: on the screen as it opens, staying where it opens (it can't be dragged away), and
+    /// growing down from the icon as what it shows grows (here, more widgets), its top staying where it is. A tile's
+    /// details open beside it, their top level with its, and close with it.
     private static func checkPanelUnderIcon(_ helper: HelperDelegate) async {
+        let widgets = helper.model.preferences.panelWidgets
+        helper.model.preferences.panelWidgets = PanelWidgetLayout([])
+        defer { helper.model.preferences.panelWidgets = widgets }
         helper.showPanel()
-        // The popover settles: shown, and the same size for a moment.
+        // The panel settles: shown, and the same size for a moment.
         var last: NSRect?
         _ = await waitFor(5) {
-            let now = helper.popoverPlacement?.window
+            let now = helper.panelPlacement?.window
             defer { last = now }
             return now != nil && now == last
         }
-        guard let opened = helper.popoverPlacement else {
+        guard let opened = helper.panelPlacement, let window = helper.panelWindow.window else {
             check("the icon opens the panel under it", false)
             return
         }
         check("the panel opens under the icon, all of it on the screen",
               opened.window.maxY <= opened.screen.maxY && opened.window.minY >= opened.screen.minY, "\(opened.window) on \(opened.screen)")
-        helper.updates.checked(.newer("9.9.9"), kind: .startup)
-        let grew = await waitFor(5) { (helper.popoverPlacement?.window.height ?? 0) > opened.window.height + 20 }
+        check("the panel under the icon can't be dragged away from it", !window.isMovable && !window.isMovableByWindowBackground)
+        helper.model.preferences.panelWidgets = PanelWidgetLayout(PanelWidgetKind.allCases.map { PanelWidget($0, .wide) })
+        let grew = await waitFor(5) { (helper.panelPlacement?.window.height ?? 0) > opened.window.height + 20 }
         try? await Task.sleep(for: .milliseconds(400))
-        let grown = helper.popoverPlacement?.window ?? .zero
+        let grown = helper.panelPlacement?.window ?? .zero
         check("as it grows, it grows down from the icon, its top staying where it is",
               grew && abs(grown.maxY - opened.window.maxY) < 1 && grown.maxY <= opened.screen.maxY, "\(opened.window) → \(grown)")
-        helper.updates.checked(.upToDate, kind: .startup)
+        helper.panelModel.detail = .traffic
+        let sideShown = await waitFor(3) { helper.panelWindow.side?.isVisible == true }
+        let side = helper.panelWindow.side?.frame ?? .zero
+        check("a tile's details open beside the panel, their top level with its", sideShown && abs(side.maxY - grown.maxY) < 1
+              && (side.maxX <= grown.minX || side.minX >= grown.maxX), "\(side) beside \(grown)")
         helper.closePanel()
         _ = await waitFor(2) { !helper.isPanelShown }
+        check("…and close with it", helper.panelWindow.side?.isVisible != true && helper.panelModel.detail == nil)
     }
 
     /// With the icon hidden in Settings, the panel's shortcut opens the panel in its window, just this time.
@@ -412,11 +414,11 @@ enum HelperSelfCheck {
                   window.level == .floating && window.collectionBehavior.contains(.canJoinAllSpaces) && window.styleMask.contains(.nonactivatingPanel)
                       && !window.hidesOnDeactivate)
             check("…sized to the panel, with its close button", window.frame.width >= 300 && window.frame.height >= 200
-                  && (window.contentViewController as? PanelHostingController)?.rootView.inWindow == true, "\(window.frame)")
-            // The header is where a title bar would be: a click on the close button reaches the panel, not the title bar.
+                  && helper.panelModel.inWindow, "\(window.frame)")
+            // The header is where a title bar would be: a click on the close button reaches the panel, not the window.
             window.contentView?.layoutSubtreeIfNeeded()
             if let content = window.contentView, let frameView = content.superview {
-                let close = NSPoint(x: 20, y: frameView.bounds.height - 21)
+                let close = NSPoint(x: 30, y: frameView.bounds.height - 28)
                 let hit = frameView.hitTest(close)
                 check("…whose header takes clicks where a title bar would be", hit?.isDescendant(of: content) == true, String(describing: hit))
             }
@@ -468,11 +470,12 @@ enum HelperSelfCheck {
         check("the sandbox lets GuardDog Helper read the installed GuardDog's version and update feed",
               !FileManager.default.fileExists(atPath: installed) || (info?["CFBundleShortVersionString"] != nil && info?["PuggleUpdateURL"] != nil))
         check("the version installed is known", HelperUpdates.installedVersion != nil)
-        let plain = panelHeight(helper)
+        let plain = nextSteps(helper)
         updates.checked(.newer("9.9.9"), kind: .startup)
-        let withRow = panelHeight(helper)
-        check("the check as GuardDog Helper starts shows a newer version at the top of the panel, and asks nothing",
-              updates.available == "9.9.9" && updates.prompt == nil && withRow > plain + 20, "\(plain) → \(withRow) points high")
+        let withUpdate = nextSteps(helper)
+        check("the check as GuardDog Helper starts shows a newer version in the panel's Next Step, and asks nothing",
+              updates.available == "9.9.9" && updates.prompt == nil && withUpdate == plain + ["GuardDog 9.9.9 is available"],
+              withUpdate.joined(separator: ", "))
 
         updates.checked(.newer("9.9.9"), kind: .daily)
         guard let prompt = updates.prompt else {
@@ -506,24 +509,25 @@ enum HelperSelfCheck {
         check("a check GitHub doesn't answer leaves the panel as it was, and asks nothing", updates.available == "9.9.9" && updates.prompt == nil)
         updates.checked(.newer("9.9.9"), kind: .daily)
         updates.checked(.upToDate, kind: .daily)
-        check("one that finds nothing newer takes the row away, and a question still open",
-              updates.available == nil && updates.prompt == nil && panelHeight(helper) == plain)
+        check("one that finds nothing newer takes the step away, and a question still open",
+              updates.available == nil && updates.prompt == nil && nextSteps(helper) == plain)
     }
 
-    /// How high the panel is, laid out as it shows under the icon.
-    private static func panelHeight(_ helper: HelperDelegate) -> CGFloat {
-        NSHostingView(rootView: HelperPanelView(state: helper.state, model: helper.model, traffic: helper.traffic, helper: helper)).fittingSize.height
+    /// What the panel's Next Step offers, in order.
+    private static func nextSteps(_ helper: HelperDelegate) -> [String] {
+        PanelStep.all(helper.panelModel.state).map(\.title)
     }
 
     // MARK: The panel's width
 
-    /// The panel keeps its width, and the same margins on both sides of its rows, whatever it shows: rates slow and
+    /// The panel keeps its width, and the same margins on both sides of its tiles, whatever it shows: rates slow and
     /// fast, apps with long names blocked, every widget or none, all of it showing or too tall and scrolling, under the
-    /// icon and in its window; with a trackpad's scroll bar, which floats over the rows, and with a mouse's, which macOS
-    /// puts beside them. Whatever the rates, the traffic line stays on one line, so the rows below it stay put.
+    /// icon and in its window; with a trackpad's scroll bar, which floats over the tiles, and with a mouse's, which macOS
+    /// puts beside them. Whatever the rates, the Traffic tile keeps its lines, so the tiles below it stay put. The details
+    /// beside it keep one width too, whichever tile's they are.
     private static func checkSteadyWidth(_ helper: HelperDelegate) async {
         let widgets = helper.model.preferences.panelWidgets
-        let scrollHeight = HelperPanelView.scrollHeight
+        let scrollHeight = helper.panelModel.scrollHeight
         // Bytes in half a second, sent and received: from hundreds of bytes a second to more than a gigabyte.
         let rates: [(sent: UInt64, received: UInt64)] = [(1_000, 1_500), (1_665, 1_665), (200_000, 20_500_000),
                                                          (532_667_000, 1_152_167_000), (761_000_000, 1_646_000_000),
@@ -541,7 +545,7 @@ enum HelperSelfCheck {
                 heights.append("\(shown): \(layout.height)")
             }
             let seen = Set(layouts.suffix(rates.count).map(\.layout.height))
-            check("the panel's traffic line stays on one line at any rate, so the rows below it stay put" + (mouse ? ", with a mouse's scroll bar" : ""),
+            check("the panel's Traffic tile keeps its lines at any rate, so the tiles below it stay put" + (mouse ? ", with a mouse's scroll bar" : ""),
                   seen.count == 1 && seen.first.map { $0 > 0 } == true, heights.joined(separator: ", "))
             let blocked = longNamedBlocked(helper)
             layouts.append(("apps with long names blocked" + bar, panelLayout(helper)))
@@ -551,24 +555,23 @@ enum HelperSelfCheck {
             layouts.append(("every widget, small" + bar, panelLayout(helper)))
             helper.model.preferences.panelWidgets = PanelWidgetLayout([])
             for identity in blocked { helper.model.forget(identity) }
-            HelperPanelView.scrollHeight = 2_000
+            helper.panelModel.scrollHeight = 2_000
             layouts.append(("no widgets, all of it showing" + bar, panelLayout(helper)))
-            HelperPanelView.scrollHeight = scrollHeight
+            helper.panelModel.scrollHeight = scrollHeight
             helper.model.preferences.panelWidgets = widgets
             layouts.append(("in its window" + bar, panelLayout(helper, inWindow: true)))
-            // The panel itself, as the icon and the shortcut open it: measured while it shows, once it has settled (a
-            // panel that's put away lays out what it shows only as it opens again).
+            // The panel itself, as the icon and the shortcut open it: measured while it shows, once it has settled.
             helper.showPanel()
-            if await waitFor(3, { helper.popoverPlacement != nil }) {
+            if await waitFor(3, { helper.panelPlacement != nil }) {
                 try? await Task.sleep(for: .milliseconds(400))
-                if let host = shownPanel() { layouts.append(("open under the icon" + bar, layout(of: host))) }
+                if let host = helper.panelWindow.window?.contentView { layouts.append(("open under the icon" + bar, layout(of: host))) }
             }
             helper.closePanel()
             _ = await waitFor(2) { !helper.isPanelShown }
-            helper.panelWindow.show()
+            helper.panelWindow.showInCorner()
             try? await Task.sleep(for: .milliseconds(400))
             if let host = helper.panelWindow.window?.contentView { layouts.append(("open in its window" + bar, layout(of: host))) }
-            helper.panelWindow.close()
+            helper.closePanel()
         }
         useMouseScrollBars(false)
         let summary = layouts.map { "\($0.name): \($0.layout)" }.joined(separator: "; ")
@@ -576,33 +579,21 @@ enum HelperSelfCheck {
         check("the panel keeps one width whatever it shows", widths.count == 1 && widths.first.map { $0 >= 300 } == true, summary)
         let rows = layouts.map(\.layout.rows)
         let even = rows.allSatisfy { row in row.map { abs($0.lowerBound - (layouts[0].layout.width - $0.upperBound)) < 0.5 } ?? false }
-        check("…its rows keep their width and the same margin on both sides, scrolling or not, with a trackpad or a mouse",
+        check("…its tiles keep their width and the same margin on both sides, scrolling or not, with a trackpad or a mouse",
               Set(rows).count == 1 && even, summary)
-        let mode = modeSwitchFits(helper)
-        check("…and its mode switch takes its row's width rather than its labels' wider one, however AppKit settles the panel",
-              mode.fits, mode.detail)
+        let details = detailWidths(helper)
+        check("…and the details beside it keep one width, whichever tile's they are", Set(details.map(\.width)).count == 1,
+              details.map { "\($0.tile.rawValue): \($0.width)" }.joined(separator: ", "))
     }
 
-    /// Whether the mode switch gives way to its row's width. Its labels want a point and a half more than the rows have,
-    /// and AppKit, settling the panel's layout, keeps the switch to the width SwiftUI gives it only while it holds it to
-    /// that more firmly than to its labels' width; otherwise, now and then (as the panel opens, closes or changes size),
-    /// the switch widens to its labels' width and every row with it. The panels shown above catch that only some of the
-    /// time; this asks AppKit how firmly it holds each.
-    private static func modeSwitchFits(_ helper: HelperDelegate) -> (fits: Bool, detail: String) {
-        let host = NSHostingView(rootView: HelperPanelView(state: helper.state, model: helper.model, traffic: helper.traffic, helper: helper))
-        host.frame.size = host.fittingSize
-        let window = NSWindow(contentRect: host.frame, styleMask: [.borderless], backing: .buffered, defer: false)
-        window.contentView = host
-        host.layoutSubtreeIfNeeded()
-        func all(_ view: NSView) -> [NSView] { [view] + view.subviews.flatMap(all) }
-        guard let control = all(host).first(where: { $0 is NSSegmentedControl }), let row = control.superview else {
-            return (false, "no mode switch")
+    /// How wide each tile's details are, laid out as they show beside the panel.
+    private static func detailWidths(_ helper: HelperDelegate) -> [(tile: PanelTile, width: CGFloat)] {
+        let model = helper.panelModel
+        defer { model.detail = nil }
+        return PanelTile.allCases.map { tile in
+            model.detail = tile
+            return (tile, NSHostingView(rootView: PanelDetailView(model: model)).fittingSize.width)
         }
-        // The width SwiftUI gives the switch, and how firmly; and how firmly the switch keeps to its labels' width.
-        let given = row.constraints.first { $0.identifier == "NSView-Encapsulated-Layout-Width" }?.priority ?? NSLayoutConstraint.Priority(500)
-        let labels = control.contentCompressionResistancePriority(for: .horizontal)
-        return (labels < given, "its labels' \(control.intrinsicContentSize.width) points held at \(labels.rawValue), "
-                    + "its row's \(row.frame.width) at \(given.rawValue)")
     }
 
     /// The chart's times, as its five minutes slide by five seconds at a time: one on each minute that has room for it
@@ -615,9 +606,9 @@ enum HelperSelfCheck {
             let buckets = stride(from: 0.0, to: 300, by: HelperTraffic.chartStep).map {
                 ChartBucket(start: interval.start.addingTimeInterval($0), counts: HistoryCounts(sent: 40_000, received: 90_000))
             }
-            // As the panel lays it out: its rows' width, between margins.
-            let margin: CGFloat = 14, width: CGFloat = 312
-            let host = NSHostingView(rootView: HelperPanelView.trafficChart(buckets, interval: interval, focus: nil)
+            // As the Traffic details lay it out: the well's width, inside the details' margins and its own.
+            let margin: CGFloat = 28, width = PanelDetailView.chartWidth
+            let host = NSHostingView(rootView: PanelDetailView.trafficChart(buckets, interval: interval, focus: nil)
                 .frame(width: width).padding(.horizontal, margin).background(Color.white))
             host.frame.size = host.fittingSize
             let window = NSWindow(contentRect: host.frame, styleMask: [.borderless], backing: .buffered, defer: false)
@@ -631,7 +622,7 @@ enum HelperSelfCheck {
                 outside.append("\(name): \(first.lowerBound)…\(last.upperBound)")
             }
         }
-        check("the chart's times stay inside the panel's margins as its five minutes slide by", outside.isEmpty, outside.joined(separator: ", "))
+        check("the chart's times stay inside the details' margins as its five minutes slide by", outside.isEmpty, outside.joined(separator: ", "))
         check("…with one on each minute that has room, rather than now four, now one",
               counts.allSatisfy { $0.hasSuffix(": 4") || $0.hasSuffix(": 5") }, counts.joined(separator: ", "))
     }
@@ -663,8 +654,8 @@ enum HelperSelfCheck {
         return labels
     }
 
-    /// The panel's width, where its rows start and end across it (its mode control reaches both margins), and how tall
-    /// its rows are, scrolled or not.
+    /// The panel's width, where the part that scrolls starts and ends across it (the tiles sit inside it, between equal
+    /// margins), and how tall what scrolls is, scrolled or not.
     private struct PanelLayout: Hashable, CustomStringConvertible {
         var width: CGFloat = 0
         var rows: ClosedRange<CGFloat>?
@@ -677,8 +668,11 @@ enum HelperSelfCheck {
 
     /// The panel laid out as it shows under the icon (or in its window), in a window that's never shown.
     private static func panelLayout(_ helper: HelperDelegate, inWindow: Bool = false) -> PanelLayout {
-        let host = NSHostingView(rootView: HelperPanelView(state: helper.state, model: helper.model, traffic: helper.traffic, helper: helper,
-                                                           inWindow: inWindow))
+        let model = helper.panelModel
+        let was = model.inWindow
+        model.inWindow = inWindow
+        defer { model.inWindow = was }
+        let host = NSHostingView(rootView: HelperPanelView(model: model))
         host.frame.size = host.fittingSize
         let window = NSWindow(contentRect: host.frame, styleMask: [.borderless], backing: .buffered, defer: false)
         window.contentView = host
@@ -690,19 +684,12 @@ enum HelperSelfCheck {
         func all(_ view: NSView) -> [NSView] { [view] + view.subviews.flatMap(all) }
         let views = all(host)
         var layout = PanelLayout(width: host.bounds.width)
-        if let mode = views.first(where: { $0 is NSSegmentedControl }) {
-            let frame = mode.convert(mode.bounds, to: host)
+        if let scroll = views.first(where: { $0 is NSScrollView }) as? NSScrollView, let document = scroll.documentView {
+            let frame = document.convert(document.bounds, to: host)
             layout.rows = frame.minX...frame.maxX
-        }
-        if let scroll = views.first(where: { $0 is NSScrollView }) as? NSScrollView {
-            layout.height = scroll.documentView?.frame.height ?? 0
+            layout.height = document.frame.height
         }
         return layout
-    }
-
-    /// The panel's view as it shows under the icon.
-    private static func shownPanel() -> NSView? {
-        NSApp.windows.first { $0.isVisible && $0.contentView is NSHostingView<HelperPanelView> }?.contentView
     }
 
     /// Data sent and received just now: the rates the panel shows over its chart.

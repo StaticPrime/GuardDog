@@ -19,9 +19,15 @@ final class HelperDelegate: NSObject, NSApplicationDelegate {
     private var flashUntil: Date?
     private(set) lazy var alerts = AlertPresenter(state: state, role: .helper) { destination in AppDestination.open(destination) }
     private var statusItem: NSStatusItem?
-    private let popover = NSPopover()
-    /// The panel in a window of its own, for the panel's shortcut while the icon is hidden.
-    private(set) lazy var panelWindow = PanelWindow { [unowned self] in self.makePanelHost() }
+    /// What the panel shows, and which tile's details are open beside it.
+    let panelModel = PanelModel()
+    /// The panel, under the icon or, for the panel's shortcut while the icon is hidden, at the top right of the screen;
+    /// and a tile's details beside it.
+    private(set) lazy var panelWindow = PanelWindow(content: { [unowned self] in
+        PanelHostingController.make(HelperPanelView(model: panelModel))
+    }, side: { [unowned self] in
+        PanelHostingController.make(PanelDetailView(model: panelModel))
+    })
     /// The icon's chart: the last five minutes, five seconds a bar.
     private(set) var iconHistory = RateHistory()
     /// The keyboard shortcuts that work in every app.
@@ -45,6 +51,10 @@ final class HelperDelegate: NSObject, NSApplicationDelegate {
     }
 
     func applicationDidFinishLaunching(_ notification: Notification) {
+        #if DEBUG
+        // A made-up state for the panel's pictures, before anything else starts.
+        PanelSnapshots.prepare(panelModel)
+        #endif
         // Domains are worked out with the Public Suffix List inside GuardDog's app, which this helper is inside of.
         if let bundle = Bundle(url: FilterConnection.appBundleURL) { _ = PublicSuffixList.load(from: bundle) }
         let item = NSStatusBar.system.statusItem(withLength: NSStatusItem.squareLength)
@@ -54,15 +64,7 @@ final class HelperDelegate: NSObject, NSApplicationDelegate {
         item.button?.sendAction(on: [.leftMouseUp, .rightMouseUp])
         item.button?.setAccessibilityTitle("GuardDog")
         statusItem = item
-        popover.behavior = .transient
-        popover.animates = true
-        let panel = NSHostingController(rootView: HelperPanelView(state: state, model: model, traffic: traffic, helper: self))
-        // The popover takes the panel's size from it, and keeps under the icon as it grows. Left to its own size, the
-        // panel would resize the popover's window from below, pushing its top up past the top of the screen.
-        panel.sizingOptions = [.preferredContentSize]
-        popover.contentViewController = panel
-        // The panel stays under the icon: it can't be dragged away.
-        popover.delegate = self
+        setUpPanel()
         forgetDetaching()
         hotKeys.onPress = { [weak self] action in self?.hotKeyPressed(action) }
         follow(self, read: { helper in
@@ -337,29 +339,54 @@ final class HelperDelegate: NSObject, NSApplicationDelegate {
         }
     }
 
+    /// The panel's window and its details: the icon's highlight follows the panel, and its details close with it.
+    private func setUpPanel() {
+        panelModel.helper = self
+        panelModel.onDetail = { [weak self] tile in
+            guard let self else { return }
+            if tile == nil { panelWindow.closeSide() } else { panelWindow.showSide() }
+        }
+        panelWindow.onOpen = { [weak self] inCorner in self?.panelModel.inWindow = inCorner }
+        panelWindow.onClose = { [weak self] in
+            guard let self else { return }
+            statusItem?.button?.highlight(false)
+            panelModel.detail = nil
+            panelModel.editingWidgets = false
+        }
+        panelWindow.onSideEscape = { [weak self] in self?.panelModel.detail = nil }
+    }
+
     private func togglePanel(_ sender: Any?) {
         guard let button = statusItem?.button else { return }
-        if popover.isShown {
-            popover.performClose(sender)
+        if panelWindow.isOpen {
+            closePanel()
         } else {
             traffic.refresh(link)
-            popover.show(relativeTo: button.bounds, of: button, preferredEdge: .minY)
-            popover.contentViewController?.view.window?.makeKey()
+            fitPanel(to: button.window?.screen)
+            panelWindow.show(under: button)
+            // Once the click that opened it is done with the button, which would take its highlight away.
+            DispatchQueue.main.async { [weak self] in
+                if self?.panelWindow.isOpen == true { self?.statusItem?.button?.highlight(true) }
+            }
         }
+    }
+
+    /// The panel never taller than the room below the menu bar.
+    private func fitPanel(to screen: NSScreen?) {
+        panelModel.scrollHeight = min(620, PanelWindow.room(on: screen) - 170)
     }
 
     /// Closes the panel, under the icon or in its window.
     func closePanel() {
-        popover.performClose(nil)
         panelWindow.close()
     }
 
     /// Whether the panel is open, under the icon or in its window.
-    var isPanelShown: Bool { popover.isShown || panelWindow.isOpen }
+    var isPanelShown: Bool { panelWindow.isOpen }
 
     /// Where the panel is while it's open under the icon, and the screen the icon is on (for the self-checks).
-    var popoverPlacement: (window: NSRect, screen: NSRect)? {
-        guard popover.isShown, let window = popover.contentViewController?.view.window,
+    var panelPlacement: (window: NSRect, screen: NSRect)? {
+        guard panelWindow.isOpen, !panelWindow.isInCorner, let window = panelWindow.window,
               let screen = statusItem?.button?.window?.screen ?? NSScreen.main else { return nil }
         return (window.frame, screen.frame)
     }
@@ -390,7 +417,7 @@ final class HelperDelegate: NSObject, NSApplicationDelegate {
 
     private func showMenu() {
         guard let item = statusItem, let button = item.button else { return }
-        popover.performClose(nil)
+        closePanel()
         // The menu opens from the icon as a menu bar item's does, then the icon goes back to opening the panel.
         item.menu = makeMenu()
         button.performClick(nil)
@@ -401,14 +428,6 @@ final class HelperDelegate: NSObject, NSApplicationDelegate {
         updates.checkNow()
     }
 
-    /// The panel's view for its window, which follows the panel's size.
-    private func makePanelHost() -> NSViewController {
-        let host = PanelHostingController(rootView: HelperPanelView(state: state, model: model, traffic: traffic, helper: self, inWindow: true))
-        // Its size from the start (the window opens at it), and as it changes (the window follows).
-        host.sizingOptions = [.intrinsicContentSize, .preferredContentSize]
-        return host
-    }
-
     // MARK: Keyboard shortcuts
 
     /// A shortcut was pressed: the panel opens or closes (under the icon, or in its window while the icon is hidden), or
@@ -417,14 +436,14 @@ final class HelperDelegate: NSObject, NSApplicationDelegate {
         switch action {
         case .panel:
             if panelWindow.isOpen {
-                panelWindow.close()
+                closePanel()
             } else if statusItem?.isVisible != true {
                 // No icon to open under: the panel's window, at the top right of the screen.
                 traffic.refresh(link)
-                panelWindow.show()
+                fitPanel(to: NSScreen.main)
+                panelWindow.showInCorner()
             } else {
-                // In front, so the panel takes the keyboard and closes when another app is clicked.
-                if !popover.isShown { NSApp.activate() }
+                // The panel takes the keyboard as it opens, and closes when another app is clicked.
                 togglePanel(nil)
             }
         case .monitor:
@@ -495,7 +514,17 @@ final class HelperDelegate: NSObject, NSApplicationDelegate {
 
     /// Shows the panel, for debug runs.
     func showPanel() {
-        if !popover.isShown { togglePanel(nil) }
+        if !panelWindow.isOpen { togglePanel(nil) }
+    }
+
+    /// The Next Step's Show Alert: the alert that's waiting comes forward, opened out again if it was minimized; or,
+    /// while GuardDog's app shows the alerts, the Monitor, which lists the connections waiting.
+    func showAlert() {
+        guard let panel = alerts.panel else { return open(.monitor) }
+        closePanel()
+        alerts.model.isMinimized = false
+        panel.orderFrontRegardless()
+        panel.makeKey()
     }
 
     /// Runs a change, and says what went wrong if it did.
@@ -536,11 +565,6 @@ final class HelperDelegate: NSObject, NSApplicationDelegate {
     func cancel(_ rule: Rule) {
         run("The rule couldn’t be deleted.") { try await self.state.delete([rule.id]) }
     }
-}
-
-extension HelperDelegate: NSPopoverDelegate {
-    /// The panel stays where it opens, under the icon: dragging it doesn't take it away.
-    func popoverShouldDetach(_ popover: NSPopover) -> Bool { false }
 }
 
 /// What GuardDog Helper keeps besides the filter's state: whether the filter is reachable, and the connections denied

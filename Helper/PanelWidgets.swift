@@ -29,40 +29,28 @@ final class PanelWidgetsModel {
     }
 }
 
-/// The panel's widgets, in place of its fixed tiles: the ones the person chose, two to a row, and "Edit Widgets…" to add,
-/// remove, resize and arrange them.
+/// The person's widgets, under the panel's own tiles and drawn as they are: the ones the person chose, two to a row,
+/// and, with Edit Widgets… in the panel's "…" menu, a bar to add them and buttons on each to remove, resize and
+/// arrange them (or drag them about).
 struct PanelWidgetsView: View {
-    let model: HelperModel
-    let helper: HelperDelegate
-    @State private var editing = Self.startsEditing
+    let model: PanelModel
     @State private var visibility = PanelVisibility()
     @State private var dropTarget: PanelWidgetKind?
 
     private var figures: PanelWidgetsModel { .shared }
-    private var layout: PanelWidgetLayout { model.preferences.panelWidgets }
+    private var layout: PanelWidgetLayout { model.helper?.model.preferences.panelWidgets ?? .standard }
+    private var editing: Bool { model.editingWidgets }
 
     var body: some View {
-        VStack(alignment: .leading, spacing: 8) {
+        VStack(alignment: .leading, spacing: 10) {
             if editing { editBar }
             ForEach(Array(layout.rows.enumerated()), id: \.offset) { _, row in
-                HStack(spacing: 8) {
+                HStack(spacing: 10) {
                     ForEach(row) { widget in tile(widget) }
                     // A small widget alone in its row keeps its width.
                     if row.count == 1, row[0].size == .small { Color.clear.frame(maxWidth: .infinity, maxHeight: 1) }
                 }
-            }
-            if layout.widgets.isEmpty, !editing {
-                Text("No widgets. Choose Edit Widgets… to add some.").font(.gd(11)).foregroundStyle(Theme.textTertiary)
-            }
-            if !editing {
-                HStack {
-                    Spacer()
-                    Button("Edit Widgets…") { editing = true }
-                        .buttonStyle(.plain)
-                        .font(.gd(11))
-                        .foregroundStyle(Theme.accentText)
-                        .help("Add, remove, resize and arrange the panel’s widgets")
-                }
+                .fixedSize(horizontal: false, vertical: true)
             }
         }
         .background(PanelVisibilityProbe(visibility: visibility))
@@ -71,7 +59,7 @@ struct PanelWidgetsView: View {
             var wasShown = false
             while !Task.isCancelled {
                 let shown = visibility.isShown
-                if shown, !wasShown || figures.isDue { figures.refresh(helper.currentLink) }
+                if shown, !wasShown || figures.isDue { figures.refresh(model.helper?.currentLink) }
                 wasShown = shown
                 try? await Task.sleep(for: .seconds(1))
             }
@@ -81,7 +69,7 @@ struct PanelWidgetsView: View {
     // MARK: Editing
 
     /// `-GDEditWidgets YES`, in a debug build: the panel opens with its widgets being edited, for snapshots.
-    private static var startsEditing: Bool {
+    static var startsEditing: Bool {
         #if DEBUG
         UserDefaults.standard.bool(forKey: "GDEditWidgets")
         #else
@@ -91,9 +79,12 @@ struct PanelWidgetsView: View {
 
     private var editBar: some View {
         HStack(spacing: 8) {
-            Text("EDIT WIDGETS").font(.gd(10.5, .semibold)).foregroundStyle(Theme.textSecondary).accessibilityAddTraits(.isHeader)
+            Text("Edit Widgets")
+                .font(.system(size: 15, weight: .semibold))
+                .foregroundStyle(PanelLook.text)
+                .accessibilityAddTraits(.isHeader)
             Spacer()
-            Menu("Add Widget") {
+            Menu {
                 ForEach(layout.missing, id: \.self) { kind in
                     Button(kind.title) { change { $0.add(kind) } }
                         .help(kind.detail)
@@ -101,22 +92,31 @@ struct PanelWidgetsView: View {
                 if !layout.missing.isEmpty { Divider() }
                 Button("Use the Standard Widgets") { change { $0 = .standard } }
                     .disabled(layout == .standard)
+            } label: {
+                Text("Add Widget")
+                    .font(.system(size: 12.5, weight: .semibold))
+                    .foregroundStyle(PanelLook.text)
             }
-            .menuStyle(.button)
-            .controlSize(.small)
+            .menuStyle(.borderlessButton)
+            .menuIndicator(.hidden)
             .fixedSize()
+            .padding(.horizontal, 12)
+            .padding(.vertical, 6)
+            .background(Capsule().fill(.white.opacity(0.14)))
+            .overlay(Capsule().strokeBorder(.white.opacity(0.22)))
             .accessibilityLabel("Add Widget")
-            Button("Done") { editing = false }
-                .controlSize(.small)
+            Button("Done") { model.editingWidgets = false }
+                .buttonStyle(PanelPillStyle())
         }
     }
 
     /// Changes the layout: shown at once, and kept in the preferences GuardDog's app and its helper share.
     private func change(_ edit: (inout PanelWidgetLayout) -> Void) {
+        guard let helper = model.helper else { return }
         var next = layout
         edit(&next)
         guard next != layout else { return }
-        model.preferences.panelWidgets = next
+        helper.model.preferences.panelWidgets = next
         var stored = HelperPreferences.load()
         stored.panelWidgets = next
         stored.save()
@@ -126,8 +126,8 @@ struct PanelWidgetsView: View {
 
     @ViewBuilder private func tile(_ widget: PanelWidget) -> some View {
         // Being edited, a tile makes room at its top for its buttons.
-        let face = PanelWidgetFace(widget: widget, summary: figures.summary, controlsInset: editing ? 16 : 0)
-            .frame(maxWidth: .infinity, alignment: .leading)
+        let face = PanelWidgetFace(widget: widget, summary: figures.summary, controlsInset: editing ? 24 : 0)
+            .frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .leading)
         if editing {
             face
                 // The same, for VoiceOver: dragging isn't for everyone.
@@ -138,8 +138,8 @@ struct PanelWidgetsView: View {
                     Button("Remove") { change { $0.remove(widget.kind) } }
                 }
                 .overlay(alignment: .topLeading) { editControls(widget) }
-                .overlay(RoundedRectangle(cornerRadius: 8, style: .continuous)
-                    .strokeBorder(dropTarget == widget.kind ? Theme.accent : .clear, lineWidth: 2))
+                .overlay(RoundedRectangle(cornerRadius: 16, style: .continuous)
+                    .strokeBorder(dropTarget == widget.kind ? PanelLook.ring : .clear, lineWidth: 2))
                 .draggable(widget.kind.rawValue)
                 .dropDestination(for: String.self) { items, _ in
                     guard let kind = items.first.flatMap(PanelWidgetKind.init(rawValue:)) else { return false }
@@ -154,25 +154,42 @@ struct PanelWidgetsView: View {
     }
 
     private func editControls(_ widget: PanelWidget) -> some View {
-        HStack(spacing: 0) {
-            IconButton(symbol: "minus.circle.fill", help: "Remove \(widget.kind.title)", size: 18, iconSize: 12, tint: Theme.danger) {
+        HStack(spacing: 4) {
+            editButton("minus", help: "Remove \(widget.kind.title)", tint: PanelLook.alarm) {
                 change { $0.remove(widget.kind) }
             }
             Spacer(minLength: 0)
-            IconButton(symbol: "chevron.left", help: "Move \(widget.kind.title) Earlier", size: 18, iconSize: 9,
-                       isDisabled: !layout.canMove(widget.kind, by: -1)) {
+            editButton("chevron.left", help: "Move \(widget.kind.title) Earlier", enabled: layout.canMove(widget.kind, by: -1)) {
                 change { $0.move(widget.kind, by: -1) }
             }
-            IconButton(symbol: "chevron.right", help: "Move \(widget.kind.title) Later", size: 18, iconSize: 9,
-                       isDisabled: !layout.canMove(widget.kind, by: 1)) {
+            editButton("chevron.right", help: "Move \(widget.kind.title) Later", enabled: layout.canMove(widget.kind, by: 1)) {
                 change { $0.move(widget.kind, by: 1) }
             }
-            IconButton(symbol: widget.size == .small ? "arrow.left.and.right" : "arrow.right.and.line.vertical.and.arrow.left",
-                       help: widget.size == .small ? "Make \(widget.kind.title) Wide" : "Make \(widget.kind.title) Small", size: 18, iconSize: 9) {
+            editButton(widget.size == .small ? "arrow.left.and.right" : "arrow.right.and.line.vertical.and.arrow.left",
+                       help: widget.size == .small ? "Make \(widget.kind.title) Wide" : "Make \(widget.kind.title) Small") {
                 toggleSize(widget)
             }
         }
-        .padding(2)
+        .padding(6)
+    }
+
+    /// A small round button on a widget being edited: its symbol white, or coral to remove it.
+    private func editButton(_ symbol: String, help: String, tint: Color = PanelLook.text, enabled: Bool = true,
+                            action: @escaping () -> Void) -> some View {
+        Button(action: action) {
+            Image(systemName: symbol)
+                .font(.system(size: 9, weight: .bold))
+                .foregroundStyle(tint)
+                .frame(width: 20, height: 20)
+                .background(Circle().fill(.white.opacity(0.14)))
+                .overlay(Circle().strokeBorder(.white.opacity(0.2)))
+                .contentShape(Circle())
+        }
+        .buttonStyle(.plain)
+        .disabled(!enabled)
+        .opacity(enabled ? 1 : 0.4)
+        .help(help)
+        .accessibilityLabel(help)
     }
 
     private func toggleSize(_ widget: PanelWidget) {
@@ -180,7 +197,8 @@ struct PanelWidgetsView: View {
     }
 }
 
-/// One widget in the panel, drawn from the summary (dashes until it comes).
+/// One widget in the panel, drawn from the summary (dashes until it comes): its figures in white, big and rounded, and
+/// its charts in the panel's orange and blue.
 struct PanelWidgetFace: View {
     let widget: PanelWidget
     let summary: ActivitySummary?
@@ -189,11 +207,10 @@ struct PanelWidgetFace: View {
 
     var body: some View {
         content
-            .frame(maxWidth: .infinity, minHeight: 44, alignment: .leading)
-            .padding(.horizontal, 10)
-            .padding(.vertical, 8)
+            .frame(maxWidth: .infinity, minHeight: 40, alignment: .leading)
+            .padding(12)
             .padding(.top, controlsInset)
-            .glassCard(cornerRadius: 8)
+            .panelCard()
             .accessibilityElement(children: .ignore)
             // With no role of its own, the tile's value wouldn't be read.
             .accessibilityAddTraits(.isStaticText)
@@ -208,35 +225,35 @@ struct PanelWidgetFace: View {
         switch widget.kind {
         case .denied:
             HStack(spacing: 10) {
-                figure(count(\.denied), "Denied · 24 h", Theme.denied)
+                figure(count(\.denied), "Denied · 24 h")
                 if isWide, let summary {
                     Spacer(minLength: 0)
-                    WidgetDeniedTicks(buckets: summary.lastHour, tint: Theme.denied, track: Theme.divider.opacity(0.6))
+                    WidgetDeniedTicks(buckets: summary.lastHour, tint: PanelLook.alarm, track: PanelLook.track)
                         .frame(width: 130, height: 26)
                 }
             }
         case .blocked:
             HStack(spacing: 10) {
-                figure(count(\.blockedByBlocklists), isWide ? "Blocked by blocklists · 24 h" : "By blocklists · 24 h", Theme.denied)
+                figure(count(\.blockedByBlocklists), isWide ? "Blocked by blocklists · 24 h" : "By blocklists · 24 h")
                 if isWide, let summary {
                     Spacer(minLength: 0)
                     VStack(alignment: .trailing, spacing: 4) {
                         WidgetMeter(fraction: summary.denied == 0 ? 0 : Double(summary.blockedByBlocklists) / Double(summary.denied),
-                                    tint: Theme.denied, track: Theme.divider, height: 5)
+                                    tint: PanelLook.alarm, track: PanelLook.track, height: 5)
                             .frame(width: 110)
-                        Text("of \(summary.denied.formatted()) denied").font(.gd(10)).foregroundStyle(Theme.textTertiary)
+                        Text("of \(summary.denied.formatted()) denied").font(.system(size: 12)).foregroundStyle(PanelLook.secondary)
                     }
                 }
             }
         case .dnsLookups:
             if let summary, summary.dnsLookups == nil {
-                figure("Off", "GuardDog’s DNS is off", Theme.textTertiary)
+                figure("Off", "GuardDog’s DNS is off")
             } else {
                 HStack(spacing: 10) {
-                    figure(summary?.dnsLookups.map { $0.formatted() } ?? "–", "DNS lookups · 24 h", Theme.shieldText)
+                    figure(summary?.dnsLookups.map { $0.formatted() } ?? "–", "DNS lookups · 24 h")
                     if isWide, let blocked = summary?.dnsBlocked {
                         Spacer(minLength: 0)
-                        figure(blocked.formatted(), "Blocked", Theme.denied).frame(width: 110, alignment: .leading)
+                        figure(blocked.formatted(), "Blocked").frame(width: 110, alignment: .leading)
                     }
                 }
             }
@@ -244,76 +261,78 @@ struct PanelWidgetFace: View {
             if isWide {
                 HStack(spacing: 10) {
                     VStack(alignment: .leading, spacing: 2) {
-                        Text("↑ " + bytes(\.sent)).font(.gd(14, .semibold).monospacedDigit()).foregroundStyle(Theme.accentText)
-                        Text("↓ " + bytes(\.received)).font(.gd(14, .semibold).monospacedDigit()).foregroundStyle(Theme.shieldText)
+                        Text("↑ " + bytes(\.sent)).font(PanelLook.figure(15, .semibold).monospacedDigit())
+                        Text("↓ " + bytes(\.received)).font(PanelLook.figure(15, .semibold).monospacedDigit())
                     }
+                    .foregroundStyle(PanelLook.text)
                     .lineLimit(1)
                     Spacer(minLength: 0)
                     hourChart(sent: true, received: true).frame(width: 150, height: 34)
                 }
             } else {
-                figure(summary.map { WidgetText.bytes($0.total) } ?? "–", "Traffic · 24 h", Theme.textPrimary)
+                figure(summary.map { WidgetText.bytes($0.total) } ?? "–", "Traffic · 24 h")
             }
         case .trafficRing:
             HStack(spacing: 10) {
-                WidgetRing(sentShare: summary?.sentShare, sent: Theme.sent, received: Theme.received, track: Theme.divider,
+                WidgetRing(sentShare: summary?.sentShare, sent: PanelLook.sent, received: PanelLook.received, track: PanelLook.track,
                            lineWidth: isWide ? 7 : 6)
                     .frame(width: isWide ? 42 : 36, height: isWide ? 42 : 36)
                 if isWide {
-                    figure(bytes(\.sent), "Sent · 24 h", Theme.accentText)
-                    figure(bytes(\.received), "Received · 24 h", Theme.shieldText)
+                    figure(bytes(\.sent), "Sent · 24 h")
+                    figure(bytes(\.received), "Received · 24 h")
                 } else {
-                    figure(summary.map { WidgetText.bytes($0.total) } ?? "–", "Traffic · 24 h", Theme.textPrimary)
+                    figure(summary.map { WidgetText.bytes($0.total) } ?? "–", "Traffic · 24 h")
                 }
             }
         case .sent:
             HStack(spacing: 10) {
-                figure(bytes(\.sent), "Sent · 24 h", Theme.accentText)
+                figure(bytes(\.sent), "Sent · 24 h")
                 if isWide { Spacer(minLength: 0); hourChart(sent: true, received: false).frame(width: 150, height: 30) }
             }
         case .received:
             HStack(spacing: 10) {
-                figure(bytes(\.received), "Received · 24 h", Theme.shieldText)
+                figure(bytes(\.received), "Received · 24 h")
                 if isWide { Spacer(minLength: 0); hourChart(sent: false, received: true).frame(width: 150, height: 30) }
             }
         case .rate:
             if isWide {
                 HStack(spacing: 10) {
-                    figure(rate(\.sendRate), "Sending now", Theme.accentText)
-                    figure(rate(\.receiveRate), "Receiving now", Theme.shieldText)
+                    figure("↑ " + rate(\.sendRate), "Sending now")
+                    figure("↓ " + rate(\.receiveRate), "Receiving now")
                 }
             } else {
                 VStack(alignment: .leading, spacing: 2) {
-                    Text("↑ " + rate(\.sendRate)).font(.gd(12.5, .semibold).monospacedDigit()).foregroundStyle(Theme.accentText)
-                    Text("↓ " + rate(\.receiveRate)).font(.gd(12.5, .semibold).monospacedDigit()).foregroundStyle(Theme.shieldText)
-                    Text("Now").font(.gd(10.5)).foregroundStyle(Theme.textSecondary)
+                    Text("↑ " + rate(\.sendRate)).font(PanelLook.figure(13.5, .semibold).monospacedDigit())
+                    Text("↓ " + rate(\.receiveRate)).font(PanelLook.figure(13.5, .semibold).monospacedDigit())
+                    Text("Now").font(.system(size: 12)).foregroundStyle(PanelLook.secondary)
                 }
+                .foregroundStyle(PanelLook.text)
                 .lineLimit(1)
                 .minimumScaleFactor(0.7)
             }
         case .rateMeters:
             VStack(alignment: .leading, spacing: 5) {
-                meter("↑", \.sendRate, Theme.sent)
-                meter("↓", \.receiveRate, Theme.received)
-                if !isWide { Text("Now").font(.gd(10.5)).foregroundStyle(Theme.textSecondary) }
+                meter("↑", \.sendRate, PanelLook.sent)
+                meter("↓", \.receiveRate, PanelLook.received)
+                if !isWide { Text("Now").font(.system(size: 12)).foregroundStyle(PanelLook.secondary) }
             }
         }
     }
 
-    private func figure(_ value: String, _ caption: String, _ tint: Color) -> some View {
+    private func figure(_ value: String, _ caption: String) -> some View {
         VStack(alignment: .leading, spacing: 2) {
-            Text(value).font(.gd(16, .semibold).monospacedDigit()).foregroundStyle(tint).lineLimit(1).minimumScaleFactor(0.6)
-            Text(caption).font(.gd(10.5)).foregroundStyle(Theme.textSecondary).lineLimit(1).minimumScaleFactor(0.8)
+            Text(value).font(PanelLook.figure(19).monospacedDigit()).foregroundStyle(PanelLook.text).lineLimit(1).minimumScaleFactor(0.6)
+            Text(caption).font(.system(size: 12)).foregroundStyle(PanelLook.secondary).lineLimit(1).minimumScaleFactor(0.8)
         }
     }
 
     private func meter(_ arrow: String, _ value: KeyPath<ActivitySummary, Double>, _ tint: Color) -> some View {
         HStack(spacing: 6) {
             Text(isWide ? "\(arrow) \(rate(value))" : arrow)
-                .font(.gd(isWide ? 11.5 : 11, .medium).monospacedDigit())
-                .foregroundStyle(Theme.textSecondary)
-                .frame(width: isWide ? 92 : 12, alignment: .leading)
-            WidgetMeter(fraction: summary.map { widgetMeterFraction($0[keyPath: value]) } ?? 0, tint: tint, track: Theme.divider)
+                .font(.system(size: isWide ? 12.5 : 12, weight: .medium).monospacedDigit())
+                .foregroundStyle(PanelLook.secondary)
+                .frame(width: isWide ? 96 : 12, alignment: .leading)
+            WidgetMeter(fraction: summary.map { widgetMeterFraction($0[keyPath: value]) } ?? 0, tint: tint, track: PanelLook.track)
         }
     }
 
@@ -321,7 +340,8 @@ struct PanelWidgetFace: View {
         let buckets = (summary?.lastHour ?? []).map { bucket in
             ChartBucket(start: bucket.start, counts: HistoryCounts(sent: sent ? bucket.counts.sent : 0, received: received ? bucket.counts.received : 0))
         }
-        return WidgetHourChart(buckets: buckets, sent: Theme.sent, received: Theme.received, axis: Theme.divider, oneWay: sent != received)
+        return WidgetHourChart(buckets: buckets, sent: PanelLook.sent, received: PanelLook.received, axis: PanelLook.track,
+                               oneWay: sent != received)
     }
 
     private func count(_ value: KeyPath<ActivitySummary, Int>) -> String {
