@@ -192,6 +192,8 @@ public enum FilterRequest: Codable, Sendable, Equatable {
     case blocklistEntries(BlocklistEntryQuery)
     /// How many connections each list denied, and all of them together.
     case blocklistTotals
+    /// The entry of the lists that are on that would deny a connection to this host name or address, if one would.
+    case blocklistMatch(host: String?, address: String?)
     /// Turns blocklist entries off (false) or on again, in every list that has them.
     case setEntriesEnabled([String], Bool)
     /// Which of the blocklists that are on list each of these: host names, addresses, or entries as they're listed.
@@ -256,6 +258,7 @@ public enum FilterResponse: Codable, Sendable, Equatable {
     case library(RuleLibrary)
     case blocklistEntries(BlocklistEntryPage)
     case blocklistTotals(BlocklistTotals)
+    case blocklistMatch(BlocklistMatch?)
     /// nil: there's no such list, or it isn't downloaded yet.
     case blocklistFile(BlocklistFile?)
     /// The lists that name each of those asked about; one that no list names is left out.

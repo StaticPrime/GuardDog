@@ -161,8 +161,7 @@ extension ToolCommands {
             let mode = library.profile(settings.activeProfileID)?.mode ?? settings.mode
             // The lists aren't consulted for macOS's name resolver, or with the filter off.
             let consultsLists = !FilterCore.isResolverLookup(facts) && settings.filterSwitch.isOn(at: now)
-            let index = consultsLists ? try await Self.blocklistIndex(filter, library: library, unless: match, context: context) : BlocklistIndex()
-            let listed = index.match(facts, disabled: library.disabledEntries)
+            let listed = consultsLists ? try await Self.listed(facts, filter: filter, library: library, unless: match, context: context) : nil
             var outcome = Self.decide(facts, rules: rules, match: match, listed: listed, mode: mode, settings: settings, now: now)
             outcome.message = Self.message(outcome, facts: facts, library: library, settings: settings, mode: mode)
             let order = RulesSupport.precedence(rules)
@@ -299,6 +298,27 @@ extension ToolCommands {
                                         + (matching.count == 1 ? "the rule that matches." : "the rules that match."))]
             }
             return lines.joined(separator: "\n")
+        }
+
+        /// The entry of the lists that are on that would deny the connection, as the filter finds it; none when nothing's
+        /// on, or when the rule that matches would decide before any entry could.
+        static func listed(_ facts: FlowFacts, filter: FilterConnection, library: RuleLibrary, unless match: RuleMatch?,
+                           context: CommandContext) async throws -> BlocklistMatch? {
+            let sources = library.blocklists.contains(where: \.isEnabled) || library.groups.contains { $0.isRemote && $0.isEnabled }
+            guard sources, !Self.ruleOutranksLists(match) else { return nil }
+            let host = facts.remoteHostname, address = facts.remote.flatMap { $0.address.isEmpty ? nil : $0.address }
+            if case let .blocklistMatch(found)? = try? await filter.send(.blocklistMatch(host: host, address: address)) { return found }
+            // A filter from before it was asked this: its entries, read and filed here.
+            let index = try await blocklistIndex(filter, library: library, unless: match, context: context)
+            return index.match(facts, disabled: library.disabledEntries)
+        }
+
+        /// Whether the rule that matches would decide before any blocklist entry could: one ranked above an exact name.
+        static func ruleOutranksLists(_ match: RuleMatch?) -> Bool {
+            let best = RuleRank(priority: RulePriority.normal.rank, remote: RemoteScore.exact, portCount: PortSet.any.count, namesProtocol: false,
+                                process: ProcessMatch.any.specificity, oneDirection: false, action: 2, created: .distantPast,
+                                id: BlocklistMatch.rankID)
+            return match.map { best < $0.rank } ?? false
         }
 
         /// The blocklists and subscribed groups that are on, filed as the filter files them, read a page at a time; none

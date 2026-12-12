@@ -328,24 +328,30 @@ extension FilterCore {
         }
     }
 
-    /// The entries of the blocklists that are on (or of one list), a page at a time.
+    /// The entries of the blocklists that are on (or of one list), a page at a time. Narrowed down before anything is
+    /// made of them, and only the page's are made in full: there can be millions.
     public func blocklistEntries(_ query: BlocklistEntryQuery) -> BlocklistEntryPage {
         let (index, disabled, use, contents) = lock.withLock { (blocklist, library.disabledEntries, entryUse, query.source.flatMap { listContents[$0] }) }
-        var entries: [BlocklistEntry]
+        let term = Array(query.search.trimmingCharacters(in: .whitespaces).lowercased().utf8)
+        let keep = { (text: String) -> Bool in
+            (term.isEmpty || text.containsBytes(term)) && (!query.onlyDisabled || disabled.contains(text)) && (!query.onlyUsed || use[text] != nil)
+        }
+        let offset = max(0, query.offset), limit = max(0, min(query.limit, 5_000))
+        var entries: [BlocklistEntry] = []
+        var total = 0
         if let source = query.source {
             guard let contents else { return BlocklistEntryPage(entries: [], total: 0) }
-            entries = contents.hosts.map { BlocklistEntry(text: $0, kind: .host, sources: [source]) }
-                + contents.domains.map { BlocklistEntry(text: $0, kind: .domain, sources: [source]) }
-                + contents.addresses.map { BlocklistEntry(text: $0, kind: .address, sources: [source]) }
+            // A list's entries are in order already: its names, its domains, its addresses, each sorted.
+            for (kind, texts) in [(BlocklistEntry.Kind.host, contents.hosts), (.domain, contents.domains), (.address, contents.addresses)] {
+                for text in texts where keep(text) {
+                    if total >= offset, entries.count < limit { entries.append(BlocklistEntry(text: text, kind: kind, sources: [source])) }
+                    total += 1
+                }
+            }
         } else {
-            entries = index.allEntries()
+            (entries, total) = index.entries(where: keep, offset: offset, limit: limit)
         }
-        let term = query.search.trimmingCharacters(in: .whitespaces).lowercased()
-        if !term.isEmpty { entries = entries.filter { $0.text.contains(term) } }
-        if query.onlyDisabled { entries = entries.filter { disabled.contains($0.text) } }
-        if query.onlyUsed { entries = entries.filter { use[$0.text] != nil } }
-        let total = entries.count
-        let page = entries.dropFirst(max(0, query.offset)).prefix(max(0, min(query.limit, 5_000))).map { entry -> BlocklistEntry in
+        let page = entries.map { entry -> BlocklistEntry in
             var entry = entry
             entry.isEnabled = !disabled.contains(entry.text)
             entry.useCount = use[entry.text]?.count ?? 0
@@ -371,6 +377,13 @@ extension FilterCore {
 
     private func forgetListUse(_ id: UUID) {
         if listUse.removeValue(forKey: id) != nil { listUseChanged = true }
+    }
+
+    /// The entry of the lists that are on that would deny a connection to this host or address, as when deciding one.
+    public func blocklistMatch(host: String?, address: String?) -> BlocklistMatch? {
+        let (index, disabled) = lock.withLock { (blocklist, library.disabledEntries) }
+        return index.match(host: host.map(HostName.normalized).flatMap { $0.isEmpty ? nil : $0 }, address: address.flatMap(IPAddress.init),
+                           disabled: disabled)
     }
 
     /// Which of the blocklists that are on list each of these (`BlocklistIndex.sources(naming:)`). At most 500 at once.

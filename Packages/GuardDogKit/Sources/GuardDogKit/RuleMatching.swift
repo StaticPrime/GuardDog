@@ -239,7 +239,7 @@ extension ProcessMatch {
 /// 7. One direction over both.
 /// 8. Deny, then Ask, then Allow.
 /// 9. The newer rule.
-public struct RuleRank: Comparable, Sendable {
+public struct RuleRank: Comparable, Codable, Sendable {
     public var priority: Int
     public var remote: Int
     public var portCount: Int

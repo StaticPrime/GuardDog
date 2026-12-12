@@ -277,6 +277,7 @@ public final class SampleFilter {
             case let .updateSubscriptions(ids): core.requestUpdate(ids)
             case let .blocklistEntries(query): return .blocklistEntries(core.blocklistEntries(query))
             case .blocklistTotals: return .blocklistTotals(core.blocklistTotals())
+            case let .blocklistMatch(host, address): return .blocklistMatch(core.blocklistMatch(host: host, address: address))
             case let .listsNaming(names): return .listsNaming(core.lists(naming: names))
             case let .setEntriesEnabled(entries, enabled): core.setEntries(entries, enabled: enabled)
             case let .saveNetwork(network): try core.saveNetwork(network)

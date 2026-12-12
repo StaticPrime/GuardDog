@@ -15,7 +15,7 @@ private func row(_ output: String, _ name: String) -> String? {
 private func changes(_ sample: SampleChannel) -> [FilterRequest] {
     sample.requests.filter { request in
         switch request {
-        case .status, .library, .rules, .settings, .alerts, .blocklistEntries, .blocklistTotals, .subscribe: false
+        case .status, .library, .rules, .settings, .alerts, .blocklistEntries, .blocklistTotals, .blocklistMatch, .subscribe: false
         default: true
         }
     }
