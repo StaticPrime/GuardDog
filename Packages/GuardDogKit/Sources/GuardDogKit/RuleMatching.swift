@@ -175,6 +175,16 @@ extension RemoteMatch {
     }
 }
 
+extension ProcessIdentity {
+    /// Whether a rule about this program, checking its signature, is about `other`: the same program signed the same
+    /// way, or another program of the same app by the same developer (`appKey`).
+    public func covers(_ other: ProcessIdentity) -> Bool {
+        if key == other.key { return true }
+        guard let appKey else { return false }
+        return appKey == other.appKey
+    }
+}
+
 extension ProcessMatch {
     /// Whether the rule is about the program that made a connection (`app`, connecting through `via` when another
     /// process did the work).
@@ -191,7 +201,7 @@ extension ProcessMatch {
         case .simulator:
             return app.isSimulator && (via?.isSimulator ?? true)
         case let .program(program):
-            guard program.checksIdentity ? program.identity.key == app.key : program.identity.location == app.location else { return false }
+            guard program.checksIdentity ? program.identity.covers(app) : program.identity.location == app.location else { return false }
             guard let wanted = program.via else { return true }
             guard let via else { return false }
             return program.checksViaIdentity ? wanted.key == via.key : wanted.location == via.location
@@ -229,7 +239,7 @@ extension ProcessMatch {
 /// 7. One direction over both.
 /// 8. Deny, then Ask, then Allow.
 /// 9. The newer rule.
-public struct RuleRank: Comparable, Sendable {
+public struct RuleRank: Comparable, Codable, Sendable {
     public var priority: Int
     public var remote: Int
     public var portCount: Int

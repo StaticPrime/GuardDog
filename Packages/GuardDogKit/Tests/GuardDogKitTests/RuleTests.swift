@@ -159,6 +159,83 @@ struct RuleMatchingTests {
 }
 
 /// Which rule decides when several match: the first difference in the precedence order.
+/// A rule about an app covers the app's other programs by the same developer: GuardDog names them all by the app.
+struct AppProgramsTests {
+    typealias F = RuleFixtures
+    static let browserApp = "/Applications/Example Browser.app"
+    static let helperPath = "/Contents/Frameworks/Example Browser Framework.framework/Versions/159.0.8154.59/Helpers/"
+        + "Example Browser Helper (Network).app/Contents/MacOS/Example Browser Helper (Network)"
+
+    static func browser(_ app: String = browserApp) -> ProcessIdentity {
+        ProcessIdentity(signingID: "com.example.Browser", teamID: "EXAMPLE123", signer: .developerID, path: app + "/Contents/MacOS/Example Browser",
+                        cdhash: "a1", bundleID: "com.example.Browser")
+    }
+
+    static func helper(_ app: String = browserApp) -> ProcessIdentity {
+        ProcessIdentity(signingID: "com.example.Browser.helper", teamID: "EXAMPLE123", signer: .developerID, path: app + helperPath, cdhash: "b2",
+                        bundleID: "com.example.Browser.helper")
+    }
+
+    @Test("a rule for a browser covers its helper app's connections, which GuardDog names by the browser: catches being asked anyway")
+    func appCoversItsHelper() throws {
+        let https = F.rule(.program(ProgramMatch(identity: Self.browser())), .any, action: .allow, ports: .single(443), transport: .tcp)
+        let compiled = CompiledRules([https])
+        #expect(Self.helper().displayName == "Example Browser")
+        #expect(compiled.decide(F.flow(app: Self.helper(), host: "accounts.example.com"))?.rule.id == https.id)
+        #expect(compiled.decide(F.flow(app: Self.helper(), host: "accounts.example.com", transport: .udp)) == nil, "the rule's protocol still counts")
+        // With the filter: no alert.
+        let core = FilterCore(rules: [https], settings: FilterSettings(mode: .ask, hasChosenMode: true), environment: FixedEnvironment(),
+                              clock: { F.t0 })
+        #expect(core.decide(F.flow(app: Self.helper(), host: "accounts.example.com"), presenter: .helper)
+            == .allow(FlowVerdict(.allowed, .rule, rule: https.id)))
+    }
+
+    @Test("the app a rule covers is found by scanning the path's bytes, and is the app GuardDog names the program by")
+    func appPathScanned() {
+        for path in [Self.browserApp + Self.helperPath, "/Applications/Safari.app/Contents/MacOS/Safari", "/usr/bin/curl", "/Applications/Foo.appx/bin/x",
+                     "/Applications/.app/x/Bar.app/y", "/Applications/Foo.app", "/Applications/Foo.app.bundle/Contents/MacOS/Foo", "/a.app/b.app/c",
+                     "/Applications/Café ☕️.app/Contents/MacOS/Café", "a.app", ".app", "/x/.app", ""] {
+            let scanned = ProcessIdentity.outermostAppLength(path).map { String(decoding: path.utf8.prefix($0), as: UTF8.self) }
+            #expect(scanned == ProcessIdentity.outermostApp(forExecutable: path), "\(path)")
+        }
+        #expect(Self.helper().appKey == "EXAMPLE123@/Applications/Example Browser.app")
+    }
+
+    @Test("a rule for the helper covers the app itself, and a copy of the app elsewhere still matches by the program's own signature")
+    func helperCoversTheApp() {
+        let deny = F.rule(.program(ProgramMatch(identity: Self.helper())), .any, action: .deny)
+        let compiled = CompiledRules([deny])
+        #expect(compiled.decide(F.flow(app: Self.browser()))?.rule.id == deny.id)
+        let copy = "/Users/someone/Downloads/Example Browser.app"
+        #expect(compiled.decide(F.flow(app: Self.helper(copy)))?.rule.id == deny.id, "the same program, signed the same way")
+        #expect(compiled.decide(F.flow(app: Self.browser(copy))) == nil, "another program of another copy")
+    }
+
+    @Test("only the same developer's programs, of the same app, signed so the developer is known; never Apple's, nor a path rule")
+    func onlyTheSameDevelopersApp() {
+        let rule = F.rule(.program(ProgramMatch(identity: Self.browser())), .any, action: .allow)
+        var stranger = Self.helper()
+        stranger.teamID = "ZZZZZ99999"
+        #expect(!rule.process.matches(app: stranger, via: nil), "another developer's program inside the app")
+        var adHoc = Self.helper()
+        adHoc.signer = .adHoc
+        adHoc.teamID = nil
+        #expect(!rule.process.matches(app: adHoc, via: nil))
+        let other = ProcessIdentity(signingID: "com.example.Browser.helper", teamID: "EXAMPLE123", signer: .developerID,
+                                    path: "/Applications/Example Drive.app/Contents/MacOS/Helper", cdhash: "c3")
+        #expect(!rule.process.matches(app: other, via: nil), "the same developer's other app")
+        #expect(rule.process.matches(app: Self.helper(), via: nil))
+        let xcode = ProcessIdentity(signingID: "com.apple.dt.Xcode", teamID: nil, signer: .apple, path: "/Applications/Xcode.app/Contents/MacOS/Xcode",
+                                    cdhash: "d4")
+        let git = ProcessIdentity(signingID: "com.apple.git", teamID: nil, signer: .apple, path: "/Applications/Xcode.app/Contents/Developer/usr/bin/git",
+                                  cdhash: "e5")
+        let allowXcode = F.rule(.program(ProgramMatch(identity: xcode)), .any, action: .allow)
+        #expect(CompiledRules([allowXcode]).decide(F.flow(app: git)) == nil, "Xcode's general-purpose tools stay apart")
+        let byPath = F.rule(.program(ProgramMatch(identity: Self.browser(), checksIdentity: false)), .any, action: .allow)
+        #expect(CompiledRules([byPath]).decide(F.flow(app: Self.helper())) == nil, "a rule by path is about that path")
+    }
+}
+
 struct PrecedenceTests {
     typealias F = RuleFixtures
 

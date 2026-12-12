@@ -152,10 +152,11 @@ struct UpdateCheckRuleTests {
             #expect(!Self.allowed(core.decide(Self.update(Self.helper, host: "www.example.com"), presenter: .helper)))
             #expect(!Self.allowed(core.decide(Self.update(Self.helper, port: 80), presenter: .helper)))
         }
-        // GuardDog's own rule is about the app alone: the helper needs one of its own.
+        // GuardDog's own rule covers the helper inside it too, as one of the app's programs; the helper keeps its own.
         let appRule = rules.first { $0.id == FactoryRules.updateCheckID }
         #expect(appRule?.matchScore(Self.update(Self.app)) != nil)
-        #expect(appRule?.matchScore(Self.update(Self.helper)) == nil)
+        #expect(appRule?.matchScore(Self.update(Self.helper)) != nil)
+        #expect(rules.first { $0.id == FactoryRules.helperUpdateCheckID }?.matchScore(Self.update(Self.helper)) != nil)
     }
 
     @Test("a different developer's program named like GuardDog Helper isn't let through")

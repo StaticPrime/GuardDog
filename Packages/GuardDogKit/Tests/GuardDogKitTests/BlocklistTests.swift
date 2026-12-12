@@ -139,6 +139,44 @@ struct BlocklistIndexTests {
         #expect(entries.first?.sources.count == 2)
     }
 
+    @Test("a page of entries is the same picked out as from all of them in order, wherever it starts; a search narrows them first")
+    func pages() {
+        var hosts = (0..<4_000).map { "h\(($0 * 7_919) % 4_000).example.net" }
+        hosts.append("both.example.net")
+        let domains = (0..<1_500).map { "d\(($0 * 613) % 1_500).example.org" } + ["both.example.net"]
+        let addresses = (0..<300).map { "203.0.\($0 / 256).\($0 % 256)" }
+        let index = BlocklistIndex([.init(id: ads, content: BlocklistContent(hosts: hosts, domains: domains, addresses: addresses)),
+                                    .init(id: threats, content: BlocklistContent(hosts: Array(hosts.prefix(100))))])
+        let all = index.allEntries()
+        #expect(all.count == 5_802)
+        #expect(all.prefix(5_502).allSatisfy { $0.kind != .address } && all.dropFirst(5_502).allSatisfy { $0.kind == .address })
+        #expect(zip(all, all.dropFirst()).allSatisfy { $0.kind == .address && $1.kind != .address ? false : $0.kind != $1.kind || $0.text < $1.text })
+        let both = all.filter { $0.text == "both.example.net" }
+        #expect(both.map(\.kind) == [.host, .domain], "the exact name before the domain, so pages never trade them")
+        for (offset, limit) in [(0, 1), (0, 500), (500, 500), (4_000, 2_000), (5_700, 500), (6_000, 10)] {
+            let page = index.entries(offset: offset, limit: limit)
+            #expect(page.total == 5_802)
+            #expect(page.entries.map(\.text) == all.dropFirst(offset).prefix(limit).map(\.text), "offset \(offset), limit \(limit)")
+        }
+        #expect(index.entries(offset: 0, limit: 0).entries.isEmpty)
+        #expect(index.entries(offset: 10, limit: .max).entries.count == 5_792)
+        let found = index.entries(where: { $0.containsBytes(Array("h12".utf8)) })
+        #expect(found.total == all.filter { $0.text.contains("h12") }.count && found.total > 0)
+        let shared = index.entries(where: { $0.containsBytes(Array("h0.".utf8)) })
+        #expect(shared.entries.map(\.text) == ["h0.example.net"] && shared.entries.first?.sources.count == 2, "in both lists")
+        #expect("ads.example.net".containsBytes(Array("example".utf8)) && !"ads.example.net".containsBytes(Array("exampel".utf8)))
+        #expect("ads.example.net".containsBytes([]))
+    }
+
+    @Test("picking out the first few in order agrees with putting them all in order")
+    func firstInOrder() {
+        var generator = SystemRandomNumberGenerator()
+        let values = (0..<20_000).map { _ in Int.random(in: 0..<1_000_000, using: &generator) }
+        for count in [0, 1, 7, 100, 2_000, 2_499, 2_500, 20_000, 30_000] {
+            #expect(BlocklistIndex.first(count, of: values, by: <) == Array(values.sorted().prefix(count)), "\(count)")
+        }
+    }
+
     @Test("a lookup among 300,000 entries takes microseconds")
     func speed() throws {
         let domains = (0..<300_000).map { "host\($0).example\($0 % 97).net" }

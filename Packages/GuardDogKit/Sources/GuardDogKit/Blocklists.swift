@@ -325,7 +325,7 @@ public struct BlocklistEntryPage: Codable, Hashable, Sendable {
 
 /// The entry that denies a connection, and how it ranks against the rules that match it: as a rule of normal priority
 /// that denies any process the entry's names or addresses, both ways, on any port, would rank.
-public struct BlocklistMatch: Sendable, Equatable {
+public struct BlocklistMatch: Codable, Sendable, Equatable {
     public var entry: String
     public var kind: BlocklistEntry.Kind
     public var sources: [UUID]
@@ -513,14 +513,74 @@ public struct BlocklistIndex: Sendable {
     }
 
     /// Every entry, for listing: sorted by kind (names, then addresses) and text.
-    public func allEntries() -> [BlocklistEntry] {
-        var entries: [BlocklistEntry] = []
-        entries.reserveCapacity(entryCount)
-        for (host, mask) in hosts { entries.append(BlocklistEntry(text: host, kind: .host, sources: ids(mask))) }
-        for (domain, mask) in domains { entries.append(BlocklistEntry(text: domain, kind: .domain, sources: ids(mask))) }
-        for entry in networks.values { entries.append(BlocklistEntry(text: entry.text, kind: .address, sources: ids(entry.sources))) }
-        for (_, entry) in otherRanges { entries.append(BlocklistEntry(text: entry.text, kind: .address, sources: ids(entry.sources))) }
-        return entries.sorted { ($0.kind == .address ? 1 : 0, $0.text) < ($1.kind == .address ? 1 : 0, $1.text) }
+    public func allEntries() -> [BlocklistEntry] { entries().entries }
+
+    /// The entries `keep` keeps, in the order they're listed (names, then addresses, each by text), a page at a time,
+    /// and how many it keeps in all. With a million entries and more, listing them all takes seconds: they're narrowed
+    /// down first, a page near the start is picked out without putting them all in order, and only the page's entries
+    /// are made in full.
+    public func entries(where keep: (String) -> Bool = { _ in true }, offset: Int = 0, limit: Int = .max) -> (entries: [BlocklistEntry], total: Int) {
+        var items: [ListedItem] = []
+        for (host, mask) in hosts where keep(host) { items.append(ListedItem(text: host, kind: .host, sources: mask)) }
+        for (domain, mask) in domains where keep(domain) { items.append(ListedItem(text: domain, kind: .domain, sources: mask)) }
+        for entry in networks.values where keep(entry.text) { items.append(ListedItem(text: entry.text, kind: .address, sources: entry.sources)) }
+        for (_, entry) in otherRanges where keep(entry.text) { items.append(ListedItem(text: entry.text, kind: .address, sources: entry.sources)) }
+        let offset = max(0, offset), limit = max(0, limit)
+        let (end, overflow) = offset.addingReportingOverflow(limit)
+        let first = Self.first(overflow ? items.count : end, of: items, by: ListedItem.precedes)
+        let page = first.dropFirst(offset).prefix(limit)
+        return (page.map { BlocklistEntry(text: $0.text, kind: $0.kind, sources: ids($0.sources)) }, items.count)
+    }
+
+    /// An entry as it's listed, before it's made in full.
+    private struct ListedItem {
+        var text: String
+        var kind: BlocklistEntry.Kind
+        var sources: UInt64
+
+        /// Names before addresses, then by text; a name listed both exactly and as a domain, the exact one first.
+        static func precedes(_ a: ListedItem, _ b: ListedItem) -> Bool {
+            let (first, second) = (a.kind == .address, b.kind == .address)
+            if first != second { return second }
+            if a.text != b.text { return a.text < b.text }
+            return a.kind == .host && b.kind != .host
+        }
+    }
+
+    /// The first `count` of `items` in order. A few from many are picked out in one pass, keeping the best so far in
+    /// order, rather than putting them all in order: most are passed over after one comparison.
+    static func first<Item>(_ count: Int, of items: [Item], by precedes: (Item, Item) -> Bool) -> [Item] {
+        guard count > 0 else { return [] }
+        guard count < items.count / 8 else { return Array(items.sorted(by: precedes).prefix(count)) }
+        var best: [Item] = []
+        best.reserveCapacity(count + 1)
+        for item in items {
+            if best.count == count {
+                guard precedes(item, best[count - 1]) else { continue }
+                best.removeLast()
+            }
+            var low = 0, high = best.count
+            while low < high {
+                let middle = (low + high) / 2
+                if precedes(best[middle], item) { low = middle + 1 } else { high = middle }
+            }
+            best.insert(item, at: low)
+        }
+        return best
+    }
+}
+
+extension String {
+    /// Whether the text has these bytes in it, as they are: for searching a million blocklist entries, which are written
+    /// in ASCII, where comparing characters as Unicode does takes several times as long.
+    func containsBytes(_ needle: [UInt8]) -> Bool {
+        guard !needle.isEmpty else { return true }
+        let found = utf8.withContiguousStorageIfAvailable { text in
+            needle.withUnsafeBufferPointer { needle in
+                memmem(text.baseAddress, text.count, needle.baseAddress, needle.count) != nil
+            }
+        }
+        return found ?? contains(String(decoding: needle, as: UTF8.self))
     }
 }
 

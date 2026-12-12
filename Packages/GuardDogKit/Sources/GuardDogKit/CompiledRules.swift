@@ -25,8 +25,12 @@ public struct CompiledRules: Sendable {
 
     /// Rules filed by the programs they're about.
     private struct Index: Sendable {
-        /// By the program's key (`ProcessIdentity.key`).
+        /// By the program's key (`ProcessIdentity.key`), for a program that isn't one of an app's (`appKey`).
         var byKey: [String: Bucket] = [:]
+        /// By the app the program is one of (`ProcessIdentity.appKey`): its rules cover the app's other programs.
+        var byApp: [String: Bucket] = [:]
+        /// The apps filed in `byApp` each program key is in, for the same program run from another copy of the app.
+        var appsByKey: [String: [String]] = [:]
         /// By where the program is (`ProcessIdentity.location`), for rules that don’t check its signature.
         var byPath: [String: Bucket] = [:]
         /// Rules about any process, signed processes, or macOS.
@@ -67,7 +71,13 @@ public struct CompiledRules: Sendable {
         rules.isEmpty = false
         switch rule.process {
         case let .program(program) where program.checksIdentity:
-            file(rule, index, into: &rules.byKey[program.identity.key, default: Bucket()])
+            // Each rule in one bucket only, so none is looked at twice.
+            if let app = program.identity.appKey {
+                file(rule, index, into: &rules.byApp[app, default: Bucket()])
+                if rules.appsByKey[program.identity.key]?.contains(app) != true { rules.appsByKey[program.identity.key, default: []].append(app) }
+            } else {
+                file(rule, index, into: &rules.byKey[program.identity.key, default: Bucket()])
+            }
         case let .program(program):
             file(rule, index, into: &rules.byPath[program.identity.location, default: Bucket()])
         default:
@@ -173,6 +183,14 @@ public struct CompiledRules: Sendable {
         let address = facts.remoteAddress
         var buckets: [Bucket] = [index.general]
         if let bucket = index.byKey[facts.app.key] { buckets.append(bucket) }
+        if !index.byApp.isEmpty {
+            let app = facts.app.appKey
+            if let app, let bucket = index.byApp[app] { buckets.append(bucket) }
+            // The same program, from a copy of its app somewhere else: its rules still cover it by its signature.
+            for other in index.appsByKey[facts.app.key] ?? [] where other != app {
+                if let bucket = index.byApp[other] { buckets.append(bucket) }
+            }
+        }
         if !facts.app.path.isEmpty, let bucket = index.byPath[facts.app.location] { buckets.append(bucket) }
         for bucket in buckets {
             if let host {

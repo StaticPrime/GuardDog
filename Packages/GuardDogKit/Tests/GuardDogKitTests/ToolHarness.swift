@@ -215,6 +215,8 @@ final class SampleChannel: FilterChannel, @unchecked Sendable {
     private var sent: [FilterRequest] = []
     private var asked = 0
     private var subscribed = false
+    /// Requests the sample answers as a filter from before them would: it doesn't know them.
+    var refusing: (@Sendable (FilterRequest) -> Bool)?
     /// Whether an administrator says yes when asked.
     let administratorSaysYes: Bool
     /// Who guarddog runs as: the person running the tests, or root (0) for sudo.
@@ -300,6 +302,7 @@ final class SampleChannel: FilterChannel, @unchecked Sendable {
                 subscribed = on
                 return .ok
             }
+            if refusing?(request) == true { return .failure("The filter couldn’t read the request.") }
             let response = filter.answer(request, userID: userID, role: .commandLine, now: time)
             forward(filter.drained(now: time) + filter.takeFollowUp())
             return response

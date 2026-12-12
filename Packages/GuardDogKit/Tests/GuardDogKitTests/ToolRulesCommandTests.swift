@@ -953,6 +953,15 @@ struct ToolRulesCheckTests {
         let blocklist = try #require(json["blocklist"] as? [String: Any])
         #expect(blocklist["entry"] as? String == "ads.example.net")
         #expect((blocklist["lists"] as? [[String: Any]])?.first?["id"] as? String == SampleTraffic.adListID.uuidString)
+        // The filter finds the entry: a million entries aren't read here to find one.
+        #expect(sample.requests.contains { if case .blocklistMatch = $0 { true } else { false } })
+        #expect(!sample.requests.contains { if case .blocklistEntries = $0 { true } else { false } })
+        // A filter from before it was asked that: its entries are read and filed here, as they were.
+        let older = SampleChannel()
+        older.refusing = { if case .blocklistMatch = $0 { true } else { false } }
+        let olderJSON = try RulesSample.object(await RulesSample.run("rules check Safari ads.example.net --json", older))
+        #expect((olderJSON["blocklist"] as? [String: Any])?["entry"] as? String == "ads.example.net")
+        #expect(older.requests.contains { if case .blocklistEntries = $0 { true } else { false } })
         let asks = await RulesSample.run("rules check Mail 203.0.113.7:993", sample)
         #expect(asks.output == "Asks: no rule decides it, so an alert would ask whether to allow it. If no one can answer, it’s allowed and listed for "
             + "review.\n\nNo rule matches it.\n")

@@ -75,30 +75,20 @@ struct AboutView: View {
                 .multilineTextAlignment(.center)
                 .lineSpacing(2)
                 .padding(.top, 8)
-            DataCredits()
-                .padding(.top, 10)
+            Credits()
+                .padding(.top, 10)                
         }
         .padding(EdgeInsets(top: 0, leading: 30, bottom: 24, trailing: 30))
         .fixedSize()
     }
 }
 
-/// The data shipped inside GuardDog, with the credit each license asks for.
-struct DataCredits: View {
+private struct Credits: View {
     var body: some View {
         VStack(spacing: 2) {
-            HStack(spacing: 0) {
-                Link("IP geolocation by DB-IP", destination: URL(string: "https://db-ip.com")!)
-                    .foregroundStyle(Theme.accentText)
-                Text(verbatim: " (CC BY 4.0)")
-            }
-            Text("Networks from IPtoASN (PDDL), country centres from Natural Earth,")
-            HStack(spacing: 0) {
-                Text("domains from the ")
-                Link("Public Suffix List", destination: URL(string: "https://publicsuffix.org")!)
-                    .foregroundStyle(Theme.accentText)
-                Text(verbatim: " (MPL 2.0)")
-            }
+            Text("This application incorporates third-party software, assets, and resources")
+            Text("that remain subject to their respective owners’ copyrights, trademarks,")
+            Text("and licenses.")
         }
         .font(.system(size: 10))
         .foregroundStyle(.secondary)

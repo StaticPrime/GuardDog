@@ -195,6 +195,8 @@ final class FilterClientSession: NSObject, FilterServiceXPC, @unchecked Sendable
             reply(XPCCodec.encode(FilterResponse.blocklistEntries(core.blocklistEntries(query))))
         case .blocklistTotals:
             reply(XPCCodec.encode(FilterResponse.blocklistTotals(core.blocklistTotals())))
+        case let .blocklistMatch(host, address):
+            reply(XPCCodec.encode(FilterResponse.blocklistMatch(core.blocklistMatch(host: host, address: address))))
         case let .listsNaming(names):
             reply(XPCCodec.encode(FilterResponse.listsNaming(core.lists(naming: names))))
         case let .setEntriesEnabled(entries, enabled):
