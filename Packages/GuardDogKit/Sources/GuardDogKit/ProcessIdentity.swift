@@ -159,6 +159,36 @@ public struct ProcessIdentity: Codable, Hashable, Sendable {
     /// The app people know the program as: the outermost `.app` it sits in, else the program itself.
     public var appPath: String? { Self.outermostApp(forExecutable: path) }
 
+    /// The app as a whole, as rules know it: its developer and where it is. A rule about one program of an app covers the
+    /// app's other programs its developer signed, since GuardDog names them all by the app: a browser's connections often
+    /// come from a helper app inside it. Only for a signature that names the developer (an identified developer
+    /// or the App Store); nil for Apple's own (Xcode keeps general-purpose tools inside it) and for code whose signature
+    /// proves nothing.
+    public var appKey: String? {
+        guard signer == .developerID || signer == .appStore, let teamID, !teamID.isEmpty, !isSimulator,
+              let length = Self.outermostAppLength(path) else { return nil }
+        return teamID + "@" + String(decoding: path.utf8.prefix(length), as: UTF8.self)
+    }
+
+    /// How many bytes of `path` its outermost app's path is (`outermostApp`), found by scanning them: the filter works
+    /// it out for every connection it decides, and splitting the path into its parts takes a hundred times as long.
+    static func outermostAppLength(_ path: String) -> Int? {
+        var path = path
+        return path.withUTF8 { bytes -> Int? in
+            // The first ".app" that ends a part of the path, and isn't all of it.
+            let (dot, a, p, slash): (UInt8, UInt8, UInt8, UInt8) = (0x2E, 0x61, 0x70, 0x2F)
+            var index = 1
+            while index + 3 < bytes.count {
+                if bytes[index] == dot, bytes[index + 1] == a, bytes[index + 2] == p, bytes[index + 3] == p, bytes[index - 1] != slash,
+                   index + 4 == bytes.count || bytes[index + 4] == slash {
+                    return index + 4
+                }
+                index += 1
+            }
+            return nil
+        }
+    }
+
     /// "Safari", or the program's own name when it isn't inside an app ("curl"). A program named the reverse-domain way,
     /// as macOS's helper processes are, is called by the part after its developer's domain ("WebKit Networking" for
     /// com.apple.WebKit.Networking).

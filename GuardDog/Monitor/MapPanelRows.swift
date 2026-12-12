@@ -629,7 +629,7 @@ extension RuleActions {
     static func sameRow(_ candidate: Rule, as rule: Rule, exactly: Bool = false) -> Bool {
         guard case let .program(theirs) = candidate.process, case let .program(ours) = rule.process, theirs.via == nil, ours.via == nil,
               theirs.checksIdentity == ours.checksIdentity else { return false }
-        let sameProgram = ours.checksIdentity ? theirs.identity.key == ours.identity.key : theirs.identity.location == ours.identity.location
+        let sameProgram = ours.checksIdentity ? ours.identity.covers(theirs.identity) : theirs.identity.location == ours.identity.location
         guard sameProgram, candidate.remote == rule.remote, candidate.ports == rule.ports, candidate.transport == rule.transport,
               candidate.priority == rule.priority else { return false }
         if exactly { return candidate.direction == rule.direction && candidate.owner == rule.owner }

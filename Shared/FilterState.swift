@@ -123,11 +123,12 @@ final class FilterState {
         compiled.matching(facts) { rule in rule.lifetime.endDate.map { now < $0 } ?? true }
     }
 
-    /// The rules about one app: made for it, with or without a process connecting for it.
+    /// The rules about one app: made for it (or another of its programs, `ProcessIdentity.covers`), with or without a
+    /// process connecting for it.
     func rules(about identity: ProcessIdentity) -> [Rule] {
         rules.filter { rule in
             guard case let .program(program) = rule.process else { return false }
-            return program.checksIdentity ? program.identity.key == identity.key : program.identity.location == identity.location
+            return program.checksIdentity ? program.identity.covers(identity) : program.identity.location == identity.location
         }
     }
 

@@ -7,7 +7,7 @@ extension Rule {
     /// row's hosts' addresses, for rules made for those rather than for a name.
     public func isWithin(_ row: Rule, addresses: Set<String> = []) -> Bool {
         guard case let .program(wanted) = row.process, case let .program(program) = process else { return false }
-        let sameProgram = program.checksIdentity ? program.identity.key == wanted.identity.key : program.identity.path == wanted.identity.path
+        let sameProgram = program.checksIdentity ? program.identity.covers(wanted.identity) : program.identity.path == wanted.identity.path
         guard sameProgram, row.direction == .both || direction == row.direction, row.ports.isAny || ports == row.ports,
               row.transport == nil || transport == row.transport
         else { return false }
