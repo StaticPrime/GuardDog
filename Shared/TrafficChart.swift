@@ -8,7 +8,7 @@ import SwiftUI
 /// `range` is given; with `focus`, a frame around the pointer that clicking opens. With `showsRates`, the bars are data
 /// per second rather than data; `marker` draws a line at a time (where From Now starts), the time before it dimmed.
 /// With `labelEvery`, a line and its time on every whole multiple of that many seconds, each time shown only while it
-/// fits inside the chart.
+/// fits inside the chart. On a backdrop (`isOnBackdrop`), it's drawn in the backdrop's colours (`ChartLook.backdrop`).
 struct TrafficChart: View {
     let buckets: [ChartBucket]
     let interval: DateInterval
@@ -31,6 +31,9 @@ struct TrafficChart: View {
     @State private var pointer: Date?
     /// How wide the chart is, for the time labels that have to fit in it.
     @State private var width: CGFloat = 0
+    @Environment(\.isOnBackdrop) private var isOnBackdrop
+
+    private var look: ChartLook { isOnBackdrop ? .backdrop : .panel }
 
     var body: some View {
         Chart {
@@ -40,35 +43,35 @@ struct TrafficChart: View {
                 if showsDenied {
                     if bucket.counts.denied > 0 {
                         RectangleMark(xStart: .value("Start", bucket.start), xEnd: .value("End", end), yStart: .value("Denied", 0), yEnd: .value("Denied", bucket.counts.denied))
-                            .foregroundStyle(Theme.denied)
+                            .foregroundStyle(look.denied)
                     }
                 } else {
                     if bucket.counts.sent > 0 {
                         RectangleMark(xStart: .value("Start", bucket.start), xEnd: .value("End", end), yStart: .value("Bytes", 0.0),
                                 yEnd: .value("Bytes", amount(bucket.counts.sent)))
-                            .foregroundStyle(Theme.sent)
+                            .foregroundStyle(look.sent)
                     }
                     if bucket.counts.received > 0 {
                         RectangleMark(xStart: .value("Start", bucket.start), xEnd: .value("End", end), yStart: .value("Bytes", 0.0),
                                 yEnd: .value("Bytes", -amount(bucket.counts.received)))
-                            .foregroundStyle(Theme.received)
+                            .foregroundStyle(look.received)
                     }
                 }
             }
             if let marker, marker > interval.start, marker < interval.end {
                 RectangleMark(xStart: .value("From", interval.start), xEnd: .value("To", marker))
-                    .foregroundStyle(Theme.textTertiary.opacity(0.1))
+                    .foregroundStyle(look.dimmed)
                 RuleMark(x: .value("From Now", marker))
-                    .foregroundStyle(Theme.accent)
+                    .foregroundStyle(look.marker)
                     .lineStyle(StrokeStyle(lineWidth: 1.5))
             }
             if let shown = shownRange {
                 RectangleMark(xStart: .value("From", shown.start), xEnd: .value("To", shown.end))
-                    .foregroundStyle(Theme.accent.opacity(0.16))
+                    .foregroundStyle(look.chosen)
             }
             if let hovered, focus == nil {
                 RuleMark(x: .value("Time", hovered.start.addingTimeInterval(step / 2)))
-                    .foregroundStyle(Theme.textTertiary.opacity(0.6))
+                    .foregroundStyle(look.pointer)
                     .lineStyle(StrokeStyle(lineWidth: 1, dash: [3, 3]))
             }
         }
@@ -77,21 +80,21 @@ struct TrafficChart: View {
         .chartXAxis {
             if let labelEvery {
                 AxisMarks(values: times(every: labelEvery)) { value in
-                    AxisGridLine().foregroundStyle(Theme.divider)
+                    AxisGridLine().foregroundStyle(look.grid)
                     if let time = value.as(Date.self), labelFits(time) {
-                        AxisValueLabel(format: xFormat).font(.gd(10)).foregroundStyle(Theme.textTertiary)
+                        AxisValueLabel(format: xFormat).font(.gd(10)).foregroundStyle(look.label)
                     }
                 }
             } else {
                 AxisMarks(values: .automatic(desiredCount: compact ? 3 : 6)) { _ in
-                    AxisGridLine().foregroundStyle(Theme.divider)
-                    AxisValueLabel(format: xFormat).font(.gd(10)).foregroundStyle(Theme.textTertiary)
+                    AxisGridLine().foregroundStyle(look.grid)
+                    AxisValueLabel(format: xFormat).font(.gd(10)).foregroundStyle(look.label)
                 }
             }
         }
         .chartYAxis {
             AxisMarks(position: .leading, values: .automatic(desiredCount: compact ? 2 : 4)) { value in
-                AxisGridLine().foregroundStyle(Theme.divider.opacity(0.7))
+                AxisGridLine().foregroundStyle(look.grid.opacity(0.7))
                 if !compact {
                     AxisValueLabel {
                         if let number = value.as(Double.self) {
@@ -99,7 +102,7 @@ struct TrafficChart: View {
                                 .font(.gd(10))
                         }
                     }
-                    .foregroundStyle(Theme.textTertiary)
+                    .foregroundStyle(look.label)
                 }
             }
         }
@@ -221,8 +224,8 @@ struct TrafficChart: View {
         if let plot = proxy.plotFrame, let start = proxy.position(forX: frame.start), let end = proxy.position(forX: frame.end) {
             let area = geometry[plot]
             let shape = RoundedRectangle(cornerRadius: 3, style: .continuous)
-            shape.fill(Theme.accent.opacity(0.12))
-                .overlay(shape.strokeBorder(Theme.accent, lineWidth: 1.5))
+            shape.fill(look.marker.opacity(0.12))
+                .overlay(shape.strokeBorder(look.marker, lineWidth: 1.5))
                 .frame(width: max(3, end - start), height: area.height)
                 .position(x: area.minX + (start + end) / 2, y: area.midY)
         }
@@ -238,6 +241,41 @@ struct TrafficChart: View {
         }
         return "Traffic chart: \(ChartText.bytes(sent)) sent, \(ChartText.bytes(received)) received"
     }
+}
+
+extension TrafficChart {
+    /// Sent and received on a backdrop, as the chart's bars and the arrows of the figures over it show them.
+    static let backdropSent = ChartLook.backdrop.sent
+    static let backdropReceived = ChartLook.backdrop.received
+}
+
+/// The chart's colours. On a panel (and in the menu bar panel's darker well), `Theme`'s: its grey times read at 4.5:1
+/// or better on the panel in light and dark, and at 4.8:1 in the menu bar panel's well. On a backdrop, on a card there,
+/// measured on the Monitor's backdrop at its lightest under a card (white at 0.08): the times, in the softer white,
+/// read at 4.9:1 or better; the bars' orange (`FFB066`) at 4.0:1, their blue (`9CC9FF`) at 4.2:1 and the denied coral
+/// at 3:1 or better, so each stands out from the card as a picture should.
+struct ChartLook {
+    let sent: Color
+    let received: Color
+    let denied: Color
+    let grid: Color
+    let label: Color
+    /// The line where From Now starts, and the frame around the pointer.
+    let marker: Color
+    /// The time before From Now.
+    let dimmed: Color
+    /// The range dragged across the chart.
+    let chosen: Color
+    /// The line under the pointer.
+    let pointer: Color
+
+    static let panel = ChartLook(sent: Theme.sent, received: Theme.received, denied: Theme.denied, grid: Theme.divider, label: Theme.textTertiary,
+                                 marker: Theme.accent, dimmed: Theme.textTertiary.opacity(0.1), chosen: Theme.accent.opacity(0.16),
+                                 pointer: Theme.textTertiary.opacity(0.6))
+
+    static let backdrop = ChartLook(sent: Theme.hex(0xFFB066), received: Theme.hex(0x9CC9FF), denied: Theme.onBackdropAlarm,
+                                    grid: .white.opacity(0.12), label: Theme.onBackdropSecondary, marker: Theme.hex(0xFFB066),
+                                    dimmed: .black.opacity(0.18), chosen: .white.opacity(0.14), pointer: .white.opacity(0.55))
 }
 
 /// The frame a chart draws around the pointer (GuardDog Helper's panel), and what clicking it does: how long it is

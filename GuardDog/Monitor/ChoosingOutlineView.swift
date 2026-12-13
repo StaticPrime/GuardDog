@@ -7,15 +7,13 @@ import AppKit
 class ChoosingOutlineView: NSOutlineView {
     /// Whether clicking the only row chosen lets go of it.
     var clickLetsGo = false
-    /// Whether the list lies washed over the window's glass, with every other row striped. It draws both itself, as
-    /// AppKit's own background and alternating rows are solid.
-    var isWashed = false
+    /// Whether every other row is striped, in rounded stripes inset as the rows' highlights are, over the panel the list
+    /// lies on (its own background is clear). AppKit's alternating rows run edge to edge.
+    var isStriped = false
 
     override func drawBackground(inClipRect clipRect: NSRect) {
         super.drawBackground(inClipRect: clipRect)
-        guard isWashed, rowHeight > 0 else { return }
-        Theme.surfaceWashNS.setFill()
-        clipRect.fill(using: .sourceOver)
+        guard isStriped, rowHeight > 0 else { return }
         Theme.stripeNS.setFill()
         // Down the rows, and on past the last one to the bottom of the list.
         var top = numberOfRows > 0 ? rect(ofRow: 0).minY : 0
