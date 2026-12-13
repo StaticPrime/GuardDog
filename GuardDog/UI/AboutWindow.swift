@@ -1,7 +1,8 @@
 import AppKit
 import SwiftUI
 
-/// GuardDog ▸ About GuardDog: the logo, the version and the copyright line from the app's Info.plist.
+/// GuardDog ▸ About GuardDog, as TidyPaws' and HealthyPaws' About windows are: the logo, the version, the copyright line
+/// from the app's Info.plist and the credits.
 final class AboutWindowController: NSWindowController {
     private static var shared: AboutWindowController?
 
@@ -17,14 +18,14 @@ final class AboutWindowController: NSWindowController {
         let window = AboutWindow(contentRect: .zero, styleMask: [.titled, .closable], backing: .buffered, defer: true)
         window.title = "About GuardDog"
         window.titleVisibility = .hidden
-        window.wearGlass()
+        window.titlebarAppearsTransparent = true
         window.isMovableByWindowBackground = true
         window.isExcludedFromWindowsMenu = true
         window.isRestorable = false
         window.isReleasedWhenClosed = false
         // It stays light in Dark Mode, so the logo looks the way it was drawn.
         window.appearance = NSAppearance(named: .aqua)
-        let host = NSHostingController(rootView: AboutView().windowGlass())
+        let host = NSHostingController(rootView: AboutView())
         window.contentViewController = host
         window.setContentSize(host.view.fittingSize)
         super.init(window: window)
@@ -76,7 +77,7 @@ struct AboutView: View {
                 .lineSpacing(2)
                 .padding(.top, 8)
             Credits()
-                .padding(.top, 10)                
+                .padding(.top, 10)
         }
         .padding(EdgeInsets(top: 0, leading: 30, bottom: 24, trailing: 30))
         .fixedSize()

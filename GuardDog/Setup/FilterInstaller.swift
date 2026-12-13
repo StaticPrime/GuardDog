@@ -195,7 +195,8 @@ private final class RequestHandler: NSObject, OSSystemExtensionRequestDelegate, 
     }
 }
 
-/// Without a filter: everything is installed and on at once, for sample runs.
+/// Without a filter: everything is installed and on at once, for sample runs. One that starts out waiting for approval
+/// (`-GDSetup awaitingApproval`) waits for an approval that never comes, so that step stays on screen.
 @MainActor
 final class SampleFilterInstaller: FilterInstalling {
     var onApprovalNeeded: (() -> Void)?
@@ -205,6 +206,10 @@ final class SampleFilterInstaller: FilterInstalling {
 
     func extensionState() async -> ExtensionState { state }
     func activate() async throws -> ActivationResult {
+        if state == .awaitingApproval {
+            onApprovalNeeded?()
+            try await Task.sleep(for: .seconds(3600))
+        }
         state = .enabled(build: "1")
         return .completed
     }
