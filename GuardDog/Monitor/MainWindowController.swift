@@ -187,8 +187,8 @@ final class MainWindowController: NSWindowController, NSWindowDelegate, NSMenuIt
     // MARK: The header and the sidebar's foot
 
     /// The header's controls on the page shown, in order: the Sidebar button; on the connections, the View, and Allow
-    /// and Deny while what's chosen can be decided; on the rules' pages, New Rule; then the search and the Inspector
-    /// button. During the setup, the Sidebar and Inspector buttons alone.
+    /// and Deny while what's chosen can be decided; on the rules' pages, New Rule (not on a subscribed group's); then
+    /// the search and the Inspector button. During the setup, the Sidebar and Inspector buttons alone.
     var headerItems: [HeaderItem] {
         guard app.setup.state.isRunning else { return [.sidebar, .inspector] }
         var items: [HeaderItem] = [.sidebar]
@@ -196,10 +196,16 @@ final class MainWindowController: NSWindowController, NSWindowDelegate, NSMenuIt
         if !page.isRules {
             items.append(.layout)
             if canPerform(#selector(allowSelection(_:))) { items += [.allow, .deny] }
-        } else if page != .dns {
+        } else if page != .dns, !isSubscribedGroup(page) {
             items.append(.newRule)
         }
         return items + [.search, .inspector]
+    }
+
+    /// A subscribed group's page: its rules are the maintainer's, so a new rule doesn't go there and New Rule isn't offered.
+    private func isSubscribedGroup(_ page: SidebarItem) -> Bool {
+        if case let .group(id) = page { return app.state.library.group(id)?.isRemote == true }
+        return false
     }
 
     /// What the sidebar foot's menus have chosen, under the names of the toolbar items they replace: the mode the Mode
