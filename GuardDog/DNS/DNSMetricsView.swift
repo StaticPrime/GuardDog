@@ -1,30 +1,36 @@
 import GuardDogKit
 import SwiftUI
 
-/// How GuardDog's DNS proxy is doing, in figures: the whole (the lookups answered of all, how often the second server
-/// answered, how long answers take, the last lookup) and each server it asked, the chosen ones encrypted and those asked
-/// unencrypted (the network's, a VPN's, an exception's own), with its status, rates, times, failures and connection. On
-/// the DNS page, two cards to a row, and in Settings ▸ DNS's status popover, one.
+/// How GuardDog's DNS proxy is doing, in figures: the whole (the share of lookups answered, how long answers take, the
+/// last lookup, those blocked, and those that fell back to the network's servers, if any) and each server it asked, the
+/// chosen ones encrypted and those asked unencrypted (the network's, a VPN's, an exception's own), with its status, how
+/// often and how fast it answered, and its last lookup. On the DNS page, on its backdrop, two cards to a row; in
+/// Settings ▸ DNS's status popover, one, in `Theme`'s colours.
 struct DNSMetricsView: View {
     let report: DNSStatusReport
     var catalog: (DNSServer) -> DNSCatalogEntry? = { _ in nil }
     /// One card to a row, the tiles in two rows: for the popover.
     var compact = false
+    @Environment(\.isOnBackdrop) private var isOnBackdrop
 
     var body: some View {
-        VStack(alignment: .leading, spacing: 8) {
+        VStack(alignment: .leading, spacing: isOnBackdrop ? 12 : 8) {
             DNSOverviewTiles(report: report, compact: compact)
             if report.servers.isEmpty {
-                Text(report.networkServers.isEmpty ? "No servers are chosen: lookups go to the network’s own DNS servers, unencrypted."
-                                                   : "No servers are chosen: lookups go to the network’s own DNS servers (\(report.networkServers.joined(separator: ", "))), unencrypted.")
-                    .font(.gd(11.5)).foregroundStyle(Theme.textSecondary).fixedSize(horizontal: false, vertical: true)
+                Text("No servers are chosen: lookups go to the network’s own DNS servers, unencrypted.")
+                    .font(.gd(isOnBackdrop ? 12.5 : 11.5))
+                    .foregroundStyle(isOnBackdrop ? Theme.onBackdropSecondary : Theme.textSecondary)
+                    .fixedSize(horizontal: false, vertical: true)
             } else {
                 cards(report.servers.enumerated().map { index, server in
                     AnyView(DNSServerCard(chosen: server, choice: index, entry: catalog(server.server)))
                 })
             }
             if !report.plainServers.isEmpty {
-                Text("Asked unencrypted").font(.gd(10.5, .semibold)).foregroundStyle(Theme.textSecondary).textCase(.uppercase)
+                Text("Asked unencrypted")
+                    .font(.gd(10.5, .semibold))
+                    .foregroundStyle(isOnBackdrop ? Theme.onBackdropSecondary : Theme.textSecondary)
+                    .textCase(.uppercase)
                     .padding(.top, 2)
                     .accessibilityAddTraits(.isHeader)
                 cards(report.plainServers.map { AnyView(DNSServerCard(plain: $0)) })
@@ -33,63 +39,120 @@ struct DNSMetricsView: View {
     }
 
     private func cards(_ views: [AnyView]) -> some View {
-        let columns = compact ? [GridItem(.flexible())] : [GridItem(.flexible(), spacing: 8, alignment: .top), GridItem(.flexible(), alignment: .top)]
-        return LazyVGrid(columns: columns, alignment: .leading, spacing: 8) {
+        let spacing: CGFloat = isOnBackdrop ? 12 : 8
+        let columns = compact ? [GridItem(.flexible())]
+            : [GridItem(.flexible(), spacing: spacing, alignment: .top), GridItem(.flexible(), alignment: .top)]
+        return LazyVGrid(columns: columns, alignment: .leading, spacing: spacing) {
             ForEach(Array(views.enumerated()), id: \.offset) { _, view in view }
         }
     }
 }
 
-/// The whole, in tiles: the share answered, the average answer, the second server's share, the last lookup, the lookups
-/// blocked and those sent to the network's servers because the chosen ones didn't answer.
-struct DNSOverviewTiles: View {
-    let report: DNSStatusReport
-    var compact = false
+/// The DNS lights where they sit on a backdrop: symbols only, each 3:1 or better on a card on the DNS page's teal
+/// (answering 4:1, idle 3.5:1, off 3.8:1, failing 4.2:1, set aside 3.2:1).
+enum DNSBackdropLight {
+    static let idle = Theme.hex(0x9CCBFF)
+    static let off = Color.white.opacity(0.7)
 
-    var body: some View {
-        let tiles = [
-            AnyView(StatTile(title: report.lookups == 0 ? "Answered" : "Answered, of \(report.lookups.formatted())", value: DNSText.percent(report.successRate),
-                             tint: (report.successRate ?? 1) < 0.9 ? Theme.warning : Theme.allowed)
-                .help("Lookups answered (by a server, or by GuardDog for a name on a blocklist) of all since the proxy started")),
-            AnyView(StatTile(title: "Average answer", value: DNSText.milliseconds(report.answeredMilliseconds), tint: Theme.textPrimary)
-                .help("How long answered lookups took, on average, since the proxy started")),
-            AnyView(StatTile(title: "By second server", value: report.servers.count < 2 ? "–" : DNSText.percent(report.secondaryShare),
-                             tint: (report.secondaryShare ?? 0) > 0.5 ? Theme.warning : Theme.textPrimary)
-                .help("Of the chosen servers’ answers, the share the second one gave: it’s asked when the first is slow or failing")),
-            AnyView(TimelineView(.periodic(from: .now, by: 1)) { context in
-                StatTile(title: "Last lookup", value: DNSText.ago(report.lastLookupAt, now: context.date), tint: Theme.textPrimary)
-            }
-            .help(report.lastLookupAt.map { $0.formatted(date: .abbreviated, time: .standard) } ?? "No lookups yet")),
-            AnyView(StatTile(title: "Blocked", value: report.blocked.formatted(), tint: report.blocked > 0 ? Theme.denied : Theme.textPrimary)),
-            AnyView(StatTile(title: "Fell back", value: report.fellBack.formatted(), tint: report.fellBack > 0 ? Theme.warning : Theme.textPrimary)
-                .help("Sent to the network’s own servers because the chosen ones didn’t answer")),
-        ]
-        LazyVGrid(columns: Array(repeating: GridItem(.flexible(), spacing: 8), count: compact ? 3 : 6), spacing: 8) {
-            ForEach(Array(tiles.enumerated()), id: \.offset) { _, tile in tile }
+    static func color(_ state: DNSState?) -> Color {
+        switch state {
+        case .active: Theme.onBackdropGood
+        case .idle: idle
+        case .degraded: Theme.onBackdropCaution
+        case .failing: Theme.onBackdropAlarm
+        case .off, nil: off
+        }
+    }
+
+    static func color(_ status: DNSServerStatus) -> Color {
+        switch status {
+        case .unused: off
+        case .answering: Theme.onBackdropGood
+        case .failing: Theme.onBackdropCaution
+        case .setAside: Theme.onBackdropAlarm
         }
     }
 }
 
-/// One server's figures: what it is, its status, how often it answered and how fast, its last lookup, how often a lookup
-/// found its connection open, its failures, and its connection as last made.
+/// The whole, in tiles: the share answered, the average answer, the last lookup, the lookups blocked, and, when there
+/// were any, those sent to the network's servers because the chosen ones didn't answer. On a backdrop, cards with icon
+/// tiles and big rounded numbers; elsewhere, small tiles.
+struct DNSOverviewTiles: View {
+    let report: DNSStatusReport
+    var compact = false
+    @Environment(\.isOnBackdrop) private var isOnBackdrop
+    @State private var width: CGFloat = 760
+
+    var body: some View {
+        // Once a second, so "3 s ago" stays true.
+        TimelineView(.periodic(from: .now, by: 1)) { context in
+            if isOnBackdrop {
+                FigureRow(cards: figures(now: context.date).map { figure in
+                    FigureCard(title: figure.title, value: figure.value, symbol: figure.symbol, palette: figure.palette, inline: true)
+                }, width: width, minimumWidth: 150, spacing: 12)
+                .onGeometryChange(for: CGFloat.self) { $0.size.width } action: { width = $0 }
+            } else {
+                LazyVGrid(columns: Array(repeating: GridItem(.flexible(), spacing: 8), count: compact ? 3 : 5), spacing: 8) {
+                    ForEach(figures(now: context.date), id: \.title) { figure in
+                        StatTile(title: figure.title, value: figure.value, tint: figure.tint).help(figure.help ?? "")
+                    }
+                }
+            }
+        }
+    }
+
+    /// A figure: what it's called, its value, its tile, and the colour of its number on a panel.
+    private struct Figure {
+        let title: String
+        let value: String
+        let symbol: String
+        let palette: TilePalette
+        let tint: Color
+        var help: String?
+    }
+
+    private func figures(now: Date) -> [Figure] {
+        let weak = (report.successRate ?? 1) < 0.9
+        var figures = [
+            Figure(title: "Answered", value: DNSText.percent(report.successRate), symbol: "checkmark.seal.fill", palette: weak ? .amber : .green,
+                   tint: weak ? Theme.warning : Theme.allowed,
+                   help: "Lookups answered (by a server, or by GuardDog for a name on a blocklist) of all since the proxy started"),
+            Figure(title: "Average answer", value: DNSText.milliseconds(report.answeredMilliseconds), symbol: "stopwatch.fill", palette: .blue,
+                   tint: Theme.textPrimary, help: "How long answered lookups took, on average, since the proxy started"),
+            Figure(title: "Last lookup", value: DNSText.ago(report.lastLookupAt, now: now), symbol: "clock.fill", palette: .violet,
+                   tint: Theme.textPrimary, help: report.lastLookupAt.map { $0.formatted(date: .abbreviated, time: .standard) } ?? "No lookups yet"),
+            Figure(title: "Blocked", value: report.blocked.formatted(), symbol: "hand.raised.fill", palette: report.blocked > 0 ? .coral : .slate,
+                   tint: report.blocked > 0 ? Theme.denied : Theme.textPrimary),
+        ]
+        if report.fellBack > 0 {
+            figures.append(Figure(title: "Fell back", value: report.fellBack.formatted(), symbol: "arrow.uturn.backward", palette: .amber,
+                                  tint: Theme.warning, help: "Sent to the network’s own servers because the chosen ones didn’t answer"))
+        }
+        return figures
+    }
+}
+
+/// One server's figures: what it is, its status, how often it answered and how fast, and its last lookup; while it's
+/// failing, why. Its tip holds the rest: how often a lookup found its connection open, and its connection as last made.
 struct DNSServerCard: View {
     let title: String
+    /// Which choice it is, and who runs it where: "First choice · Quad9 Foundation · Switzerland".
     let subtitle: String?
-    let badge: String?
-    let transport: String
+    /// More about it, for its tip: keys pinned, signing in.
+    let notes: [String]
     let encrypted: Bool
     let health: DNSServerHealth
+    @Environment(\.isOnBackdrop) private var isOnBackdrop
 
     /// One of the chosen servers.
     init(chosen server: DNSStatusReport.Server, choice: Int, entry: DNSCatalogEntry?) {
         title = server.server.title
+        subtitle = ([choice == 0 ? "First choice" : "Second choice"] + (entry.map { ["\($0.operator) · \($0.jurisdiction.name)"] } ?? []))
+            .joined(separator: " · ")
         var notes: [String] = []
-        if let entry { notes.append("\(entry.operator) · \(entry.jurisdiction.name)") }
         if !server.server.pins.isEmpty { notes.append(server.server.pins.count == 1 ? "1 key pinned" : "\(server.server.pins.count) keys pinned") }
         if server.server.signsIn { notes.append("Signs in as \(server.server.username ?? "")") }
-        subtitle = notes.isEmpty ? nil : notes.joined(separator: " · ")
-        badge = choice == 0 ? "First choice" : "Second choice"
-        transport = server.server.transport.title
+        self.notes = notes
         encrypted = server.server.transport.isEncrypted
         health = server.health
     }
@@ -98,8 +161,7 @@ struct DNSServerCard: View {
     init(plain server: DNSStatusReport.PlainServer) {
         title = server.title
         subtitle = nil
-        badge = nil
-        transport = "Unencrypted DNS"
+        notes = []
         encrypted = false
         health = server.health
     }
@@ -109,69 +171,113 @@ struct DNSServerCard: View {
         TimelineView(.periodic(from: .now, by: 1)) { context in card(now: context.date) }
     }
 
+    private var primary: Color { isOnBackdrop ? Theme.onBackdrop : Theme.textPrimary }
+    private var secondary: Color { isOnBackdrop ? Theme.onBackdropSecondary : Theme.textSecondary }
+
     private func card(now: Date) -> some View {
         let status = health.status(at: now)
-        return VStack(alignment: .leading, spacing: 5) {
-            HStack(spacing: 6) {
-                Image(systemName: encrypted ? "lock.fill" : "lock.open")
-                    .font(.system(size: 11))
-                    .foregroundStyle(encrypted ? Theme.allowed : Theme.warning)
-                    .accessibilityLabel(encrypted ? "Encrypted" : "Unencrypted")
-                Text(title).font(.gd(12.5, .semibold)).foregroundStyle(Theme.textPrimary).lineLimit(1).truncationMode(.middle)
+        let failing = health.consecutiveFailures > 0
+        return VStack(alignment: .leading, spacing: isOnBackdrop ? 10 : 5) {
+            HStack(spacing: 8) {
+                lock
+                VStack(alignment: .leading, spacing: 1) {
+                    Text(title)
+                        .font(isOnBackdrop ? .system(size: 14, weight: .semibold, design: .rounded) : .gd(12.5, .semibold))
+                        .foregroundStyle(primary).lineLimit(1).truncationMode(.middle)
+                    if let subtitle {
+                        Text(subtitle).font(.gd(11)).foregroundStyle(secondary).lineLimit(1).truncationMode(.tail)
+                    }
+                }
+                .layoutPriority(1)
                 Spacer(minLength: 4)
-                if let badge { Text(badge).font(.gd(10.5)).foregroundStyle(Theme.textTertiary).lineLimit(1) }
-                HStack(spacing: 4) {
-                    ColorDot(color: DNSText.color(status), size: 7)
-                    Text(status.title).font(.gd(10.5, .medium)).foregroundStyle(Theme.textSecondary).lineLimit(1)
-                }
-                .accessibilityElement(children: .combine)
+                light(status)
+                    .fixedSize()
             }
-            if let subtitle {
-                Text(subtitle).font(.gd(11)).foregroundStyle(Theme.textSecondary).lineLimit(1).truncationMode(.tail).help(subtitle)
+            HStack(alignment: .firstTextBaseline, spacing: 18) {
+                figure("Answered", DNSText.percent(health.successRate))
+                figure("Average", DNSText.milliseconds(health.averageMilliseconds))
+                figure("Last lookup", DNSText.ago(health.lastLookupAt, now: now))
+                if failing { figure("Failed in a row", health.consecutiveFailures.formatted()) }
+                Spacer(minLength: 0)
             }
-            Grid(alignment: .leading, horizontalSpacing: 8, verticalSpacing: 2) {
-                GridRow {
-                    figure("Protocol", transport)
-                    figure("Answered", health.lookups == 0 ? "–" : "\(DNSText.percent(health.successRate)) of \(health.lookups.formatted())",
-                           tint: (health.successRate ?? 1) < 0.9 ? Theme.warning : Theme.textPrimary)
+            if failing, let failure = health.lastFailure {
+                HStack(alignment: .firstTextBaseline, spacing: 6) {
+                    Image(systemName: "exclamationmark.triangle.fill")
+                        .font(.system(size: 10))
+                        .foregroundStyle(isOnBackdrop ? Theme.onBackdropCaution : Theme.warning)
+                        .accessibilityHidden(true)
+                    Text(failure).font(.gd(11)).foregroundStyle(primary).lineLimit(2).truncationMode(.tail)
+                        .fixedSize(horizontal: false, vertical: true)
                 }
-                GridRow {
-                    figure("Average", DNSText.milliseconds(health.averageMilliseconds))
-                    figure("Last lookup", DNSText.ago(health.lastLookupAt, now: now))
-                }
-                GridRow {
-                    figure("Reused", DNSText.percent(health.reuseRate))
-                        .help("Lookups sent on a connection already open, of all sent to it")
-                    figure("Failed in a row", health.consecutiveFailures.formatted(),
-                           tint: health.consecutiveFailures > 0 ? Theme.warning : Theme.textPrimary)
-                }
-            }
-            if let failure = health.lastFailure, let at = health.lastFailureAt {
-                Text("Last failed \(DNSText.ago(at, now: now)): \(failure)")
-                    .font(.gd(11)).foregroundStyle(health.consecutiveFailures > 0 ? Theme.warning : Theme.textTertiary)
-                    .lineLimit(2).truncationMode(.tail).fixedSize(horizontal: false, vertical: true)
-                    .help("\(at.formatted(date: .abbreviated, time: .standard)): \(failure)")
-            }
-            if let connection = health.connection {
-                Text(Self.describe(connection, now: now))
-                    .font(.gd(11)).foregroundStyle(Theme.textTertiary).lineLimit(2).truncationMode(.middle)
-                    .fixedSize(horizontal: false, vertical: true)
-                    .textSelection(.enabled)
-                    .help(Self.describe(connection, long: true))
             }
         }
-        .padding(10)
+        .padding(isOnBackdrop ? 14 : 10)
         .frame(maxWidth: .infinity, alignment: .leading)
-        .glassCard(cornerRadius: 8)
-        // A server that's failing or set aside says so around its card.
-        .overlay(RoundedRectangle(cornerRadius: 8, style: .continuous)
-            .strokeBorder(status == .setAside ? Theme.danger : status == .failing ? Theme.warning : .clear))
+        .modifier(DNSCardGround(onBackdrop: isOnBackdrop, outline: outline(status)))
+        .help(help(now: now))
         .accessibilityElement(children: .combine)
     }
 
-    @ViewBuilder private func figure(_ label: String, _ value: String, tint: Color = Theme.textPrimary) -> some View {
-        Text(label).font(.gd(11)).foregroundStyle(Theme.textSecondary).lineLimit(1)
-        Text(value).font(.gd(11).monospacedDigit()).foregroundStyle(tint).lineLimit(1).truncationMode(.tail)
+    /// The lock: a tile on a backdrop, a symbol on a panel. Said, as it's only a picture.
+    @ViewBuilder private var lock: some View {
+        let symbol = encrypted ? "lock.fill" : "lock.open.fill"
+        let spoken = encrypted ? "Encrypted" : "Unencrypted"
+        if isOnBackdrop {
+            Color.clear.frame(width: 28, height: 28)
+                .overlay { IconTile(symbol: symbol, palette: encrypted ? .green : .amber, size: 28) }
+                .accessibilityElement()
+                .accessibilityLabel(spoken)
+        } else {
+            Image(systemName: symbol)
+                .font(.system(size: 11))
+                .foregroundStyle(encrypted ? Theme.allowed : Theme.warning)
+                .accessibilityLabel(spoken)
+        }
+    }
+
+    @ViewBuilder private func light(_ status: DNSServerStatus) -> some View {
+        if isOnBackdrop {
+            StatusCapsule(title: status.title, color: DNSBackdropLight.color(status))
+        } else {
+            HStack(spacing: 4) {
+                ColorDot(color: DNSText.color(status), size: 7)
+                Text(status.title).font(.gd(10.5, .medium)).foregroundStyle(Theme.textSecondary).lineLimit(1)
+            }
+            .accessibilityElement(children: .combine)
+        }
+    }
+
+    private func figure(_ label: String, _ value: String) -> some View {
+        VStack(alignment: .leading, spacing: 1) {
+            Text(value)
+                .font(isOnBackdrop ? .system(size: 15, weight: .semibold, design: .rounded).monospacedDigit() : .gd(12, .semibold).monospacedDigit())
+                .foregroundStyle(primary)
+                .lineLimit(1)
+            Text(label).font(.gd(10.5)).foregroundStyle(secondary).lineLimit(1)
+        }
+        .accessibilityElement(children: .combine)
+    }
+
+    /// A server that's failing or set aside says so around its card (3:1 or better on a backdrop).
+    private func outline(_ status: DNSServerStatus) -> Color? {
+        switch status {
+        case .setAside: isOnBackdrop ? Theme.onBackdropAlarm : Theme.danger
+        case .failing: isOnBackdrop ? Theme.onBackdropCaution : Theme.warning
+        default: nil
+        }
+    }
+
+    /// The rest, for its tip: what's noted about it, how often it reused its connection, its last failure, and the
+    /// connection.
+    private func help(now: Date) -> String {
+        var lines = notes
+        if health.lookups > 0 { lines.append("Answered \(DNSText.percent(health.successRate)) of \(health.lookups.formatted()) lookups") }
+        if let reuse = health.reuseRate { lines.append("Sent on a connection already open: \(DNSText.percent(reuse))") }
+        if let failure = health.lastFailure, let at = health.lastFailureAt {
+            lines.append("Last failed \(at.formatted(date: .abbreviated, time: .standard)): \(failure)")
+        }
+        if let connection = health.connection { lines.append(Self.describe(connection, long: true, now: now)) }
+        return lines.joined(separator: "\n")
     }
 
     /// "192.168.1.20:52114 → 9.9.9.9:443 · HTTP/2 · TLS 1.3 · connected 2 min ago"
@@ -189,5 +295,27 @@ struct DNSServerCard: View {
             parts.append(long ? "connected \(at.formatted(date: .abbreviated, time: .standard))" : "connected \(DNSText.ago(at, now: now))")
         }
         return parts.joined(separator: " · ")
+    }
+}
+
+/// A server card's ground: a translucent card on a backdrop, glass on a panel, ringed in its status's colour while it
+/// fails or is set aside.
+private struct DNSCardGround: ViewModifier {
+    let onBackdrop: Bool
+    let outline: Color?
+
+    func body(content: Content) -> some View {
+        let radius: CGFloat = onBackdrop ? 18 : 8
+        let shape = RoundedRectangle(cornerRadius: radius, style: .continuous)
+        Group {
+            if onBackdrop {
+                content.backdropCard(radius: radius)
+            } else {
+                content.glassCard(cornerRadius: radius)
+            }
+        }
+        .overlay {
+            if let outline { shape.strokeBorder(outline, lineWidth: onBackdrop ? 1.5 : 1) }
+        }
     }
 }

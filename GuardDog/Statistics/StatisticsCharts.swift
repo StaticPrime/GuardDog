@@ -3,16 +3,24 @@ import Charts
 import GuardDogKit
 import SwiftUI
 
-/// The Statistics' chart colors. Sent and received are the Monitor's own orange and blue; allowed and denied are fills a
-/// little lighter than the words' green and red, which people who see red and green alike still tell apart, in light
-/// and in dark. Words next to the bars keep the text colors.
+/// The Statistics' chart colors, on a card on the connections' deep blue backdrop. Pictures only, each 3:1 or better
+/// against the lightest such a card gets (#4C658A, where the backdrop's orange light falls near its top): sent in
+/// GuardDog's orange (3.3:1) and received in the shield's blue (3.3:1); allowed in a pale green (4.7:1) and denied in a
+/// coral (3.1:1), which people who see red and green alike still tell apart (OKLab ΔE 9.9 for them, 20.7 for everyone
+/// else); the ports, which count rather than tell apart, in a grey (3.8:1). Words beside the bars stay white.
 enum StatisticsPalette {
-    static let sent = Theme.sent
-    static let received = Theme.received
-    static let allowed = Theme.dynamic(light: 0x33A055, dark: 0x62B077)
-    static let denied = Theme.dynamic(light: 0xBC201E, dark: 0xCC3F36)
-    /// Bars that count rather than tell apart (the ports).
-    static let count = Theme.dynamic(light: 0x8A9199, dark: 0x7D848C)
+    static let sent = Theme.hex(0xFFAE63)
+    static let received = Theme.hex(0x86C8FF)
+    static let allowed = Theme.hex(0xC2F2AA)
+    static let denied = Theme.hex(0xFFA4A0)
+    static let count = Theme.hex(0xC8CED6)
+    /// The lines behind the bars, and the line at zero: faint, as they only help the eye along.
+    static let grid = Color.white.opacity(0.1)
+    static let zero = Color.white.opacity(0.35)
+    /// Under the pointer: a bar's time, a row of the busiest.
+    static let hover = Color.white.opacity(0.08)
+    /// What a bar's figures float on: a deep navy, so their white words read at 16:1 or better (13:1 at 0.88).
+    static let tooltip = Theme.hex(0x0B1A33, 0.96)
 }
 
 /// What a chart over time shows.
@@ -42,7 +50,7 @@ struct TimeBarsChart: View {
         Chart {
             if let hovered {
                 RectangleMark(xStart: .value("Start", hovered.interval.start), xEnd: .value("End", hovered.interval.end))
-                    .foregroundStyle(Theme.hover)
+                    .foregroundStyle(StatisticsPalette.hover)
             }
             if measure == .traffic {
                 ForEach(bars) { bar in
@@ -61,7 +69,7 @@ struct TimeBarsChart: View {
                     }
                 }
                 RuleMark(y: .value("Data", 0.0))
-                    .foregroundStyle(Theme.textTertiary.opacity(0.5))
+                    .foregroundStyle(StatisticsPalette.zero)
                     .lineStyle(StrokeStyle(lineWidth: 1))
             } else {
                 ForEach(bars) { bar in
@@ -90,12 +98,12 @@ struct TimeBarsChart: View {
                 AxisValueLabel {
                     if let date = value.as(Date.self) { Text(StatisticsText.axisLabel(date, range: range)).font(.gd(10)) }
                 }
-                .foregroundStyle(Theme.textTertiary)
+                .foregroundStyle(Theme.onBackdropSecondary)
             }
         }
         .chartYAxis {
             AxisMarks(position: .leading, values: yTicks) { value in
-                AxisGridLine(stroke: StrokeStyle(lineWidth: 0.5)).foregroundStyle(Theme.divider)
+                AxisGridLine(stroke: StrokeStyle(lineWidth: 0.5)).foregroundStyle(StatisticsPalette.grid)
                 AxisValueLabel {
                     if let number = value.as(Double.self) {
                         Text(measure == .traffic ? ChartText.bytes(UInt64(abs(number).rounded())) : Int(number.rounded()).formatted())
@@ -103,7 +111,7 @@ struct TimeBarsChart: View {
                             .frame(width: StatisticsText.valueLabelWidth, alignment: .trailing)
                     }
                 }
-                .foregroundStyle(Theme.textTertiary)
+                .foregroundStyle(Theme.onBackdropSecondary)
             }
         }
         .chartOverlay { proxy in
@@ -210,7 +218,7 @@ struct HoursOfDayChart: View {
         Chart {
             if let hovered {
                 RectangleMark(xStart: .value("Hour", Double(hovered.hour)), xEnd: .value("Hour", Double(hovered.hour + 1)))
-                    .foregroundStyle(Theme.hover)
+                    .foregroundStyle(StatisticsPalette.hover)
             }
             ForEach(hours) { hour in
                 if hour.sent > 0 {
@@ -227,7 +235,7 @@ struct HoursOfDayChart: View {
                 }
             }
             RuleMark(y: .value("Data", 0.0))
-                .foregroundStyle(Theme.textTertiary.opacity(0.5))
+                .foregroundStyle(StatisticsPalette.zero)
                 .lineStyle(StrokeStyle(lineWidth: 1))
         }
         .chartXScale(domain: 0.0...24.0)
@@ -237,12 +245,12 @@ struct HoursOfDayChart: View {
                 AxisValueLabel {
                     if let hour = value.as(Double.self) { Text(StatisticsText.hourLabel(Int(hour))).font(.gd(10)) }
                 }
-                .foregroundStyle(Theme.textTertiary)
+                .foregroundStyle(Theme.onBackdropSecondary)
             }
         }
         .chartYAxis {
             AxisMarks(position: .leading, values: StatisticsText.ticks(in: yDomain, count: 3)) { value in
-                AxisGridLine(stroke: StrokeStyle(lineWidth: 0.5)).foregroundStyle(Theme.divider)
+                AxisGridLine(stroke: StrokeStyle(lineWidth: 0.5)).foregroundStyle(StatisticsPalette.grid)
                 AxisValueLabel {
                     if let number = value.as(Double.self) {
                         Text(ChartText.bytes(UInt64(abs(number).rounded())))
@@ -250,7 +258,7 @@ struct HoursOfDayChart: View {
                             .frame(width: StatisticsText.valueLabelWidth, alignment: .trailing)
                     }
                 }
-                .foregroundStyle(Theme.textTertiary)
+                .foregroundStyle(Theme.onBackdropSecondary)
             }
         }
         .chartOverlay { proxy in
@@ -311,7 +319,7 @@ struct HoursOfDayChart: View {
 
 // MARK: - Hovering
 
-/// A bar's figures, beside it: the time, then each part with its color and its value.
+/// A bar's figures, beside it: the time, then each part with its color and its value, in white on deep navy.
 struct ChartTooltip: View {
     struct Line: Identifiable {
         var color: Color?
@@ -325,27 +333,31 @@ struct ChartTooltip: View {
     var footnote: String?
 
     var body: some View {
+        let shape = RoundedRectangle(cornerRadius: 9, style: .continuous)
         VStack(alignment: .leading, spacing: 3) {
-            Text(title).font(.gd(11, .medium)).foregroundStyle(Theme.textSecondary)
+            Text(title).font(.gd(11, .semibold)).foregroundStyle(Theme.onBackdrop)
             ForEach(lines) { line in
                 HStack(spacing: 6) {
                     if let color = line.color {
                         RoundedRectangle(cornerRadius: 2, style: .continuous).fill(color).frame(width: 8, height: 8)
                     }
-                    Text(line.label).font(.gd(11)).foregroundStyle(Theme.textSecondary)
+                    Text(line.label).font(.gd(11)).foregroundStyle(Theme.onBackdropSecondary)
                     Spacer(minLength: 14)
-                    Text(line.value).font(.gd(11.5, .semibold)).foregroundStyle(Theme.textPrimary).monospacedDigit()
+                    Text(line.value).font(.gd(11.5, .semibold)).foregroundStyle(Theme.onBackdrop).monospacedDigit()
                 }
             }
             if let footnote {
-                Text(footnote).font(.gd(10.5)).foregroundStyle(Theme.textTertiary).monospacedDigit()
+                Text(footnote).font(.gd(10.5)).foregroundStyle(Theme.onBackdropSecondary).monospacedDigit()
             }
         }
-        .padding(.horizontal, 9)
-        .padding(.vertical, 7)
+        .padding(.horizontal, 10)
+        .padding(.vertical, 8)
         .frame(minWidth: 150, alignment: .leading)
-        .glassPane(in: RoundedRectangle(cornerRadius: 7, style: .continuous))
-        .shadow(color: .black.opacity(0.14), radius: 5, y: 2)
+        .background {
+            shape.fill(StatisticsPalette.tooltip)
+            shape.strokeBorder(.white.opacity(0.18))
+        }
+        .shadow(color: .black.opacity(0.3), radius: 8, y: 3)
     }
 }
 

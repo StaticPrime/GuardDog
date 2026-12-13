@@ -1,33 +1,35 @@
 import GuardDogKit
 import SwiftUI
 
-/// The Monitor's Statistics layout: for a time range ending now (the last hour to the last 12 months, as far back as
-/// Settings keeps the history), the totals, the traffic and the connections over time, the hours of the day the Mac is
-/// busiest, and the busiest apps, domains, countries, towns and ports. It follows the app the Monitor is focused on and
-/// the search. A click on an app shows its connections in Details; on a country or a town, its places on the map.
+/// The Monitor's Statistics layout, on the connections' backdrop: for a time range ending now (the last hour to the
+/// last 12 months, as far back as Settings keeps the history), the totals, the traffic and the connections over time,
+/// the hours of the day the Mac is busiest, and the busiest apps, domains, countries, towns and ports. It follows the
+/// app the Monitor is focused on and the search. A click on an app shows its connections in Details; on a country or a
+/// town, its places on the map.
 struct StatisticsView: View {
     let app: AppModel
 
     var body: some View {
         StatisticsDashboard(model: app.statistics)
+            .onBackdrop()
     }
 }
 
-/// The range above, then the figures and the cards in a scrolling grid: two cards to a row when there's room, else one.
+/// The range above, then the figures and the cards in a scrolling column: two cards to a row when there's room, else
+/// one. A card with nothing to list isn't shown.
 private struct StatisticsDashboard: View {
     @Bindable var model: StatisticsModel
     @State private var width: CGFloat = 900
 
     var body: some View {
-        VStack(spacing: 0) {
+        VStack(alignment: .leading, spacing: 14) {
             StatisticsBar(model: model, width: width)
             if let problem = model.problem {
                 NoticeLine(text: "The history couldn’t be read: \(problem)")
             }
             content
         }
-        .frame(maxWidth: .infinity, maxHeight: .infinity)
-        .background(Theme.canvasWash)
+        .frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .topLeading)
         .onGeometryChange(for: CGFloat.self) { $0.size.width } action: { width = $0 }
     }
 
@@ -40,8 +42,9 @@ private struct StatisticsDashboard: View {
                 ScrollViewReader { reader in
                     ScrollView {
                         cards(statistics)
-                            .padding(16)
+                            .padding(.bottom, 14)
                     }
+                    .scrollIndicators(.automatic)
                     #if DEBUG
                     // `-GDStatisticsScroll apps|domains|countries|places|ports|hours|connections`: a snapshot of the cards
                     // further down.
@@ -74,13 +77,13 @@ private struct StatisticsDashboard: View {
 
     private func cards(_ statistics: TrafficStatistics) -> some View {
         let lists = listCards(statistics)
-        return VStack(alignment: .leading, spacing: 12) {
-            FigureTiles(figures: statistics.figures, columns: width >= 980 ? 8 : width >= 470 ? 4 : 2)
+        return VStack(alignment: .leading, spacing: 14) {
+            FigureRow(cards: figures(statistics.figures), width: width)
             TrafficCard(statistics: statistics).id("traffic")
             ConnectionsCard(statistics: statistics).id("connections")
             if isWide {
                 ForEach(Array(stride(from: 0, to: lists.count, by: 2)), id: \.self) { index in
-                    HStack(alignment: .top, spacing: 12) {
+                    HStack(alignment: .top, spacing: 14) {
                         lists[index]
                         if index + 1 < lists.count {
                             lists[index + 1]
@@ -97,78 +100,49 @@ private struct StatisticsDashboard: View {
         }
     }
 
-    private func listCards(_ statistics: TrafficStatistics) -> [AnyView] {
-        var cards = [
-            AnyView(TopAppsCard(model: model, statistics: statistics).id("apps")),
-            AnyView(TopDomainsCard(statistics: statistics).id("domains")),
-            AnyView(TopCountriesCard(model: model, statistics: statistics).id("countries")),
-            AnyView(TopPlacesCard(model: model, statistics: statistics).id("places")),
-            AnyView(TopServicesCard(statistics: statistics).id("ports")),
+    /// The totals: data sent and received, and the connections and those denied.
+    private func figures(_ figures: TrafficStatistics.Figures) -> [FigureCard] {
+        [
+            FigureCard(title: "Sent", value: ByteText.string(figures.sent), symbol: "arrow.up", palette: .orange),
+            FigureCard(title: "Received", value: ByteText.string(figures.received), symbol: "arrow.down", palette: .blue),
+            FigureCard(title: figures.connections == 1 ? "Connection" : "Connections", value: figures.connections.formatted(),
+                       symbol: "point.3.connected.trianglepath.dotted", palette: .violet),
+            FigureCard(title: "Denied", value: figures.denied.formatted(), symbol: "hand.raised.fill",
+                       palette: figures.denied > 0 ? .coral : .slate),
         ]
-        if statistics.span.showsHoursOfDay { cards.append(AnyView(HoursCard(statistics: statistics).id("hours"))) }
+    }
+
+    /// The busiest, each on a card of its own, leaving out what has nothing to list.
+    private func listCards(_ statistics: TrafficStatistics) -> [AnyView] {
+        var cards: [AnyView] = []
+        if !statistics.apps.top.isEmpty { cards.append(AnyView(TopAppsCard(model: model, statistics: statistics).id("apps"))) }
+        if !statistics.domains.top.isEmpty { cards.append(AnyView(TopDomainsCard(statistics: statistics).id("domains"))) }
+        if !statistics.countries.top.isEmpty { cards.append(AnyView(TopCountriesCard(model: model, statistics: statistics).id("countries"))) }
+        if !statistics.places.top.isEmpty { cards.append(AnyView(TopPlacesCard(model: model, statistics: statistics).id("places"))) }
+        if !statistics.services.top.isEmpty { cards.append(AnyView(TopServicesCard(statistics: statistics).id("ports"))) }
+        if statistics.span.showsHoursOfDay, statistics.busiestHour != nil {
+            cards.append(AnyView(HoursCard(statistics: statistics).id("hours")))
+        }
         return cards
     }
 }
 
-/// The time range, and when it started.
+/// The time range, as frosted segments, and whether another is on its way. When it started is in the range's tip.
 private struct StatisticsBar: View {
     @Bindable var model: StatisticsModel
     let width: CGFloat
 
     var body: some View {
         HStack(spacing: 10) {
-            picker
-            Spacer(minLength: 8)
+            FrostedPicker(label: "Time range", selection: $model.range,
+                          choices: model.ranges.map { .init(value: $0, title: $0.title, short: $0.shortTitle) },
+                          short: width < 600)
+                .help(model.statistics.map { "How far back the statistics look: " + StatisticsText.since($0.span).lowercasedFirst }
+                    ?? "How far back the statistics look")
             if model.isChanging {
                 ProgressView().controlSize(.small).accessibilityLabel("Loading")
             }
-            if let span = model.statistics?.span, width >= 420 {
-                Text(StatisticsText.since(span))
-                    .font(.gd(11.5))
-                    .foregroundStyle(Theme.textSecondary)
-                    .monospacedDigit()
-                    .lineLimit(1)
-            }
-        }
-        .padding(.horizontal, 14)
-        .frame(height: 38)
-        .background(Theme.barWash)
-        .overlay(alignment: .bottom) { Rectangle().fill(Theme.divider).frame(height: 1) }
-    }
-
-    /// Segments while they fit, else a menu.
-    @ViewBuilder
-    private var picker: some View {
-        let picker = Picker("Time range", selection: $model.range) {
-            ForEach(model.ranges, id: \.self) { range in
-                Text(width >= 640 ? range.title : range.shortTitle).tag(range)
-            }
-        }
-        .labelsHidden()
-        .help("How far back the statistics look")
-        if width >= 380 {
-            picker.pickerStyle(.segmented).fixedSize()
-        } else {
-            picker.pickerStyle(.menu).fixedSize()
-        }
-    }
-}
-
-/// The totals: data sent and received, connections and those denied, and how many apps, hosts, countries and towns.
-private struct FigureTiles: View {
-    let figures: TrafficStatistics.Figures
-    let columns: Int
-
-    var body: some View {
-        LazyVGrid(columns: Array(repeating: GridItem(.flexible(), spacing: 8), count: columns), spacing: 8) {
-            StatTile(title: "Sent", value: ByteText.string(figures.sent), tint: Theme.accentText)
-            StatTile(title: "Received", value: ByteText.string(figures.received), tint: Theme.shieldText)
-            StatTile(title: figures.connections == 1 ? "Connection" : "Connections", value: figures.connections.formatted(), tint: Theme.textPrimary)
-            StatTile(title: "Denied", value: figures.denied.formatted(), tint: figures.denied > 0 ? Theme.denied : Theme.textPrimary)
-            StatTile(title: figures.apps == 1 ? "App" : "Apps", value: figures.apps.formatted(), tint: Theme.textPrimary)
-            StatTile(title: figures.hosts == 1 ? "Host" : "Hosts", value: figures.hosts.formatted(), tint: Theme.textPrimary)
-            StatTile(title: figures.countries == 1 ? "Country" : "Countries", value: figures.countries.formatted(), tint: Theme.textPrimary)
-            StatTile(title: figures.places == 1 ? "Town or city" : "Towns and cities", value: figures.places.formatted(), tint: Theme.textPrimary)
+            Spacer(minLength: 0)
         }
     }
 }
@@ -178,20 +152,14 @@ private struct TrafficCard: View {
     let statistics: TrafficStatistics
 
     var body: some View {
-        StatisticsCard(title: "Traffic", subtitle: subtitle) {
+        StatisticsCard(title: "Traffic") {
             StatisticsLegend(entries: [
-                .init(color: StatisticsPalette.sent, title: "Sent", value: ByteText.string(statistics.figures.sent)),
-                .init(color: StatisticsPalette.received, title: "Received", value: ByteText.string(statistics.figures.received)),
+                .init(color: StatisticsPalette.sent, title: "Sent"),
+                .init(color: StatisticsPalette.received, title: "Received"),
             ])
         } content: {
             TimeBarsChart(statistics: statistics, measure: .traffic, height: 170)
         }
-    }
-
-    private var subtitle: String {
-        guard let busiest = statistics.busiestBar else { return "Nothing was sent or received." }
-        return "Busiest: " + StatisticsText.barTitle(busiest.interval, range: statistics.span.range, now: statistics.span.now)
-            + ", " + ByteText.string(busiest.counts.sent + busiest.counts.received)
     }
 }
 
@@ -200,23 +168,14 @@ private struct ConnectionsCard: View {
     let statistics: TrafficStatistics
 
     var body: some View {
-        let figures = statistics.figures
-        StatisticsCard(title: "Connections", subtitle: subtitle) {
+        StatisticsCard(title: "Connections") {
             StatisticsLegend(entries: [
-                .init(color: StatisticsPalette.allowed, title: "Allowed", value: max(0, figures.connections - figures.denied).formatted()),
-                .init(color: StatisticsPalette.denied, title: "Denied", value: figures.denied.formatted()),
+                .init(color: StatisticsPalette.allowed, title: "Allowed"),
+                .init(color: StatisticsPalette.denied, title: "Denied"),
             ])
         } content: {
             TimeBarsChart(statistics: statistics, measure: .connections, height: 130)
         }
-    }
-
-    private var subtitle: String {
-        let figures = statistics.figures
-        guard figures.connections > 0 else { return "None were made." }
-        guard figures.denied > 0 else { return "None were denied." }
-        let share = Double(figures.denied) / Double(figures.connections)
-        return "\(share.formatted(.percent.precision(.fractionLength(0...1)))) were denied."
     }
 }
 
@@ -225,13 +184,17 @@ private struct HoursCard: View {
     let statistics: TrafficStatistics
 
     var body: some View {
-        StatisticsCard(title: "Busiest Hours", subtitle: subtitle) {
+        StatisticsCard(title: "Busiest Hours") {
+            StatisticsCaption(text: "An average day")
+        } content: {
             HoursOfDayChart(statistics: statistics, height: 140)
         }
     }
+}
 
-    private var subtitle: String {
-        guard let busiest = statistics.busiestHour else { return "No traffic." }
-        return "An average day with traffic. Busiest \(StatisticsText.hourTitle(busiest.hour))."
+extension String {
+    /// The string with its first letter small: "since 14:48".
+    nonisolated var lowercasedFirst: String {
+        prefix(1).lowercased() + dropFirst()
     }
 }

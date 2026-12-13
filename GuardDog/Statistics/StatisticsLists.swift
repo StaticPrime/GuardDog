@@ -1,53 +1,53 @@
 import GuardDogKit
 import SwiftUI
 
-/// A card of the Statistics: a title (with a few words beside it, such as a legend), then what it shows.
+/// A card of the Statistics, on the backdrop: a title (with a few words or a legend beside it), then what it shows.
+/// White words: 5.8:1 or better on a card on the connections' backdrop.
 struct StatisticsCard<Accessory: View, Content: View>: View {
     let title: String
-    var subtitle: String?
     @ViewBuilder var accessory: Accessory
     @ViewBuilder var content: Content
 
     var body: some View {
-        VStack(alignment: .leading, spacing: 10) {
+        VStack(alignment: .leading, spacing: 12) {
             HStack(alignment: .firstTextBaseline, spacing: 8) {
-                VStack(alignment: .leading, spacing: 2) {
-                    Text(title)
-                        .font(.gd(13, .semibold))
-                        .foregroundStyle(Theme.textPrimary)
-                        .accessibilityAddTraits(.isHeader)
-                    if let subtitle {
-                        Text(subtitle)
-                            .font(.gd(11))
-                            .foregroundStyle(Theme.textSecondary)
-                            .fixedSize(horizontal: false, vertical: true)
-                    }
-                }
+                Text(title)
+                    .font(.headline)
+                    .foregroundStyle(Theme.onBackdrop)
+                    .accessibilityAddTraits(.isHeader)
                 Spacer(minLength: 8)
                 accessory
             }
             content
         }
-        .padding(14)
+        .padding(18)
         .frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .topLeading)
-        .glassCard(cornerRadius: 10)
+        .backdropCard(radius: 20)
         .accessibilityElement(children: .contain)
         .accessibilityLabel(title)
     }
 }
 
 extension StatisticsCard where Accessory == EmptyView {
-    init(title: String, subtitle: String? = nil, @ViewBuilder content: () -> Content) {
-        self.init(title: title, subtitle: subtitle, accessory: { EmptyView() }, content: content)
+    init(title: String, @ViewBuilder content: () -> Content) {
+        self.init(title: title, accessory: { EmptyView() }, content: content)
     }
 }
 
-/// What a chart's colors stand for, with each one's figure: "■ Sent 1.2 MB  ■ Received 30 MB".
+/// A few quiet words beside a card's title, such as what its numbers count (4.9:1 or better on the card).
+struct StatisticsCaption: View {
+    let text: String
+
+    var body: some View {
+        Text(text).font(.gd(11.5)).foregroundStyle(Theme.onBackdropSecondary).lineLimit(1)
+    }
+}
+
+/// What a chart's colors stand for: "■ Sent  ■ Received". The words are white; the swatch beside each says which.
 struct StatisticsLegend: View {
     struct Entry: Identifiable {
         var color: Color
         var title: String
-        var value: String
         var id: String { title }
     }
 
@@ -58,10 +58,9 @@ struct StatisticsLegend: View {
             ForEach(entries) { entry in
                 HStack(spacing: 5) {
                     RoundedRectangle(cornerRadius: 2, style: .continuous).fill(entry.color).frame(width: 9, height: 9)
-                    Text(entry.title).font(.gd(11)).foregroundStyle(Theme.textSecondary)
-                    Text(entry.value).font(.gd(11, .semibold)).foregroundStyle(Theme.textPrimary).monospacedDigit()
+                        .accessibilityHidden(true)
+                    Text(entry.title).font(.gd(11.5)).foregroundStyle(Theme.onBackdropSecondary)
                 }
-                .accessibilityElement(children: .combine)
             }
         }
         .lineLimit(1)
@@ -115,32 +114,33 @@ struct RankedRow: View {
     }
 
     private var row: some View {
-        HStack(spacing: 8) {
+        HStack(spacing: 9) {
             switch symbol {
             case .blank: EmptyView()
             case let .app(identity):
-                Image(nsImage: AppIcons.icon(for: identity)).resizable().frame(width: 16, height: 16).accessibilityHidden(true)
+                Image(nsImage: AppIcons.icon(for: identity)).resizable().frame(width: 18, height: 18).accessibilityHidden(true)
             case let .flag(code):
-                Text(Countries.flag(code)).font(.system(size: 13)).frame(width: 18).accessibilityHidden(true)
+                Text(Countries.flag(code)).font(.system(size: 14)).frame(width: 18).accessibilityHidden(true)
             case let .symbol(name):
-                Image(systemName: name).font(.system(size: 12)).foregroundStyle(Theme.icon).frame(width: 16).accessibilityHidden(true)
+                Image(systemName: name).font(.system(size: 12, weight: .semibold)).foregroundStyle(Theme.onBackdropSecondary).frame(width: 18)
+                    .accessibilityHidden(true)
             }
-            VStack(alignment: .leading, spacing: 4) {
+            VStack(alignment: .leading, spacing: 5) {
                 HStack(alignment: .firstTextBaseline, spacing: 6) {
-                    Text(title).font(.gd(12)).foregroundStyle(Theme.textPrimary).lineLimit(1).truncationMode(.middle)
+                    Text(title).font(.gd(12.5, .medium)).foregroundStyle(Theme.onBackdrop).lineLimit(1).truncationMode(.middle)
                     if let detail {
-                        Text(detail).font(.gd(11)).foregroundStyle(Theme.textTertiary).lineLimit(1)
+                        Text(detail).font(.gd(11)).foregroundStyle(Theme.onBackdropSecondary).lineLimit(1)
                     }
                     Spacer(minLength: 6)
-                    Text(ChartText.bytes(tally.total)).font(.gd(11.5)).foregroundStyle(Theme.textSecondary).monospacedDigit()
+                    Text(ChartText.bytes(tally.total)).font(.gd(11.5)).foregroundStyle(Theme.onBackdropSecondary).monospacedDigit()
                 }
                 ShareBar(parts: [(tally.sent, StatisticsPalette.sent), (tally.received, StatisticsPalette.received)], largest: Double(largest))
             }
         }
-        .padding(.horizontal, 6)
-        .padding(.vertical, 4)
+        .padding(.horizontal, 8)
+        .padding(.vertical, 5)
         .contentShape(Rectangle())
-        .background(RoundedRectangle(cornerRadius: 6, style: .continuous).fill(isHovered ? Theme.hover : .clear))
+        .background(RoundedRectangle(cornerRadius: 8, style: .continuous).fill(isHovered ? StatisticsPalette.hover : .clear))
     }
 
     private var value: String {
@@ -180,31 +180,24 @@ struct ShareBar: View {
 
 /// The rest of a list, together: "4 more, 1.2 MB".
 struct OthersLine: View {
-    let count: Int
-    let bytes: UInt64
-
-    var body: some View {
-        if count > 0 {
-            Text("\(count.formatted()) more, \(ByteText.string(bytes))")
-                .font(.gd(11))
-                .foregroundStyle(Theme.textTertiary)
-                .padding(.horizontal, 6)
-                .padding(.top, 2)
-        }
-    }
-}
-
-/// A quiet sentence where a list has nothing.
-struct NothingLine: View {
     let text: String
 
+    init(count: Int, bytes: UInt64) {
+        text = count > 0 ? "\(count.formatted()) more, \(ByteText.string(bytes))" : ""
+    }
+
+    init(text: String) {
+        self.text = text
+    }
+
     var body: some View {
-        Text(text)
-            .font(.gd(11.5))
-            .foregroundStyle(Theme.textTertiary)
-            .fixedSize(horizontal: false, vertical: true)
-            .padding(.horizontal, 6)
-            .padding(.vertical, 4)
+        if !text.isEmpty {
+            Text(text)
+                .font(.gd(11))
+                .foregroundStyle(Theme.onBackdropSecondary)
+                .padding(.horizontal, 8)
+                .padding(.top, 2)
+        }
     }
 }
 
@@ -216,9 +209,8 @@ struct TopAppsCard: View {
     let statistics: TrafficStatistics
 
     var body: some View {
-        StatisticsCard(title: "Apps", subtitle: "By traffic") {
+        StatisticsCard(title: "Apps") {
             VStack(alignment: .leading, spacing: 2) {
-                if statistics.apps.top.isEmpty { NothingLine(text: "No app sent or received anything.") }
                 ForEach(statistics.apps.top) { tally in
                     let identity = model.identities[tally.id]
                     RankedRow(title: model.name(of: tally.id), symbol: identity.map(RankedSymbol.app) ?? .blank, tally: tally,
@@ -237,9 +229,8 @@ struct TopDomainsCard: View {
     let statistics: TrafficStatistics
 
     var body: some View {
-        StatisticsCard(title: "Domains", subtitle: "By traffic") {
+        StatisticsCard(title: "Domains") {
             VStack(alignment: .leading, spacing: 2) {
-                if statistics.domains.top.isEmpty { NothingLine(text: "No domain sent or received anything.") }
                 ForEach(statistics.domains.top) { tally in
                     RankedRow(title: tally.id, symbol: .symbol(IPAddress(tally.id) == nil ? "globe" : "number"), tally: tally,
                               largest: statistics.domains.largest)
@@ -257,9 +248,8 @@ struct TopCountriesCard: View {
     let statistics: TrafficStatistics
 
     var body: some View {
-        StatisticsCard(title: "Countries", subtitle: "By traffic") {
+        StatisticsCard(title: "Countries") {
             VStack(alignment: .leading, spacing: 2) {
-                if statistics.countries.top.isEmpty { NothingLine(text: "No address on the internet was found in the location database.") }
                 ForEach(statistics.countries.top) { tally in
                     RankedRow(title: Countries.name(tally.id), symbol: .flag(tally.id), tally: tally, largest: statistics.countries.largest,
                               hint: "Shows its places on the map") {
@@ -278,12 +268,8 @@ struct TopPlacesCard: View {
     let statistics: TrafficStatistics
 
     var body: some View {
-        StatisticsCard(title: "Towns and Cities", subtitle: "By traffic") {
+        StatisticsCard(title: "Towns and Cities") {
             VStack(alignment: .leading, spacing: 2) {
-                if statistics.places.top.isEmpty {
-                    NothingLine(text: statistics.countries.top.isEmpty ? "No address on the internet was found in the location database."
-                                                                       : "No town or city is known for these addresses, only their countries.")
-                }
                 ForEach(statistics.places.top) { tally in
                     let location = statistics.locations[tally.id]
                     RankedRow(title: location?.place?.city ?? location?.title ?? tally.id, detail: location?.place?.region,
@@ -304,18 +290,15 @@ struct TopServicesCard: View {
 
     var body: some View {
         let services = statistics.services
-        StatisticsCard(title: "Ports and Protocols", subtitle: "Outgoing connections") {
+        StatisticsCard(title: "Ports and Protocols") {
+            StatisticsCaption(text: "Outgoing connections")
+        } content: {
             VStack(alignment: .leading, spacing: 2) {
-                if services.top.isEmpty { NothingLine(text: "No outgoing connections.") }
                 ForEach(services.top) { service in
                     ServiceRow(service: service, largest: services.largest)
                 }
                 if services.othersCount > 0 {
-                    Text("\(services.othersCount.formatted()) more, " + StatisticsText.connections(services.othersConnections))
-                        .font(.gd(11))
-                        .foregroundStyle(Theme.textTertiary)
-                        .padding(.horizontal, 6)
-                        .padding(.top, 2)
+                    OthersLine(text: "\(services.othersCount.formatted()) more, " + StatisticsText.connections(services.othersConnections))
                 }
             }
         }
@@ -329,19 +312,19 @@ private struct ServiceRow: View {
     let largest: Int
 
     var body: some View {
-        VStack(alignment: .leading, spacing: 4) {
+        VStack(alignment: .leading, spacing: 5) {
             HStack(alignment: .firstTextBaseline, spacing: 6) {
-                Text(service.title).font(.gd(12)).foregroundStyle(Theme.textPrimary).lineLimit(1)
+                Text(service.title).font(.gd(12.5, .medium)).foregroundStyle(Theme.onBackdrop).lineLimit(1)
                 if let detail {
-                    Text(detail).font(.code(10.5)).foregroundStyle(Theme.textTertiary).lineLimit(1)
+                    Text(detail).font(.code(10.5)).foregroundStyle(Theme.onBackdropSecondary).lineLimit(1)
                 }
                 Spacer(minLength: 6)
-                Text(service.connections.formatted()).font(.gd(11.5)).foregroundStyle(Theme.textSecondary).monospacedDigit()
+                Text(service.connections.formatted()).font(.gd(11.5)).foregroundStyle(Theme.onBackdropSecondary).monospacedDigit()
             }
             ShareBar(parts: [(UInt64(service.connections), StatisticsPalette.count)], largest: Double(largest))
         }
-        .padding(.horizontal, 6)
-        .padding(.vertical, 4)
+        .padding(.horizontal, 8)
+        .padding(.vertical, 5)
         .help((detail.map { "\(service.title) (\($0))" } ?? service.title) + ": " + StatisticsText.connections(service.connections))
         .accessibilityElement(children: .ignore)
         .accessibilityAddTraits(.isStaticText)
