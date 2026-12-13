@@ -2,7 +2,8 @@ import AppKit
 import GuardDogKit
 import SwiftUI
 
-/// The bottom of an editing sheet: what's wrong (if anything), Cancel, and the button that saves.
+/// The bottom of an editing sheet, as the rule editor's: what's wrong (if anything), Cancel as a pill (Escape presses
+/// it), and the button that saves as GuardDog's orange paw button (Return presses it).
 struct SheetFooter: View {
     let problem: String?
     var failure: String?
@@ -14,24 +15,50 @@ struct SheetFooter: View {
     let save: () -> Void
 
     var body: some View {
-        HStack {
-            if let message = failure ?? problem {
-                Label(message, systemImage: "exclamationmark.triangle.fill")
-                    .font(.gd(11.5))
-                    .foregroundStyle(failure == nil ? Theme.warning : Theme.danger)
-                    .lineLimit(2)
-            }
-            Spacer()
+        SheetButtons(problem: failure ?? problem, isFailure: failure != nil) {
             Button("Cancel") {
                 closer.close()
                 canceled?()
             }
-                .keyboardShortcut(.cancelAction)
-            Button(saveTitle, action: save)
+            .sheetPill()
+            .keyboardShortcut(.cancelAction)
+            PawButton(saveTitle, look: .orange, busy: isBusy, compact: true, action: save)
                 .keyboardShortcut(.defaultAction)
                 .disabled(problem != nil || isBusy)
         }
-        .padding(12)
+    }
+}
+
+/// A sheet's foot: what's wrong (if anything) on the left, a button or two of its own, and the sheet's buttons on the
+/// right.
+struct SheetButtons<Leading: View, Trailing: View>: View {
+    var problem: String?
+    var isFailure = false
+    @ViewBuilder var leading: Leading
+    @ViewBuilder var trailing: Trailing
+
+    init(problem: String?, isFailure: Bool = false, @ViewBuilder leading: () -> Leading = { EmptyView() },
+         @ViewBuilder trailing: () -> Trailing) {
+        self.problem = problem
+        self.isFailure = isFailure
+        self.leading = leading()
+        self.trailing = trailing()
+    }
+
+    var body: some View {
+        HStack(spacing: 10) {
+            leading
+            if let problem {
+                Label(problem, systemImage: "exclamationmark.triangle.fill")
+                    .font(.gd(11.5))
+                    .foregroundStyle(isFailure ? Theme.danger : Theme.warning)
+                    .lineLimit(2)
+            }
+            Spacer(minLength: 8)
+            trailing
+        }
+        .padding(.horizontal, 20)
+        .padding(.vertical, 14)
     }
 }
 
@@ -97,8 +124,13 @@ struct GroupEditorView: View {
         return nil
     }
 
+    private var title: String {
+        guard isNew else { return isFactory ? original.name : "Edit Group" }
+        return isRemote ? "Subscribe to a Rule Group" : "New Group"
+    }
+
     var body: some View {
-        VStack(alignment: .leading, spacing: 0) {
+        SheetFrame(title: title, symbol: SidebarSymbols.group(original), palette: OrganizeTiles.group(original)) {
             Form {
                 Section {
                     if isFactory {
@@ -110,8 +142,7 @@ struct GroupEditorView: View {
                         .lineLimit(1...4)
                 } footer: {
                     if isFactory {
-                        Text("This group comes with GuardDog. Its rules can be turned off, not changed.")
-                            .font(.gd(11.5)).foregroundStyle(.secondary)
+                        Text("This group comes with GuardDog. Its rules can be turned off, not changed.").sheetNote()
                     }
                 }
                 if isRemote {
@@ -125,15 +156,14 @@ struct GroupEditorView: View {
                     } header: {
                         Text("Subscription")
                     } footer: {
-                        Text("The group is a rule file on the web, in GuardDog’s own format or the JSON rule-group format many firewalls for the Mac share. GuardDog’s network filter downloads it over https from servers with publicly trusted certificates, and its rules can be turned off one by one but not changed. Ignoring allow rules keeps a list from letting anything through.")
-                            .font(.gd(11.5)).foregroundStyle(.secondary)
-                            .fixedSize(horizontal: false, vertical: true)
+                        Text("A rule file on the web, in GuardDog’s own format or the JSON rule-group format many firewalls for the Mac share. Its rules can be turned off one by one, not changed. Ignoring allow rules keeps a list from letting anything through.")
+                            .sheetNote()
                     }
                 }
             }
-            .formStyle(.grouped)
-            .frame(height: isRemote ? 380 : 220)
-            Divider()
+            .sheetForm()
+            .frame(height: isRemote ? 340 : isFactory ? 180 : 140)
+        } foot: {
             SheetFooter(problem: problem, failure: failure, saveTitle: isNew ? (isRemote ? "Subscribe" : "Add Group") : "Save", isBusy: isBusy,
                         closer: closer, save: save)
         }
@@ -193,12 +223,12 @@ struct BlocklistEditorView: View {
     }
 
     var body: some View {
-        VStack(alignment: .leading, spacing: 0) {
+        SheetFrame(title: isNew ? "Add a Blocklist" : "Edit Blocklist", symbol: OrganizeTiles.blocklistSymbol, palette: OrganizeTiles.blocklist) {
             Form {
                 Section {
                     TextField("Name", text: $name, prompt: Text("My Blocklist"))
                     if original.isLocal {
-                        LabeledContent("Entries") { Text(SubscriptionText.status(original).text).foregroundStyle(.secondary) }
+                        LabeledContent("Entries") { Text(SubscriptionText.status(original).text).foregroundStyle(Theme.textSecondary) }
                     } else if fromCatalog {
                         LabeledContent("Address") { Text(address).font(.code(11.5)).textSelection(.enabled).lineLimit(2) }
                     } else {
@@ -214,14 +244,14 @@ struct BlocklistEditorView: View {
                         }
                     }
                 } footer: {
-                    Text((original.isLocal ? "The list is kept on this Mac and never downloaded: Replace Entries From File… on it reads another file. " : "") + "GuardDog reads hosts files, lists of domains (a domain covers the names in it), lists of addresses and networks, the ||name^ lines of ad-blocking filters, and JSON rule groups. Automatic works out which from what the list holds. Every entry denies connections from every app, unless a more specific rule allows them.")
-                        .font(.gd(11.5)).foregroundStyle(.secondary)
-                        .fixedSize(horizontal: false, vertical: true)
+                    Text((original.isLocal ? "The list is kept on this Mac and never downloaded. " : "")
+                         + "Hosts files, lists of domains or addresses, ad-blocking filter lines and JSON rule groups: Automatic tells which from what the list holds.")
+                        .sheetNote()
                 }
             }
-            .formStyle(.grouped)
-            .frame(height: 320)
-            Divider()
+            .sheetForm()
+            .frame(height: 260)
+        } foot: {
             SheetFooter(problem: problem, failure: failure, saveTitle: isNew ? "Add List" : "Save", isBusy: isBusy, closer: closer, save: save)
         }
         .frame(width: 500)
@@ -256,72 +286,86 @@ struct CatalogView: View {
     private var added: Set<String> { Set(actions.state.library.blocklists.compactMap(\.catalogID)) }
 
     var body: some View {
-        VStack(alignment: .leading, spacing: 0) {
-            Text("Blocklists are kept by others and shared freely. GuardDog’s network filter downloads the ones you choose, keeps them up to date, and denies connections to what they list. Bigger lists catch more, and now and then something you need: an entry can always be turned off.")
-                .font(.gd(12)).foregroundStyle(Theme.textSecondary)
-                .fixedSize(horizontal: false, vertical: true)
-                .padding(16)
-            Divider()
-            List {
-                ForEach(BlocklistCatalog.categories(entries), id: \.self) { category in
-                    Section(category) {
-                        ForEach(entries.filter { $0.category == category }) { entry in
-                            row(entry)
+        SheetFrame(title: "Add Blocklists", symbol: OrganizeTiles.blocklistSymbol, palette: OrganizeTiles.blocklist,
+                   subtitle: "Bigger lists catch more, and now and then something you need: an entry can always be turned off.") {
+            ScrollView {
+                VStack(alignment: .leading, spacing: 14) {
+                    ForEach(BlocklistCatalog.categories(entries), id: \.self) { category in
+                        VStack(alignment: .leading, spacing: 6) {
+                            Text(category)
+                                .font(.gd(12, .semibold))
+                                .foregroundStyle(Theme.textSecondary)
+                                .accessibilityAddTraits(.isHeader)
+                            VStack(spacing: 0) {
+                                let listed = entries.filter { $0.category == category }
+                                ForEach(listed) { entry in
+                                    row(entry)
+                                    if entry.id != listed.last?.id {
+                                        Rectangle().fill(Theme.divider).frame(height: 1).padding(.leading, 76)
+                                    }
+                                }
+                            }
+                            .background(SheetLook.card, in: RoundedRectangle(cornerRadius: 12, style: .continuous))
+                            .overlay(RoundedRectangle(cornerRadius: 12, style: .continuous).strokeBorder(Theme.divider))
                         }
                     }
                 }
+                .padding(.horizontal, 20)
+                .padding(.vertical, 12)
             }
-            .listStyle(.inset)
-            .frame(height: 400)
+            .frame(height: 420)
+            .accessibilityElement(children: .contain)
             .accessibilityLabel("Blocklists to add")
-            Divider()
-            HStack {
+        } foot: {
+            SheetButtons(problem: failure, isFailure: true) {
                 Button("Add Another Address…") {
                     closer.close()
                     actions.addCustomBlocklist()
                 }
-                if let failure {
-                    Label(failure, systemImage: "exclamationmark.triangle.fill").font(.gd(11.5)).foregroundStyle(Theme.danger).lineLimit(2)
-                }
-                Spacer()
+                .sheetPill()
+            } trailing: {
                 Button("Cancel") { closer.close() }
+                    .sheetPill()
                     .keyboardShortcut(.cancelAction)
-                Button(chosen.count > 1 ? "Add \(chosen.count) Lists" : "Add List") { add() }
+                PawButton(chosen.count > 1 ? "Add \(chosen.count) Lists" : "Add List", look: .orange, busy: isBusy, compact: true) { add() }
                     .keyboardShortcut(.defaultAction)
                     .disabled(chosen.isEmpty || isBusy)
             }
-            .padding(12)
         }
         .frame(width: 620)
     }
 
     private func row(_ entry: CatalogEntry) -> some View {
         let isAdded = added.contains(entry.id)
-        return HStack(alignment: .top, spacing: 10) {
+        return HStack(alignment: .top, spacing: 12) {
             Toggle(entry.name, isOn: Binding(get: { isAdded || chosen.contains(entry.id) }, set: { on in
                 if on { chosen.insert(entry.id) } else { chosen.remove(entry.id) }
             }))
             .labelsHidden()
-            .toggleStyle(.checkbox)
+            .toggleStyle(TickBoxStyle())
             .disabled(isAdded)
+            .padding(.top, 8)
+            IconTile(symbol: OrganizeTiles.blocklistSymbol, palette: isAdded ? .slate : OrganizeTiles.blocklist, size: 32)
             VStack(alignment: .leading, spacing: 3) {
                 HStack(spacing: 6) {
                     Text(entry.name).font(.gd(13, .semibold)).foregroundStyle(Theme.textPrimary)
                     if isAdded { StatusCapsule(title: "Added", color: Theme.allowed) }
                 }
-                Text(entry.description).font(.gd(11.5)).foregroundStyle(Theme.textSecondary).fixedSize(horizontal: false, vertical: true)
+                Text(entry.description).font(.gd(12)).foregroundStyle(Theme.textSecondary).fixedSize(horizontal: false, vertical: true)
                 HStack(spacing: 4) {
                     Text("By \(entry.maintainer) · about \(entry.approxEntries.formatted()) entries · \(entry.format.title) ·")
                     if let licenseURL = entry.licenseURL {
-                        Link(entry.license, destination: licenseURL)
+                        Link(entry.license, destination: licenseURL).foregroundStyle(Theme.accentText)
                     } else {
                         Text(entry.license)
                     }
                 }
                 .font(.gd(11)).foregroundStyle(Theme.textTertiary)
             }
+            Spacer(minLength: 0)
         }
-        .padding(.vertical, 3)
+        .padding(.horizontal, 12)
+        .padding(.vertical, 10)
         .contentShape(Rectangle())
         .onTapGesture {
             guard !isAdded else { return }
@@ -369,7 +413,7 @@ struct ProfileEditorView: View {
     }
 
     var body: some View {
-        VStack(alignment: .leading, spacing: 0) {
+        SheetFrame(title: isNew ? "New Profile" : "Edit Profile", symbol: OrganizeTiles.profileSymbol, palette: OrganizeTiles.profile) {
             Form {
                 Section {
                     TextField("Name", text: $name, prompt: Text("Presenting"))
@@ -381,14 +425,13 @@ struct ProfileEditorView: View {
                         .lineLimit(1...4)
                     if isNew { Toggle("Turn it on now", isOn: $turnOn) }
                 } footer: {
-                    Text("A profile is a set of rules for a situation: at work, on a café’s Wi-Fi, while presenting. Its rules apply only while it’s on, along with the rules that apply in every profile. It can set the mode too, while it’s on. One profile is on at a time, or none.")
-                        .font(.gd(11.5)).foregroundStyle(.secondary)
-                        .fixedSize(horizontal: false, vertical: true)
+                    Text("A profile’s rules apply only while it’s on, along with the rules for every profile. One profile is on at a time, or none.")
+                        .sheetNote()
                 }
             }
-            .formStyle(.grouped)
-            .frame(height: 300)
-            Divider()
+            .sheetForm()
+            .frame(height: isNew ? 250 : 210)
+        } foot: {
             SheetFooter(problem: problem, failure: failure, saveTitle: isNew ? "Add Profile" : "Save", isBusy: isBusy, closer: closer, save: save)
         }
         .frame(width: 480)
@@ -435,7 +478,7 @@ struct MultiEditView: View {
     private var state: FilterState { actions.state }
 
     var body: some View {
-        VStack(alignment: .leading, spacing: 0) {
+        SheetFrame(title: "Edit Rules", symbol: "square.stack.3d.up", palette: .orange) {
             Form {
                 Section {
                     Picker("Action", selection: $action) {
@@ -471,13 +514,12 @@ struct MultiEditView: View {
                         ForEach(state.library.profiles) { Text("In \($0.name)").tag(Choice.some($0.id)) }
                     }
                 } footer: {
-                    Text("Rules from subscribed groups aren’t changed, and rules that come with GuardDog stay in their group.")
-                        .font(.gd(11.5)).foregroundStyle(.secondary)
+                    Text("Rules from subscribed groups aren’t changed, and rules that come with GuardDog stay in their group.").sheetNote()
                 }
             }
-            .formStyle(.grouped)
-            .frame(height: 380)
-            Divider()
+            .sheetForm()
+            .frame(height: 318)
+        } foot: {
             SheetFooter(problem: nil, failure: failure, saveTitle: "Change \(ids.count) Rules", isBusy: isBusy, closer: closer, save: save)
         }
         .frame(width: 460)

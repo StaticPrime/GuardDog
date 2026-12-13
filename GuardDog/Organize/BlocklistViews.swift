@@ -42,17 +42,16 @@ struct BlocklistsView: View {
     var body: some View {
         let lists = state.library.blocklists
         VStack(spacing: 0) {
-            PageHeader(title: "Blocklists", count: lists.count, symbol: SidebarSymbols.blocklists) {
-                Picker("Show", selection: $showsEntries) {
-                    Text("Lists").tag(false)
-                    Text("Entries").tag(true)
-                }
-                .pickerStyle(.segmented)
-                .labelsHidden()
-                .fixedSize()
-                .disabled(lists.isEmpty)
-                BarDivider()
+            PageHeader(title: "Blocklists", symbol: SidebarSymbols.blocklists) {
                 if !lists.isEmpty {
+                    Picker("Show", selection: $showsEntries) {
+                        Text("Lists").tag(false)
+                        Text("Entries").tag(true)
+                    }
+                    .pickerStyle(.segmented)
+                    .labelsHidden()
+                    .fixedSize()
+                    BarDivider()
                     BarButton(title: "Update All", symbol: "arrow.clockwise", help: "Download every list again now") {
                         app.actions.updateNow(lists.map(\.id))
                     }
@@ -65,22 +64,24 @@ struct BlocklistsView: View {
                         app.actions.exportBlocklists()
                     }
                 }
-                BarButton(title: "Add Lists…", symbol: "plus", help: "Choose blocklists to use", isProminent: true) { app.actions.addBlocklists() }
             }
-            if showsEntries, !lists.isEmpty {
-                BlocklistEntriesView(app: app, source: nil, showsHeader: false)
+            if lists.isEmpty {
+                EmptyStateView(symbol: SidebarSymbols.blocklists, title: "No blocklists yet",
+                               message: "Lists of servers that track, show ads, spread malware or scam, denied for every app and kept up to date.",
+                               buttonTitle: "Add Lists…") { app.actions.addBlocklists() }
             } else {
-                PageNote(text: summary(lists))
-                if lists.isEmpty {
-                    EmptyStateView(symbol: SidebarSymbols.blocklists, title: "No blocklists yet",
-                                   message: "Blocklists name servers that track, show ads, spread malware or scam. GuardDog denies connections to them from every app, and keeps the lists up to date.",
-                                   buttonTitle: "Add Lists…") { app.actions.addBlocklists() }
+                if showsEntries {
+                    BlocklistEntriesView(app: app, source: nil, showsHeader: false)
                 } else {
                     table(lists.map { ListRow($0, use: totals?.use(of: $0.id)) }.sorted(using: sortOrder))
                 }
+                // The one thing to do is in the empty page's middle while there are none.
+                PageFoot(note: "The lists that are on deny connections from every app, unless a rule allows them.") {
+                    PawButton("Add Lists…", look: .orange, compact: true) { app.actions.addBlocklists() }
+                        .help("Choose blocklists to use")
+                }
             }
         }
-        .background(Theme.surfaceWash)
         .task(id: state.library) {
             // Again every few seconds while the page shows: the filter doesn't send the figures with each connection.
             while !Task.isCancelled {
@@ -90,32 +91,15 @@ struct BlocklistsView: View {
         }
     }
 
-    private func summary(_ lists: [Blocklist]) -> String {
-        let entries = lists.filter(\.isEnabled).reduce(0) { $0 + $1.entryCount }
-        let off = state.library.disabledEntries.count
-        var text = "\(entries.formatted()) entries from the lists that are on."
-        if let totals, totals.denied > 0 {
-            text += " They’ve denied \(totals.denied.formatted()) \(totals.denied == 1 ? "connection" : "connections") in all"
-            text += totals.lastDenied.map { ", the last \($0.formatted(.relative(presentation: .named)))." } ?? "."
-        }
-        text += " Each denies connections from every app, as a normal-priority rule would: a rule for an exact host, a high-priority rule, or an app’s own rule for the domain still decides first."
-        if off > 0 { text += " \(off.formatted()) \(off == 1 ? "entry is" : "entries are") turned off." }
-        return text
-    }
-
     private func table(_ rows: [ListRow]) -> some View {
         Table(of: ListRow.self, selection: $selection, sortOrder: $sortOrder) {
             TableColumn("On", value: \.isOn) { row in
                 Toggle("List is on", isOn: Binding(get: { row.list.isEnabled }, set: { app.actions.setEnabled(row.list, $0) }))
-                    .labelsHidden().toggleStyle(.checkbox)
+                    .labelsHidden().toggleStyle(TickBoxStyle())
             }
             .width(30)
             TableColumn("Name", value: \.name) { row in
-                HStack(spacing: 6) {
-                    Image(systemName: SidebarSymbols.blocklist).foregroundStyle(Theme.accent)
-                    Text(row.name).lineLimit(1)
-                }
-                .opacity(row.list.isEnabled ? 1 : 0.5)
+                TiledName(name: row.name, symbol: OrganizeTiles.blocklistSymbol, palette: OrganizeTiles.blocklist, isOn: row.list.isEnabled)
             }
             .width(min: 140, ideal: 220)
             TableColumn("Entries", value: \.entries) { row in
@@ -180,7 +164,7 @@ struct BlocklistsView: View {
     }
 }
 
-/// A list's entries, or every list's: searched with the toolbar's search, each turned off or on, how often each denied a
+/// A list's entries, or every list's: searched with the header's search, each turned off or on, how often each denied a
 /// connection, and an exception for one app.
 struct BlocklistEntriesView: View {
     let app: AppModel
@@ -213,7 +197,7 @@ struct BlocklistEntriesView: View {
     var body: some View {
         VStack(spacing: 0) {
             if showsHeader, let list {
-                PageHeader(title: list.name, count: list.entryCount, symbol: SidebarSymbols.blocklist) {
+                PageHeader(title: list.name, symbol: SidebarSymbols.blocklist) {
                     if list.isLocal {
                         BarButton(title: "Replace Entries…", symbol: "doc.badge.arrow.up", help: "Read the list’s entries from another file") {
                             app.actions.replaceEntries(of: list)
@@ -238,7 +222,6 @@ struct BlocklistEntriesView: View {
                 table
             }
         }
-        .background(Theme.surfaceWash)
         .task(id: Reload(query: query, library: state.library)) { await load() }
     }
 
@@ -255,62 +238,63 @@ struct BlocklistEntriesView: View {
         return nil
     }
 
+    /// What the list is, where it comes from, when it was last updated and last denied something, and its switch.
     private func banner(_ list: Blocklist) -> some View {
         let status = SubscriptionText.status(list)
         return HStack(spacing: 12) {
-            Toggle("List is on", isOn: Binding(get: { list.isEnabled }, set: { app.actions.setEnabled(list, $0) }))
-                .labelsHidden().toggleStyle(.switch).controlSize(.small)
+            IconTile(symbol: OrganizeTiles.blocklistSymbol, palette: list.isEnabled ? OrganizeTiles.blocklist : .slate, size: 36)
             VStack(alignment: .leading, spacing: 2) {
-                Text(list.format.title + " · " + (list.subscription.map { $0.url.host() ?? "" } ?? "on this Mac")).font(.gd(11.5, .medium))
-                    .foregroundStyle(Theme.textSecondary)
-                Text(status.text).font(.gd(11.5)).foregroundStyle(status.isProblem ? Theme.danger : Theme.textSecondary).lineLimit(2)
+                Text(list.format.title + " · " + (list.subscription.map { $0.url.host() ?? "" } ?? "on this Mac"))
+                    .font(.system(size: 14, weight: .semibold, design: .rounded))
+                    .foregroundStyle(Theme.textPrimary)
+                    .lineLimit(1)
+                Text(status.text).font(.gd(12)).foregroundStyle(status.isProblem ? Theme.danger : Theme.textSecondary).lineLimit(2)
                     .textSelection(.enabled)
                 if let totals {
-                    Text(Self.denied(totals.use(of: list.id))).font(.gd(11.5)).foregroundStyle(Theme.textSecondary).lineLimit(1)
+                    Text(Self.denied(totals.use(of: list.id))).font(.gd(12)).foregroundStyle(Theme.textSecondary).lineLimit(1)
                 }
             }
-            Spacer()
+            Spacer(minLength: 12)
             if let entry = list.catalogID.flatMap({ id in RuleActions.catalog.first { $0.id == id } }), let homepage = entry.homepage {
-                Link("About the List", destination: homepage).font(.gd(12))
+                Link("About the List", destination: homepage).font(.gd(12)).foregroundStyle(Theme.accentText)
             }
+            Toggle("List is on", isOn: Binding(get: { list.isEnabled }, set: { app.actions.setEnabled(list, $0) }))
+                .labelsHidden().toggleStyle(.switch).tint(Theme.tickFill)
+                .help(list.isEnabled ? "The list is on" : "The list is off")
         }
-        .padding(.horizontal, 14)
-        .padding(.vertical, 8)
-        .background(Theme.canvasWash)
+        .padding(.horizontal, 16)
+        .padding(.vertical, 12)
         .overlay(alignment: .bottom) { Rectangle().fill(Theme.divider).frame(height: 1) }
     }
 
     private var filterBar: some View {
-        HStack(spacing: 12) {
-            Toggle("Only turned off", isOn: $onlyOff).toggleStyle(.checkbox)
-            Toggle("Only used", isOn: $onlyUsed).toggleStyle(.checkbox)
+        HStack(spacing: 16) {
+            LabeledTick(title: "Only turned off", isOn: $onlyOff)
+            LabeledTick(title: "Only used", isOn: $onlyUsed)
             Spacer()
             if !selection.isEmpty {
                 BarButton(title: "Turn Off", help: "Turn the chosen entries off, in every list") { app.actions.setEntries(Array(selection), enabled: false) }
                 BarButton(title: "Turn On", help: "Turn the chosen entries on again") { app.actions.setEntries(Array(selection), enabled: true) }
             }
-            Text(countText).font(.gd(11.5)).foregroundStyle(Theme.textSecondary).monospacedDigit()
         }
         .font(.gd(12))
-        .padding(.horizontal, 14)
-        .frame(height: 30)
-        .background(Theme.barWash)
+        .padding(.horizontal, 16)
+        .frame(height: 36)
         .overlay(alignment: .bottom) { Rectangle().fill(Theme.divider).frame(height: 1) }
-    }
-
-    private var countText: String {
-        page.total > page.entries.count ? "\(page.entries.count.formatted()) of \(page.total.formatted())" : "\(page.total.formatted()) entries"
     }
 
     private var table: some View {
         Table(page.entries, selection: $selection) {
             TableColumn("On") { entry in
                 Toggle("Entry is on", isOn: Binding(get: { entry.isEnabled }, set: { app.actions.setEntries([entry.id], enabled: $0) }))
-                    .labelsHidden().toggleStyle(.checkbox)
+                    .labelsHidden().toggleStyle(TickBoxStyle())
             }
             .width(30)
             TableColumn("Entry") { entry in
-                Text(entry.text).font(.code(12)).lineLimit(1).truncationMode(.middle).opacity(entry.isEnabled ? 1 : 0.5)
+                // Turned off, in the quieter grey rather than faded, so it still reads at 4.5:1 or better.
+                Text(entry.text).font(.code(12)).foregroundStyle(entry.isEnabled ? Theme.textPrimary : Theme.textSecondary)
+                    .lineLimit(1).truncationMode(.middle)
+                    .padding(.vertical, 3)
                     .help(entry.kind == .domain ? "\(entry.text) and every name in it" : entry.text)
             }
             .width(min: 160, ideal: 240)
@@ -338,10 +322,11 @@ struct BlocklistEntriesView: View {
         }
         .safeAreaInset(edge: .bottom) {
             if page.total > page.entries.count {
-                Button("Show More") { limit += 500 }
+                BarButton(title: "Show More", symbol: "chevron.down", help: "List the next entries") { limit += 500 }
                     .padding(8)
                     .frame(maxWidth: .infinity)
-                    .background(.bar)
+                    .background(Theme.bar)
+                    .overlay(alignment: .top) { Rectangle().fill(Theme.divider).frame(height: 1) }
             }
         }
         .scrollContentBackground(.hidden)
@@ -373,13 +358,11 @@ struct BlocklistEntriesView: View {
         }
     }
 
-    /// "Denied 1,234 connections, 56 no other list named; the last 2 minutes ago."
+    /// When the list last denied a connection: "Last denied a connection 2 minutes ago". How many it denied is in the
+    /// Blocklists page's list.
     static func denied(_ use: BlocklistUse?) -> String {
         guard let use, use.count > 0 else { return "Hasn’t denied anything yet" }
-        let connections = use.count == 1 ? "1 connection" : "\(use.count.formatted()) connections"
-        let alone = use.alone == use.count ? (use.count == 1 ? "no other list named it" : "none of them named by another list")
-            : "\(use.alone.formatted()) no other list named"
-        return "Denied \(connections), \(alone); the last \(use.last.formatted(.relative(presentation: .named)))"
+        return "Last denied a connection \(use.last.formatted(.relative(presentation: .named)))"
     }
 
     static func kind(_ kind: BlocklistEntry.Kind) -> String {
@@ -401,5 +384,20 @@ struct BlocklistEntriesView: View {
             problem = error.localizedDescription
         }
         isLoading = false
+    }
+}
+
+/// A tick box with its words beside it, which tick it too.
+private struct LabeledTick: View {
+    let title: String
+    @Binding var isOn: Bool
+
+    var body: some View {
+        HStack(spacing: 6) {
+            Toggle(title, isOn: $isOn).labelsHidden().toggleStyle(TickBoxStyle())
+            Text(title).foregroundStyle(Theme.textPrimary)
+                .onTapGesture { isOn.toggle() }
+                .accessibilityHidden(true)
+        }
     }
 }

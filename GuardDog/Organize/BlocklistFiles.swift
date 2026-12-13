@@ -143,24 +143,23 @@ struct BlocklistFromFileView: View {
     }
 
     var body: some View {
-        VStack(alignment: .leading, spacing: 0) {
+        SheetFrame(title: "Add a Blocklist from a File", symbol: OrganizeTiles.blocklistSymbol, palette: OrganizeTiles.blocklist) {
             Form {
                 Section {
                     TextField("Name", text: $name, prompt: Text("My Blocklist"))
                     Picker("Format", selection: $format) {
                         ForEach(BlocklistFormat.allCases, id: \.self) { Text($0.title).tag($0) }
                     }
-                    LabeledContent("Entries") { Text(summary).foregroundStyle(.secondary).monospacedDigit() }
+                    LabeledContent("Entries") { Text(summary).foregroundStyle(Theme.textSecondary).monospacedDigit() }
                     Toggle("Turn the list on", isOn: $isEnabled)
                 } footer: {
-                    Text("GuardDog keeps the list on this Mac and never downloads it. Replace Entries From File… on it reads another file; Export… saves it to bring to another Mac. Every entry denies connections from every app, unless a more specific rule allows them.")
-                        .font(.gd(11.5)).foregroundStyle(.secondary)
-                        .fixedSize(horizontal: false, vertical: true)
+                    Text("The list is kept on this Mac and never downloaded. Every entry denies connections from every app, unless a rule allows them.")
+                        .sheetNote()
                 }
             }
-            .formStyle(.grouped)
-            .frame(height: 248)
-            Divider()
+            .sheetForm()
+            .frame(height: 230)
+        } foot: {
             SheetFooter(problem: problem, failure: failure, saveTitle: "Add List", isBusy: isBusy, closer: closer, save: save)
         }
         .frame(width: 500)
@@ -218,42 +217,53 @@ struct BlocklistImportView: View {
     }
 
     var body: some View {
-        VStack(alignment: .leading, spacing: 0) {
-            Text(plan.entries.count == 1 ? "The file has 1 blocklist." : "The file has \(plan.entries.count) blocklists.")
-                .font(.gd(12.5, .medium))
-                .padding(.horizontal, 20)
-                .padding(.top, 14)
-                .padding(.bottom, 8)
-            List {
-                ForEach(plan.entries) { entry in row(entry) }
+        SheetFrame(title: "Import Blocklists", symbol: "square.and.arrow.down", palette: OrganizeTiles.blocklist) {
+            VStack(alignment: .leading, spacing: 10) {
+                ScrollView {
+                    VStack(spacing: 0) {
+                        ForEach(plan.entries) { entry in
+                            row(entry)
+                            if entry.id != plan.entries.last?.id {
+                                Rectangle().fill(Theme.divider).frame(height: 1).padding(.leading, 76)
+                            }
+                        }
+                    }
+                }
+                .frame(height: min(340, max(150, CGFloat(plan.entries.count) * 72)))
+                .background(SheetLook.card, in: RoundedRectangle(cornerRadius: 12, style: .continuous))
+                .clipShape(RoundedRectangle(cornerRadius: 12, style: .continuous))
+                .overlay(RoundedRectangle(cornerRadius: 12, style: .continuous).strokeBorder(Theme.divider))
+                .accessibilityElement(children: .contain)
+                .accessibilityLabel("Blocklists in the file")
+                if !plan.turnedOff.isEmpty {
+                    Toggle(plan.turnedOff.count == 1 ? "Turn off the entry the file turned off" : "Turn off the \(plan.turnedOff.count.formatted()) entries the file turned off",
+                           isOn: $turnsOff)
+                        .toggleStyle(.checkbox)
+                }
             }
-            .listStyle(.inset)
-            .frame(height: min(340, max(150, CGFloat(plan.entries.count) * 68)))
-            .accessibilityLabel("Blocklists in the file")
-            if !plan.turnedOff.isEmpty {
-                Toggle(plan.turnedOff.count == 1 ? "Turn off the entry the file turned off" : "Turn off the \(plan.turnedOff.count.formatted()) entries the file turned off",
-                       isOn: $turnsOff)
-                    .padding(.horizontal, 20)
-                    .padding(.vertical, 10)
-            }
-            Divider()
+            .padding(.horizontal, 20)
+            .padding(.vertical, 12)
+        } foot: {
             SheetFooter(problem: problem, failure: failure, saveTitle: "Import", isBusy: isBusy, closer: closer, save: save)
         }
         .frame(width: 520)
     }
 
     private func row(_ entry: BlocklistImportPlan.Entry) -> some View {
-        HStack(alignment: .top, spacing: 8) {
+        HStack(alignment: .top, spacing: 12) {
             Toggle(entry.item.name, isOn: Binding(get: { chosen.contains(entry.id) }, set: { on in
                 if on { chosen.insert(entry.id) } else { chosen.remove(entry.id) }
             }))
             .labelsHidden()
-            .toggleStyle(.checkbox)
+            .toggleStyle(TickBoxStyle())
             .disabled(!entry.canImport)
+            .padding(.top, 7)
+            IconTile(symbol: OrganizeTiles.blocklistSymbol, palette: entry.canImport ? OrganizeTiles.blocklist : .slate, size: 32)
+            // What can't be imported is told by its slate tile and its words, in the quieter grey rather than faded.
             VStack(alignment: .leading, spacing: 2) {
                 HStack(spacing: 6) {
-                    Image(systemName: SidebarSymbols.blocklist).foregroundStyle(Theme.accent)
-                    Text(entry.list?.name ?? entry.item.name).lineLimit(1)
+                    Text(entry.list?.name ?? entry.item.name).font(.gd(13, .semibold))
+                        .foregroundStyle(entry.canImport ? Theme.textPrimary : Theme.textSecondary).lineLimit(1)
                     if !entry.item.isEnabled { Text("off").font(.gd(11)).foregroundStyle(Theme.textSecondary) }
                 }
                 Text(detail(entry)).font(.gd(11.5)).foregroundStyle(Theme.textSecondary).lineLimit(1)
@@ -261,9 +271,10 @@ struct BlocklistImportView: View {
                     Text(note.text).font(.gd(11.5)).foregroundStyle(note.isProblem ? Theme.danger : Theme.textSecondary).lineLimit(2)
                 }
             }
-            .opacity(entry.canImport ? 1 : 0.6)
+            Spacer(minLength: 0)
         }
-        .padding(.vertical, 2)
+        .padding(.horizontal, 12)
+        .padding(.vertical, 10)
         .accessibilityElement(children: .combine)
     }
 

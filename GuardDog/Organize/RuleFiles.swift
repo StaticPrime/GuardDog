@@ -178,16 +178,8 @@ struct ImportView: View {
     }
 
     var body: some View {
-        VStack(alignment: .leading, spacing: 0) {
-            VStack(alignment: .leading, spacing: 4) {
-                Text(groupName.isEmpty ? "Rules" : groupName).font(.gd(14, .semibold)).foregroundStyle(Theme.textPrimary)
-                Text(summary).font(.gd(12)).foregroundStyle(Theme.textSecondary)
-                if !file.description.isEmpty {
-                    Text(file.description).font(.gd(11.5)).foregroundStyle(Theme.textSecondary).lineLimit(3)
-                }
-            }
-            .padding(16)
-            Divider()
+        SheetFrame(title: groupName.isEmpty ? "Import Rules" : groupName, symbol: "square.and.arrow.down", palette: .blue,
+                   subtitle: file.description.isEmpty ? nil : file.description) {
             Form {
                 Section {
                     Picker("Put the rules in", selection: $destination) {
@@ -218,19 +210,19 @@ struct ImportView: View {
                                    : "Deny the \(listed.formatted()) hosts, domains and addresses it lists, for every app", isOn: $deniesListed)
                     }
                 } footer: {
-                    Text(footer).font(.gd(11.5)).foregroundStyle(.secondary).fixedSize(horizontal: false, vertical: true)
+                    Text(footer).sheetNote()
                 }
                 if !file.skipped.isEmpty {
-                    Section("Left out (\(file.skipped.count))") {
+                    Section("Left out") {
                         ForEach(Array(file.skipped.prefix(50).enumerated()), id: \.offset) { _, line in
                             Text(line).font(.gd(11.5)).foregroundStyle(Theme.textSecondary).fixedSize(horizontal: false, vertical: true)
                         }
                     }
                 }
             }
-            .formStyle(.grouped)
-            .frame(height: file.skipped.isEmpty ? 300 : 420)
-            Divider()
+            .sheetForm()
+            .frame(height: file.skipped.isEmpty ? 236 : 400)
+        } foot: {
             SheetFooter(problem: problem, failure: failure, saveTitle: "Import", isBusy: isBusy, closer: closer, save: importRules)
         }
         .frame(width: 540)
@@ -240,13 +232,6 @@ struct ImportView: View {
     private var policies: [MergePolicy] {
         if case .group = destination { return MergePolicy.allCases }
         return [.preferExisting, .preferImported]
-    }
-
-    private var summary: String {
-        var parts = ["\(file.rules.count) \(file.rules.count == 1 ? "rule" : "rules")"]
-        if listed == 1 { parts.append("1 listed host, domain or address") }
-        if listed > 1 { parts.append("\(listed.formatted()) listed hosts, domains and addresses") }
-        return parts.joined(separator: " and ")
     }
 
     private var footer: String {
@@ -331,52 +316,58 @@ struct RestoreView: View {
     }
 
     var body: some View {
-        VStack(alignment: .leading, spacing: 0) {
-            Text("Restoring replaces every rule, group, blocklist, profile and setting with the backup’s. GuardDog backs itself up once a day, keeps the last \(BackupStore.kept) backups, and keeps what was in place before the last restore.")
-                .font(.gd(12)).foregroundStyle(Theme.textSecondary).fixedSize(horizontal: false, vertical: true)
-                .padding(16)
-            Divider()
-            if case let .file(backup, name) = fromFile {
-                VStack(alignment: .leading, spacing: 6) {
-                    Text(name).font(.gd(13, .semibold))
-                    Text("Made \(backup.created.formatted(date: .abbreviated, time: .shortened)) by GuardDog \(backup.appVersion)")
-                        .font(.gd(12)).foregroundStyle(Theme.textSecondary)
-                    Text("\(backup.rules.count) rules · \(backup.library.groups.count) groups · \(backup.library.blocklists.count) blocklists · \(backup.library.profiles.count) profiles")
-                        .font(.gd(12)).foregroundStyle(Theme.textSecondary)
-                    Button("Choose Another…") { chooseFile() }
-                }
-                .padding(16)
-                .frame(maxWidth: .infinity, minHeight: 200, alignment: .topLeading)
-            } else if backups.isEmpty {
-                EmptyStateView(symbol: "clock.arrow.circlepath", title: "No backups yet", message: "GuardDog makes its first one a while after its network filter starts.")
-                    .frame(height: 200)
-            } else {
-                List(backups, selection: $chosen) { info in
-                    HStack {
-                        Image(systemName: "clock.arrow.circlepath").foregroundStyle(Theme.accent)
-                        Text(info.isBeforeRestore ? "Before the last restore, \(info.created.formatted(date: .abbreviated, time: .shortened))" : info.created.formatted(date: .complete, time: .shortened))
-                        Spacer()
-                        Text(ByteText.string(UInt64(info.size))).foregroundStyle(Theme.textSecondary).monospacedDigit()
+        SheetFrame(title: "Restore", symbol: "clock.arrow.circlepath", palette: .blue,
+                   subtitle: "Restoring replaces every rule, group, blocklist, profile and setting with the backup’s.") {
+            Group {
+                if case let .file(backup, name) = fromFile {
+                    HStack(alignment: .top, spacing: 12) {
+                        IconTile(symbol: "doc", palette: .blue, size: 32)
+                        VStack(alignment: .leading, spacing: 4) {
+                            Text(name).font(.gd(13, .semibold)).foregroundStyle(Theme.textPrimary).lineLimit(1).truncationMode(.middle)
+                            Text("Made \(backup.created.formatted(date: .abbreviated, time: .shortened)) by GuardDog \(backup.appVersion)")
+                                .font(.gd(12)).foregroundStyle(Theme.textSecondary)
+                            Button("Choose Another…") { chooseFile() }
+                                .padding(.top, 4)
+                        }
+                        Spacer(minLength: 0)
                     }
-                    .tag(info.name)
+                    .padding(14)
+                    .background(SheetLook.card, in: RoundedRectangle(cornerRadius: 12, style: .continuous))
+                    .overlay(RoundedRectangle(cornerRadius: 12, style: .continuous).strokeBorder(Theme.divider))
+                    .frame(maxHeight: .infinity, alignment: .top)
+                } else if backups.isEmpty {
+                    EmptyStateView(symbol: "clock.arrow.circlepath", title: "No backups yet")
+                } else {
+                    List(backups, selection: $chosen) { info in
+                        HStack(spacing: 10) {
+                            Image(systemName: "clock.arrow.circlepath").foregroundStyle(Theme.accentText)
+                            Text(info.isBeforeRestore ? "Before the last restore, \(info.created.formatted(date: .abbreviated, time: .shortened))" : info.created.formatted(date: .complete, time: .shortened))
+                            Spacer()
+                            Text(ByteText.string(UInt64(info.size))).foregroundStyle(Theme.textSecondary).monospacedDigit()
+                        }
+                        .padding(.vertical, 3)
+                        .tag(info.name)
+                    }
+                    .scrollContentBackground(.hidden)
+                    .background(SheetLook.card, in: RoundedRectangle(cornerRadius: 12, style: .continuous))
+                    .overlay(RoundedRectangle(cornerRadius: 12, style: .continuous).strokeBorder(Theme.divider))
+                    .accessibilityLabel("Backups")
                 }
-                .frame(height: 200)
-                .accessibilityLabel("Backups")
             }
-            Divider()
-            HStack {
-                if fromFile == nil { Button("Choose a File…") { chooseFile() } }
-                if let failure {
-                    Label(failure, systemImage: "exclamationmark.triangle.fill").font(.gd(11.5)).foregroundStyle(Theme.danger).lineLimit(2)
-                }
-                Spacer()
+            .frame(height: 200)
+            .padding(.horizontal, 20)
+            .padding(.vertical, 12)
+        } foot: {
+            SheetButtons(problem: failure, isFailure: true) {
+                if fromFile == nil { Button("Choose a File…") { chooseFile() }.sheetPill() }
+            } trailing: {
                 Button("Cancel") { closer.close() }
+                    .sheetPill()
                     .keyboardShortcut(.cancelAction)
-                Button("Restore…") { restore() }
+                PawButton("Restore…", look: .orange, busy: isBusy, compact: true) { restore() }
                     .keyboardShortcut(.defaultAction)
                     .disabled(source == nil || isBusy)
             }
-            .padding(12)
         }
         .frame(width: 500)
     }
