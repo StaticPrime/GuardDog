@@ -2,8 +2,9 @@ import AppKit
 import SwiftUI
 
 // GuardDog's window, drawn as TidyPaws' and HealthyPaws' are: the page's deep backdrop behind everything, a floating
-// sidebar panel down the left, the page's header across the top of the middle column with a solid panel under it for
-// the page, and the inspector as a floating panel on the right. The title bar is hidden and there's no toolbar.
+// sidebar panel down the left, the page's header across the top from the middle column to the window's end, a solid
+// panel under it for the page, and the inspector as a floating panel on the right. The title bar is hidden and there's
+// no toolbar.
 
 /// Where the window's panels sit: from its edges, from one another, and from its header.
 enum WindowChromeMetrics {
@@ -86,10 +87,14 @@ extension SidebarItem {
 final class WindowRootController: NSViewController {
     let chrome: WindowChrome
     let split: NSSplitViewController
+    /// The page's header and the page's column: the header starts where the column does and runs to the window's
+    /// end, over the inspector's pane too (which starts under it), so the title has the room the inspector leaves.
+    let header: () -> (bar: NSView, page: NSView)?
 
-    init(chrome: WindowChrome, split: NSSplitViewController) {
+    init(chrome: WindowChrome, split: NSSplitViewController, header: @escaping () -> (bar: NSView, page: NSView)?) {
         self.chrome = chrome
         self.split = split
+        self.header = header
         super.init(nibName: nil, bundle: nil)
     }
 
@@ -110,6 +115,16 @@ final class WindowRootController: NSViewController {
                 view.trailingAnchor.constraint(equalTo: root.trailingAnchor),
                 view.topAnchor.constraint(equalTo: root.topAnchor),
                 view.bottomAnchor.constraint(equalTo: root.bottomAnchor),
+            ])
+        }
+        if let (bar, page) = header() {
+            let metrics = WindowChromeMetrics.self
+            root.addSubview(bar)
+            NSLayoutConstraint.activate([
+                bar.topAnchor.constraint(equalTo: root.topAnchor, constant: metrics.headerTop),
+                bar.heightAnchor.constraint(equalToConstant: metrics.headerHeight),
+                bar.leadingAnchor.constraint(equalTo: page.leadingAnchor),
+                bar.trailingAnchor.constraint(equalTo: root.trailingAnchor),
             ])
         }
         view = root

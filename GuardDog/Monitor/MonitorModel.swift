@@ -785,14 +785,14 @@ final class MonitorModel {
         return appName.map { "\(part) · \($0)" } ?? part
     }
 
-    /// The rows chosen, in words: one's name, two names, or the first and how many more.
+    /// The rows chosen, in words: one's name, two names, or the first two and "others", without counting them.
     var selectionsTitle: String? {
         if choosesMacOS { return TrafficTree.macOSTitle }
         return switch selections.count {
         case 0: nil
         case 1: title(of: selections[0])
         case 2: "\(title(of: selections[0])) and \(title(of: selections[1]))"
-        default: "\(title(of: selections[0])) and \(selections.count - 1) more"
+        default: "\(title(of: selections[0])), \(title(of: selections[1])) and others"
         }
     }
 

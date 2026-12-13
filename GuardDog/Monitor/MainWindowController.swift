@@ -86,7 +86,10 @@ final class MainWindowController: NSWindowController, NSWindowDelegate, NSMenuIt
         split.addSplitViewItem(contentItem)
         split.addSplitViewItem(inspectorItem)
         if Self.remembersLayout { split.splitView.autosaveName = Self.splitAutosaveName }
-        window.contentViewController = WindowRootController(chrome: chrome, split: split)
+        window.contentViewController = WindowRootController(chrome: chrome, split: split) { [content] in
+            let page = content.view
+            return content.windowHeader.map { (bar: $0, page: page) }
+        }
         window.setContentSize(NSSize(width: 1280, height: 820))
         if !Self.remembersLayout || UserDefaults.standard.object(forKey: "NSSplitView Subview Frames " + Self.splitAutosaveName) == nil {
             split.splitView.layoutSubtreeIfNeeded()

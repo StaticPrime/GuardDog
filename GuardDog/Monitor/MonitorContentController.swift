@@ -23,8 +23,9 @@ final class MonitorContentController: NSViewController, NSSplitViewDelegate {
     private(set) var header: NSHostingView<MonitorHeader>?
     /// The chart and the filter bar, over the list.
     private(set) var monitorTop: NSHostingView<MonitorTop>?
-    /// The list, with the drawer under it.
-    let listSplit = NSSplitView()
+    /// The list, with the drawer under it: each on a panel of its own, the divider between them dragged in the gap on
+    /// the backdrop and not drawn.
+    let listSplit: NSSplitView = ClearSplitView()
     private(set) var drawerHost: NSHostingView<MonitorDrawer>?
     /// The Map layout: the apps and their connections, beside the map.
     private(set) var mapSplit: NSSplitView?
@@ -92,19 +93,15 @@ final class MonitorContentController: NSViewController, NSSplitViewDelegate {
         let panel = PanelView(look: .surface, radius: metrics.panelRadius, holding: stack)
         self.panel = panel
         let windowHeader = NSHostingView(rootView: WindowHeaderView(app: app, chrome: chrome, searchField: searchField))
-        // The header fills its band: what it holds never makes the window grow.
+        // The header fills its band: what it holds never makes the window grow. The window's root places it, from
+        // this column's start to the window's end, so it also runs over the inspector's pane.
         windowHeader.sizingOptions = []
+        windowHeader.translatesAutoresizingMaskIntoConstraints = false
         self.windowHeader = windowHeader
         let column = NSView()
-        for part in [windowHeader, panel] as [NSView] {
-            part.translatesAutoresizingMaskIntoConstraints = false
-            column.addSubview(part)
-        }
+        panel.translatesAutoresizingMaskIntoConstraints = false
+        column.addSubview(panel)
         NSLayoutConstraint.activate([
-            windowHeader.topAnchor.constraint(equalTo: column.topAnchor, constant: metrics.headerTop),
-            windowHeader.heightAnchor.constraint(equalToConstant: metrics.headerHeight),
-            windowHeader.leadingAnchor.constraint(equalTo: column.leadingAnchor),
-            windowHeader.trailingAnchor.constraint(equalTo: column.trailingAnchor),
             panel.topAnchor.constraint(equalTo: column.topAnchor, constant: metrics.panelTop),
             panel.leadingAnchor.constraint(equalTo: column.leadingAnchor, constant: metrics.edge),
             panel.trailingAnchor.constraint(equalTo: column.trailingAnchor, constant: -metrics.edge),
@@ -258,14 +255,9 @@ struct MonitorTop: View {
             MonitorChartPanel(monitor: monitor)
             MonitorFilterBar(monitor: monitor, settings: settings)
             if let problem = monitor.historyProblem, monitor.showsHistory {
-                HStack(spacing: 6) {
-                    Image(systemName: "exclamationmark.triangle.fill").foregroundStyle(Theme.warning)
-                    Text("The history couldn’t be read: \(problem)").font(.gd(11.5)).foregroundStyle(Theme.textSecondary)
-                    Spacer()
-                }
-                .padding(.horizontal, 14)
-                .frame(height: 26)
-                .background(Theme.barWash)
+                BackdropNote(symbol: "exclamationmark.triangle.fill", text: "The history couldn’t be read: \(problem)")
+                    .padding(.bottom, 10)
+                    .onBackdrop()
             }
         }
     }
@@ -315,39 +307,44 @@ struct MonitorHeader: View {
     var body: some View {
         VStack(spacing: 0) {
             UpdateBannerView(banner: UpdateController.shared.banner)
+            // On the backdrop, over the chart's card (Details) or the statistics' cards.
             if let chosenText {
                 HStack(spacing: 14) {
                     chosen(chosenText)
                     Spacer(minLength: 8)
                 }
-                .padding(.horizontal, 14)
-                .frame(height: 34)
-                .background(Theme.barWash)
-                .overlay(alignment: .bottom) { Rectangle().fill(Theme.divider).frame(height: 1) }
+                .padding(.bottom, 10)
+                .onBackdrop()
             }
         }
     }
 
-    /// The rows chosen in a capsule, with ✕ to choose none and show everything again.
+    /// The rows chosen in a frosted capsule on the backdrop (white words at 4.5:1 or better, as on a frosted pill), with
+    /// ✕ to choose none and show everything again.
     private func chosen(_ text: String) -> some View {
-        HStack(spacing: 5) {
+        HStack(spacing: 6) {
             Text(text)
-                .font(.gd(12))
-                .foregroundStyle(Theme.textPrimary)
+                .font(.gd(12, .semibold))
+                .foregroundStyle(Theme.onBackdrop)
                 .lineLimit(1)
                 .truncationMode(.middle)
             Button(action: showEverything) {
-                Image(systemName: "xmark.circle.fill").font(.system(size: 11)).foregroundStyle(Theme.textTertiary)
+                Image(systemName: "xmark").font(.system(size: 9, weight: .bold)).foregroundStyle(Theme.onBackdrop)
+                    .frame(width: 18, height: 18)
+                    .background(Circle().fill(.white.opacity(0.16)))
+                    .contentShape(Circle())
             }
             .buttonStyle(.plain)
             .help("Choose None, to Show Everything")
             .accessibilityLabel("Choose None")
         }
-        .padding(.leading, 9)
-        .padding(.trailing, 6)
-        .padding(.vertical, 3)
-        .background(Capsule().fill(Theme.accentFill.opacity(0.14)))
-        .overlay(Capsule().strokeBorder(Theme.accentText.opacity(0.35), lineWidth: 1))
+        .padding(.leading, 11)
+        .padding(.trailing, 5)
+        .frame(height: 28)
+        .background {
+            Capsule().fill(.white.opacity(0.1))
+            Capsule().strokeBorder(.white.opacity(0.22))
+        }
         .accessibilityElement(children: .contain)
         .accessibilityLabel("Chosen: \(text)")
     }
