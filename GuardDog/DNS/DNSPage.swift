@@ -2,43 +2,55 @@ import AppKit
 import GuardDogKit
 import SwiftUI
 
-/// The DNS page: how GuardDog's DNS proxy is doing (its state, its figures and each server's, the chosen ones and those
-/// asked unencrypted) and the lookups it answered, newest first, with each one's status, answer and time.
+/// The DNS page, on its backdrop: how GuardDog's DNS proxy is doing (its state, its figures and each server's, the
+/// chosen ones and those asked unencrypted) on cards, and the lookups it answered, newest first, with each one's status,
+/// answer and time, on a panel of their own that follows the Mac's light or dark.
 struct DNSPage: View {
     let app: AppModel
     @State private var search = ""
     /// How tall the figures are, so they take no more room than they need (and scroll past a point).
     @State private var figuresHeight: CGFloat = 0
+    /// How tall the page is: the figures take no more than a share of it.
+    @State private var pageHeight: CGFloat = 700
 
     private var dns: DNSModel { app.dns }
     private var settings: DNSSettings { app.state.settings.dns }
 
-    /// The figures never take more than this, so the lookups keep room.
-    static let figuresLimit: CGFloat = 300
+    /// The figures never take more than this share of the page (nor less than the least), so the lookups keep room.
+    static let figuresShare: CGFloat = 0.45
+    static let figuresLeast: CGFloat = 180
 
     var body: some View {
-        VStack(spacing: 0) {
-            PageHeader(title: "DNS", symbol: SidebarSymbols.dns) {
-                DNSStatusLabel(state: settings.isOn ? dns.report.state : .off)
-                BarDivider()
-                BarButton(title: "DNS Settings…", symbol: "gearshape", help: "Choose the DNS servers, exceptions and blocking") {
-                    SettingsWindowController.show(app, pane: .dns)
+        VStack(spacing: 12) {
+            Group {
+                PageHeader(title: "DNS", symbol: SidebarSymbols.dns) {
+                    DNSStatusLabel(state: settings.isOn ? dns.report.state : .off)
+                    BarButton(title: "DNS Settings…", symbol: "gearshape", help: "Choose the DNS servers, exceptions and blocking") {
+                        SettingsWindowController.show(app, pane: .dns)
+                    }
+                }
+                if let problem = app.dnsProxy.standing.problem, settings.isOn || app.dnsProxy.standing == .unsupported {
+                    NoticeLine(text: problem, tint: Theme.warning)
                 }
             }
-            if let problem = app.dnsProxy.standing.problem, settings.isOn || app.dnsProxy.standing == .unsupported {
-                NoticeLine(text: problem, tint: Theme.warning)
-            }
+            .onBackdrop()
             if !settings.isOn {
                 EmptyStateView(symbol: SidebarSymbols.dns, title: "GuardDog’s DNS proxy is off",
-                               message: "Turned on, it answers every app’s DNS lookups: encrypted, through the servers you choose, with names on a blocklist answered “no such domain”. It also tells GuardDog which app looked up which name.",
+                               message: "Turned on, it answers every app’s DNS lookups: encrypted, through the servers you choose, with names on a blocklist answered “no such domain”.",
                                buttonTitle: "Open DNS Settings") { SettingsWindowController.show(app, pane: .dns) }
+                    .onBackdrop()
             } else {
-                figures
-                filterBar
+                Group {
+                    figures
+                    filterBar
+                }
+                .onBackdrop()
                 log
+                    .frame(maxWidth: .infinity, maxHeight: .infinity)
+                    .surfacePanel()
             }
         }
-        .background(Theme.surfaceWash)
+        .onGeometryChange(for: CGFloat.self) { $0.size.height } action: { pageHeight = $0 }
         .onAppear { dns.watch() }
         .onDisappear { dns.unwatch() }
     }
@@ -46,54 +58,44 @@ struct DNSPage: View {
     // MARK: Figures
 
     private var figures: some View {
-        ScrollView {
+        let limit = max(Self.figuresLeast, pageHeight * Self.figuresShare)
+        let scrolls = figuresHeight > limit
+        return ScrollView {
             DNSMetricsView(report: dns.report, catalog: dns.catalogEntry)
-                .padding(.horizontal, 14)
-                .padding(.vertical, 10)
+                .padding(.bottom, scrolls ? 12 : 0)
                 .onGeometryChange(for: CGFloat.self) { $0.size.height } action: { figuresHeight = $0 }
         }
         .scrollBounceBehavior(.basedOnSize)
-        .frame(height: min(max(figuresHeight, 60), Self.figuresLimit))
-        .background(Theme.canvasWash)
-        .overlay(alignment: .bottom) { Rectangle().fill(Theme.divider).frame(height: 1) }
+        .frame(height: min(max(figuresHeight, 60), limit))
+        // Cut short, the figures fade out at the foot rather than stop mid-line.
+        .mask {
+            VStack(spacing: 0) {
+                Color.black
+                if scrolls { LinearGradient(colors: [.black, .clear], startPoint: .top, endPoint: .bottom).frame(height: 28) }
+            }
+        }
         .accessibilityLabel("DNS figures")
     }
 
+    /// The search, what's shown, and Pause and Clear: frosted, on the backdrop over the lookups.
     private var filterBar: some View {
         HStack(spacing: 10) {
-            TextField("Search lookups", text: $search)
-                .textFieldStyle(.roundedBorder)
-                .frame(minWidth: 110, maxWidth: 200)
-                .onSubmit { dns.query.search = search }
+            FrostedSearchField(prompt: "Search lookups", text: $search) { dns.query.search = search }
+                .frame(minWidth: 120, maxWidth: 220)
                 .onChange(of: search) { _, text in dns.query.search = text }
-                .accessibilityLabel("Search lookups")
-            Picker("Show", selection: Binding(get: { dns.query.show }, set: { dns.query.show = $0 })) {
-                ForEach(DNSLogQuery.Show.allCases, id: \.self) { Text(Self.title($0)).tag($0) }
-            }
-            .pickerStyle(.segmented)
-            .labelsHidden()
-            .controlSize(.small)
-            .fixedSize()
+            FrostedPicker(label: "Show", selection: Binding(get: { dns.query.show }, set: { dns.query.show = $0 }),
+                          choices: DNSLogQuery.Show.allCases.map { .init(value: $0, title: Self.title($0)) }, compact: true)
             Spacer(minLength: 6)
-            // In a narrow window the buttons lose their titles, then the count goes.
+            // In a narrow window the buttons lose their titles.
             ViewThatFits(in: .horizontal) {
-                listButtons(titled: true, counted: true)
-                listButtons(titled: false, counted: true)
-                listButtons(titled: false, counted: false)
+                listButtons(titled: true)
+                listButtons(titled: false)
             }
         }
-        .padding(.horizontal, 14)
-        .padding(.vertical, 7)
-        .background(Theme.barWash)
-        .overlay(alignment: .bottom) { Rectangle().fill(Theme.divider).frame(height: 1) }
     }
 
-    private func listButtons(titled: Bool, counted: Bool) -> some View {
-        HStack(spacing: 10) {
-            if counted {
-                Text(countText).font(.gd(11.5)).foregroundStyle(dns.isPaused ? Theme.warning : Theme.textSecondary).monospacedDigit()
-                    .lineLimit(1).fixedSize()
-            }
+    private func listButtons(titled: Bool) -> some View {
+        HStack(spacing: 8) {
             BarButton(title: titled ? (dns.isPaused ? "Resume" : "Pause") : nil, symbol: dns.isPaused ? "play.fill" : "pause.fill",
                       help: dns.isPaused ? "Resume: list new lookups again" : "Pause: hold the list still; lookups go on, and show once it’s resumed",
                       isOn: dns.isPaused) { dns.isPaused.toggle() }
@@ -101,11 +103,6 @@ struct DNSPage: View {
             BarButton(title: titled ? "Clear" : nil, symbol: "clear", help: "Clear: empty the list, so only lookups from now on are listed") { dns.clear() }
                 .fixedSize()
         }
-    }
-
-    private var countText: String {
-        let count = dns.entries.count == 1 ? "1 lookup" : "\(dns.entries.count.formatted()) lookups"
-        return dns.isPaused ? "Paused · \(count)" : count
     }
 
     static func title(_ show: DNSLogQuery.Show) -> String {
@@ -123,8 +120,7 @@ struct DNSPage: View {
         if dns.entries.isEmpty {
             let unfiltered = dns.query == DNSLogQuery()
             EmptyStateView(symbol: "magnifyingglass",
-                           title: !unfiltered ? "No lookups match" : dns.clearedAt != nil ? "No lookups since the list was cleared" : "No lookups yet",
-                           message: unfiltered ? "Lookups show here as apps make them." : nil)
+                           title: !unfiltered ? "No lookups match" : dns.clearedAt != nil ? "No lookups since the list was cleared" : "No lookups yet")
         } else {
             Table(dns.entries, selection: Binding(get: { dns.selection }, set: { dns.selection = $0 })) {
                 TableColumn("Time") { entry in
@@ -214,39 +210,54 @@ struct DNSPage: View {
     }
 }
 
-/// The proxy's state: a light and a word or two.
+/// The proxy's state: a light and a word or two. On a backdrop, a frosted capsule with white words.
 struct DNSStatusLabel: View {
     let state: DNSState?
+    @Environment(\.isOnBackdrop) private var isOnBackdrop
 
     var body: some View {
-        HStack(spacing: 6) {
-            ColorDot(color: DNSText.color(state))
-            Text(state?.title ?? DNSState.off.title).font(.gd(12)).foregroundStyle(Theme.textSecondary).lineLimit(1)
+        Group {
+            if isOnBackdrop {
+                StatusCapsule(title: title, color: DNSBackdropLight.color(state))
+            } else {
+                HStack(spacing: 6) {
+                    ColorDot(color: DNSText.color(state))
+                    Text(title).font(.gd(12)).foregroundStyle(Theme.textSecondary).lineLimit(1)
+                }
+            }
         }
         .accessibilityElement(children: .combine)
-        .accessibilityLabel("DNS: \(state?.title ?? DNSState.off.title)")
+        .accessibilityLabel("DNS: \(title)")
     }
+
+    private var title: String { state?.title ?? DNSState.off.title }
 }
 
-/// A line across the page that says something needs attention.
+/// A line across the page that says something needs attention. On a backdrop, a darker strip with white words.
 struct NoticeLine: View {
     let text: String
     var tint: Color = Theme.warning
+    @Environment(\.isOnBackdrop) private var isOnBackdrop
 
     var body: some View {
-        HStack(alignment: .firstTextBaseline, spacing: 7) {
-            Image(systemName: "exclamationmark.triangle.fill").foregroundStyle(tint)
-            Text(text).font(.gd(12)).foregroundStyle(Theme.textPrimary).fixedSize(horizontal: false, vertical: true)
-            Spacer(minLength: 0)
+        if isOnBackdrop {
+            BackdropNote(symbol: "exclamationmark.triangle.fill", text: text)
+        } else {
+            HStack(alignment: .firstTextBaseline, spacing: 7) {
+                Image(systemName: "exclamationmark.triangle.fill").foregroundStyle(tint)
+                Text(text).font(.gd(12)).foregroundStyle(Theme.textPrimary).fixedSize(horizontal: false, vertical: true)
+                Spacer(minLength: 0)
+            }
+            .padding(.horizontal, 14)
+            .padding(.vertical, 8)
+            .background(tint.opacity(0.10))
+            .overlay(alignment: .bottom) { Rectangle().fill(Theme.divider).frame(height: 1) }
         }
-        .padding(.horizontal, 14)
-        .padding(.vertical, 8)
-        .background(tint.opacity(0.10))
-        .overlay(alignment: .bottom) { Rectangle().fill(Theme.divider).frame(height: 1) }
     }
 }
 
-/// The inspector beside the DNS page: the lookup that's chosen, and where lookups go.
+/// The inspector beside the DNS page: the lookup that's chosen, and where lookups go. (The page itself says how many
+/// were answered and blocked.)
 struct DNSInspector: View {
     let app: AppModel
 
@@ -271,6 +282,9 @@ struct DNSInspector: View {
         }
         InspectorCard(title: "Where lookups go") {
             PropertyRow(label: "Proxy", value: settings.isOn ? dns.report.state.title : "Off")
+            if settings.isOn, let started = dns.report.startedAt {
+                PropertyRow(label: "Started", value: started.formatted(.relative(presentation: .named)))
+            }
             if settings.servers.isEmpty {
                 PropertyRow(label: "Servers", value: "The network’s own")
             } else {
@@ -288,15 +302,6 @@ struct DNSInspector: View {
             if !settings.unencryptedProfiles.isEmpty {
                 PropertyRow(label: "Unencrypted", value: DNSExceptionText.profileNames(settings.unencryptedProfiles, profiles: app.state.library.profiles),
                             tint: Theme.warning)
-            }
-        }
-        InspectorCard(title: "Since it started") {
-            PropertyRow(label: "Lookups", value: dns.report.lookups.formatted())
-            PropertyRow(label: "Answered", value: DNSText.percent(dns.report.successRate))
-            PropertyRow(label: "Blocked", value: dns.report.blocked.formatted())
-            PropertyRow(label: "Failed", value: dns.report.failed.formatted())
-            if let started = dns.report.startedAt {
-                PropertyRow(label: "Started", value: started.formatted(.relative(presentation: .named)))
             }
         }
     }
