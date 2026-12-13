@@ -1,12 +1,13 @@
 import AppKit
 import GuardDogKit
 
-/// Over the Map view's list: the Monitor's search, the same one the toolbar's field edits (so the two always agree), with
-/// three menus at its right end: which way the connections go, what was decided about them, and the time the list, the
-/// map and the chart cover. The direction's and the verdict's buttons are filled with GuardDog's orange while they narrow
-/// what's shown; the time's says its time, and is filled only for From Now, a past page or a range. ⌘F comes
-/// here while the Map view shows; Esc clears the search (and, with nothing in it, gives the list the keyboard), as ↓ and
-/// Return do.
+/// Over the Map view's list: the Monitor's search, the same one the window header's field edits (so the two always
+/// agree), with three menus at its right end: which way the connections go, what was decided about them, and the time
+/// the list, the map and the chart cover. A softly filled rounded field on the page's panel, following the Mac's light or
+/// dark, its edge orange while it has the keyboard. The direction's and the verdict's buttons are filled with GuardDog's
+/// orange while they narrow what's shown; the time's says its time, and is filled only for From Now, a past page or a
+/// range. ⌘F comes here while the Map view shows; Esc clears the search (and, with nothing in it, gives the list the
+/// keyboard), as ↓ and Return do.
 final class MapSearchBar: NSView, NSTextFieldDelegate {
     /// The three menus, in their order along the field.
     enum Kind: CaseIterable {
@@ -22,7 +23,12 @@ final class MapSearchBar: NSView, NSTextFieldDelegate {
         }
     }
 
-    static let height: CGFloat = 28
+    static let height: CGFloat = 30
+    static let radius: CGFloat = 9
+    /// What the field (and the order button beside it) is filled with: the panel, a shade darker or lighter. The search
+    /// typed in it reads at 14.7:1 in light and 9.6:1 in dark, and its placeholder at 5:1 and 4.6:1.
+    static let fill = Theme.dynamic(light: 0x1D1F21, dark: 0xFFFFFF, lightAlpha: 0.06, darkAlpha: 0.08)
+    static let fillNS = Theme.dynamicNS(light: 0x1D1F21, dark: 0xFFFFFF, lightAlpha: 0.06, darkAlpha: 0.08)
 
     let monitor: MonitorModel
     let field = MapSearchTextField()
@@ -47,7 +53,7 @@ final class MapSearchBar: NSView, NSTextFieldDelegate {
         field.toolTip = "Search apps, hosts, addresses, ports, places and networks (⌘F). app:Safari, host:example.com, ip:, port:, city:, "
             + "country: and org: narrow a word; a leading - leaves out what matches."
         field.setAccessibilityLabel("Search")
-        field.setAccessibilityHelp("Narrows the list and the map to the apps and hosts that match, as the toolbar’s search does")
+        field.setAccessibilityHelp("Narrows the list and the map to the apps and hosts that match, as the window’s search does")
         field.onFocus = { [weak self] focused in self?.isEditing = focused }
         addSubview(field)
 
@@ -89,12 +95,12 @@ final class MapSearchBar: NSView, NSTextFieldDelegate {
     // MARK: Drawing and laying out
 
     override func draw(_ dirtyRect: NSRect) {
-        let radius = bounds.height / 2
-        let shape = NSBezierPath(roundedRect: bounds.insetBy(dx: 0.75, dy: 0.75), xRadius: radius - 0.75, yRadius: radius - 0.75)
-        Theme.surfaceWashNS.setFill()
+        let shape = NSBezierPath(roundedRect: bounds.insetBy(dx: 0.75, dy: 0.75), xRadius: Self.radius - 0.75, yRadius: Self.radius - 0.75)
+        Self.fillNS.setFill()
         shape.fill()
-        (isEditing ? Theme.accentNS : Theme.dividerNS).setStroke()
-        shape.lineWidth = isEditing ? 1.5 : 1
+        guard isEditing else { return }
+        Theme.accentNS.setStroke()
+        shape.lineWidth = 1.5
         shape.stroke()
     }
 
@@ -133,7 +139,7 @@ final class MapSearchBar: NSView, NSTextFieldDelegate {
         return window.makeFirstResponder(field)
     }
 
-    /// Typing: the Monitor's search, which narrows the list and the map at once, as the toolbar's field does.
+    /// Typing: the Monitor's search, which narrows the list and the map at once, as the window header's field does.
     func controlTextDidChange(_ notification: Notification) {
         if monitor.search != field.stringValue { monitor.search = field.stringValue }
         updateClearButton()
@@ -179,7 +185,7 @@ final class MapSearchBar: NSView, NSTextFieldDelegate {
         return nil
     }
 
-    /// The search changed elsewhere (the toolbar's field, Focus on This, a click on the map): the field shows it.
+    /// The search changed elsewhere (the window header's field, Focus on This, a click on the map): the field shows it.
     private func updateSearch() {
         if field.stringValue != monitor.search { field.stringValue = monitor.search }
         updateClearButton()

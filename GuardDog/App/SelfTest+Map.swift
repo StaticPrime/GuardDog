@@ -375,6 +375,19 @@ extension SelfTest {
                                              span: MKCoordinateSpan(latitudeDelta: 4, longitudeDelta: 4)), animated: false)
         check("zoomed in to a country, MapKit’s scale shows, with the legend under it",
               await waitFor(2) { mapView.showsScale && map.hover.showsScale })
+        // The map's own compass and zoom buttons, in place of MapKit's: dragged round, the compass turns the map, its needle
+        // following; clicked, it turns the map back to north.
+        check("the map has its own compass and zoom buttons, at the bottom right, in place of MapKit’s",
+              !mapView.showsCompass && !mapView.showsZoomControls && map.controlsFrame.maxX > mapView.bounds.width * 0.8
+                  && map.controlsFrame.maxY > mapView.bounds.height * 0.8, "\(map.controlsFrame)")
+        map.turn(to: 40, animated: false)
+        check("turning the compass turns the map, and its needle", await waitFor(2) {
+            abs(mapView.camera.heading - 40) < 1 && abs(map.hover.heading - 40) < 1
+        } && map.userMoved, "\(Int(mapView.camera.heading))°, the needle \(Int(map.hover.heading))°")
+        map.turnNorth()
+        check("…and clicking it turns the map back to north", await waitFor(2) {
+            min(mapView.camera.heading, 360 - mapView.camera.heading) < 0.5 && min(map.hover.heading, 360 - map.hover.heading) < 0.5
+        }, "\(Int(mapView.camera.heading))°")
         map.showAll(animated: false)
         check("Show All fits it to the places again", !map.userMoved && abs(mapView.visibleMapRect.width - fitted.width) < fitted.width * 0.01)
         check("…and the scale goes", await waitFor(2) { !mapView.showsScale && !map.hover.showsScale })
@@ -399,7 +412,7 @@ extension SelfTest {
         check("…then each place as a button, the busiest first, named with its place, connections and state",
               buttons.map(\.key) == places.map(\.id) && buttons.first?.accessibilityRole() == .button
                   && buttons.first?.accessibilityLabel() == places.first?.spokenTitle, buttons.first?.accessibilityLabel() ?? "no buttons")
-        check("…then MapKit’s own controls", (children.last as? NSView) === map.mapView)
+        check("…then the map view, with MapKit’s own parts", (children.last as? NSView) === map.mapView)
         let markers = map.mapView.annotations.compactMap { map.mapView.view(for: $0) }
         check("…and not the markers themselves, which a bubble can hide", !markers.isEmpty && markers.allSatisfy { !$0.isAccessibilityElement() })
         // Once MapKit has put the markers where the map now shows them.

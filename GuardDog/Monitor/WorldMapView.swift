@@ -10,7 +10,9 @@ import SwiftUI
 /// again, or the empty map, lists them all. Where addresses are is worked out on this Mac; Apple Maps is asked only for
 /// the map of the area shown.
 ///
-/// The Map layout's: with a legend, notes for the history and the search, and a card for the place chosen.
+/// The Map layout's: on the page's panel, inset from its edges with rounded corners of its own, with a legend, notes for
+/// the history and the search, Show All, the compass and the zoom buttons laid over it as dark frosted chips (they read
+/// the same on a light map as on a dark one), and a card for the place chosen.
 struct WorldMapView: View {
     let monitor: MonitorModel
     let settings: AppSettings
@@ -19,9 +21,14 @@ struct WorldMapView: View {
     /// The map's size and the legend's and notes', so the place card goes beside them where there's room, else under them.
     @State private var size = CGSize.zero
     @State private var notesSize = CGSize.zero
+    /// How tall Show All, the compass and the zoom buttons are together, so the place card stops above them.
+    @State private var controlsHeight: CGFloat = 0
 
     /// The map's own points, for where the notes and the card lie over it.
     private nonisolated static let space = "GuardDog map"
+    /// How far the map sits in from the panel's edges and the divider, and how round its corners are.
+    static let inset: CGFloat = 8
+    static let cornerRadius: CGFloat = 12
 
     var body: some View {
         // Every place the list would show, for the card and the legend; the map itself shows what's chosen in the list.
@@ -30,6 +37,7 @@ struct WorldMapView: View {
         let home = GeoLookup.home(chosen: settings.mapLocation).map { CLLocationCoordinate2D(latitude: $0.latitude, longitude: $0.longitude) }
         let chosen = chosenPlace(all)
         let beside = size.width - notesSize.width - 30 >= MapPlaceCard.width
+        let shape = RoundedRectangle(cornerRadius: Self.cornerRadius, style: .continuous)
         PlacesMapView(controller: map,
                       content: PlacesMapController.Content(places: places, home: home, chosen: monitor.mapPlaces,
                                                            style: settings.mapStyle, summary: summary(places)),
@@ -49,26 +57,34 @@ struct WorldMapView: View {
                 MapHoverLabel(hover: map.hover, places: Dictionary(places.map { ($0.id, $0) }, uniquingKeysWith: { first, _ in first }),
                               home: homeText)
             }
-            // Clear of MapKit's own: its scale at the top left, its zoom control and compass at the bottom right, and its
-            // logo and Legal link at the bottom left.
+            // Clear of MapKit's own: its scale at the top left, and its logo and Legal link at the bottom left.
             .overlay(alignment: .topLeading) {
                 notes(places, card: beside ? nil : chosen)
                     .onGeometryChange(for: CGRect.self) { $0.frame(in: .named(Self.space)) } action: { map.notesFrame = $0 }
             }
             .overlay(alignment: .topTrailing) {
-                // Above Show All and MapKit's zoom control.
+                // Above Show All, the compass and the zoom buttons.
                 if beside, let chosen {
-                    card(chosen, maxHeight: size.height - 150)
+                    card(chosen, maxHeight: size.height - controlsHeight - 30)
                         .onGeometryChange(for: CGRect.self) { $0.frame(in: .named(Self.space)) } action: { map.cardFrame = $0 }
                         .onDisappear { map.cardFrame = .zero }
                         .padding(10)
                 }
             }
             .overlay(alignment: .bottomTrailing) {
-                ShowAllButton { map.showAll() }.padding(.trailing, 10).padding(.bottom, 90)
+                MapControls(map: map)
+                    .onGeometryChange(for: CGRect.self) { $0.frame(in: .named(Self.space)) } action: { frame in
+                        map.controlsFrame = frame
+                        controlsHeight = frame.height
+                    }
+                    .padding(10)
             }
             .background(Theme.canvas)
             .coordinateSpace(.named(Self.space))
+            .clipShape(shape)
+            // A fine edge, so a light map stands apart from a light panel.
+            .overlay(shape.strokeBorder(Theme.divider))
+            .padding(Self.inset)
     }
 
     private var actions: PlacesMapController.Actions {
@@ -100,7 +116,7 @@ struct WorldMapView: View {
     private func notes(_ places: [MapPlace], card place: MapPlace?) -> some View {
         VStack(alignment: .leading, spacing: 6) {
             VStack(alignment: .leading, spacing: 6) {
-                MapLegend(monitor: monitor, places: places)
+                MapLegend(places: places)
                 narrowing
             }
             .onGeometryChange(for: CGSize.self) { $0.size } action: { notesSize = $0 }
@@ -177,9 +193,9 @@ struct WorldMapView: View {
     }
 }
 
-/// Active, Idle and Denied, and how many places there are, or which are chosen, with a way to show every place again.
+/// Active, Idle and Denied, and Country only when there are such places. (The places chosen are said beside the list,
+/// with its way to show every place again.)
 private struct MapLegend: View {
-    let monitor: MonitorModel
     let places: [MapPlace]
 
     var body: some View {
@@ -190,53 +206,31 @@ private struct MapLegend: View {
             if places.contains(where: \.isCountryOnly) {
                 LegendDot(color: Theme.mapIdle, title: "Country only", hollow: true)
             }
-            Rectangle().fill(Theme.divider).frame(width: 1, height: 12)
-            if monitor.mapPlaces.isEmpty {
-                Text(places.isEmpty ? "No places" : (places.count == 1 ? "1 place" : "\(places.count) places"))
-                    .font(.gd(11)).foregroundStyle(Theme.textSecondary).monospacedDigit()
-            } else {
-                Text(chosenText).font(.gd(11, .medium)).foregroundStyle(Theme.accentText).lineLimit(1)
-                Button { monitor.mapPlaces = [] } label: {
-                    Image(systemName: "xmark.circle.fill").font(.system(size: 11)).foregroundStyle(Theme.textSecondary)
-                }
-                .buttonStyle(.plain)
-                .help("Show every place’s connections")
-                .accessibilityLabel("Show Every Place")
-            }
         }
-        .padding(.horizontal, 10)
-        .frame(height: 26)
-        .glassPane(in: Capsule())
-        .shadow(color: .black.opacity(0.12), radius: 3, y: 1)
+        .padding(.horizontal, 11)
+        .frame(height: 28)
+        .mapChip(in: RoundedRectangle(cornerRadius: 10, style: .continuous))
         .fixedSize()
         .accessibilityElement(children: .contain)
         .accessibilityLabel("Legend")
     }
-
-    /// "Only Frankfurt am Main", or "3 places chosen".
-    private var chosenText: String {
-        if monitor.mapPlaces.count == 1, let key = monitor.mapPlaces.first {
-            let title = places.first { $0.id == key }?.shortTitle
-                ?? monitor.mapHosts.lazy.compactMap(\.mapLocation).first { $0.key == key }.map { $0.place?.city ?? $0.title }
-            return "Only " + (title ?? "1 place")
-        }
-        return "\(monitor.mapPlaces.count) places chosen"
-    }
 }
 
+/// A colour of the legend: its dot, in the dark look the chip is drawn in (the markers' colours, lightened enough to
+/// stand out at 3.6:1 or better from the chip), and its name in white.
 private struct LegendDot: View {
     let color: Color
     let title: String
     var hollow = false
 
     var body: some View {
-        HStack(spacing: 4) {
+        HStack(spacing: 5) {
             if hollow {
                 Circle().strokeBorder(color, lineWidth: 2).frame(width: 9, height: 9)
             } else {
                 Circle().fill(color).frame(width: 8, height: 8)
             }
-            Text(title).font(.gd(11)).foregroundStyle(Theme.textSecondary)
+            Text(title).font(.gd(11.5, .medium)).foregroundStyle(Theme.onBackdropSecondary)
         }
     }
 }
@@ -254,25 +248,25 @@ private struct MapNote: View {
 
     var body: some View {
         HStack(spacing: 6) {
-            Image(systemName: symbol).font(.system(size: 11, weight: .semibold)).foregroundStyle(Theme.accentText).accessibilityHidden(true)
-            Text(text).font(.gd(11.5, .medium)).foregroundStyle(Theme.textPrimary).lineLimit(1).truncationMode(.middle)
+            Image(systemName: symbol).font(.system(size: 11.5, weight: .semibold)).foregroundStyle(Theme.onBackdropAccent)
+                .accessibilityHidden(true)
+            Text(text).font(.gd(11.5, .medium)).foregroundStyle(Theme.onBackdrop).lineLimit(1).truncationMode(.middle)
             if let button {
                 BarButton(title: button, help: buttonHelp ?? button, action: action).fixedSize()
             } else {
                 Button(action: action) {
-                    Image(systemName: "xmark.circle.fill").font(.system(size: 11)).foregroundStyle(Theme.textSecondary)
+                    Image(systemName: "xmark.circle.fill").font(.system(size: 12)).foregroundStyle(Theme.onBackdropSecondary)
                 }
                 .buttonStyle(.plain)
                 .help(clearHelp ?? "Clear")
                 .accessibilityLabel(clearHelp ?? "Clear")
             }
         }
-        .padding(.leading, 10)
-        .padding(.trailing, button == nil ? 8 : 3)
-        .frame(height: 28)
+        .padding(.leading, 11)
+        .padding(.trailing, button == nil ? 9 : 3)
+        .frame(height: 30)
+        .mapChip(in: RoundedRectangle(cornerRadius: 10, style: .continuous))
         .frame(maxWidth: 420, alignment: .leading)
-        .glassPane(in: Capsule())
-        .shadow(color: .black.opacity(0.12), radius: 3, y: 1)
         .fixedSize(horizontal: false, vertical: true)
         .help(help)
         .accessibilityElement(children: .contain)
@@ -289,22 +283,155 @@ private struct UnderScale: ViewModifier {
     }
 }
 
-/// Fits every place and this Mac in the map again.
-private struct ShowAllButton: View {
-    let action: () -> Void
+// MARK: The map's controls
+
+/// At the map's bottom right: Show All, then the compass, then the zoom buttons, each a dark frosted chip.
+private struct MapControls: View {
+    let map: PlacesMapController
 
     var body: some View {
-        BarButton(title: "Show All", symbol: "arrow.up.left.and.arrow.down.right",
-                  help: "Show All: every place and this Mac", action: action)
-            .fixedSize()
-            .padding(2)
-            .glassPane(in: Capsule())
-            .shadow(color: .black.opacity(0.12), radius: 3, y: 1)
+        VStack(alignment: .trailing, spacing: 8) {
+            MapChipButton(symbol: "arrow.up.left.and.arrow.down.right", title: "Show All", label: "Show All",
+                          help: "Show All: every place and this Mac") { map.showAll() }
+                .mapChip(in: RoundedRectangle(cornerRadius: 10, style: .continuous))
+            MapCompass(map: map)
+            MapZoomButtons(map: map)
+        }
     }
 }
 
-/// The one place chosen: where it is, and the hosts there with their apps, traffic and what was decided. Choosing a host
-/// shows it in the inspector.
+/// Zoom in and out, about the map's middle (as + and − do while the map has the keyboard).
+private struct MapZoomButtons: View {
+    let map: PlacesMapController
+
+    var body: some View {
+        VStack(spacing: 0) {
+            MapChipButton(symbol: "plus", label: "Zoom In", help: "Zoom In (+)") { map.zoom(by: 2) }
+            Rectangle().fill(.white.opacity(0.22)).frame(width: 16, height: 1)
+            MapChipButton(symbol: "minus", label: "Zoom Out", help: "Zoom Out (−)") { map.zoom(by: 0.5) }
+        }
+        .mapChip(in: RoundedRectangle(cornerRadius: 10, style: .continuous))
+    }
+}
+
+/// A button on a chip over the map: a white symbol (Show All's with its title), lit while the pointer is on it.
+private struct MapChipButton: View {
+    let symbol: String
+    var title: String?
+    let label: String
+    let help: String
+    let action: () -> Void
+    @State private var hovering = false
+
+    var body: some View {
+        Button(action: action) {
+            HStack(spacing: 6) {
+                Image(systemName: symbol).font(.system(size: title == nil ? 13 : 12, weight: .semibold))
+                if let title { Text(title).font(.gd(12, .semibold)).lineLimit(1) }
+            }
+            .foregroundStyle(Theme.onBackdrop)
+            .padding(.horizontal, title == nil ? 0 : 11)
+            .frame(minWidth: MapCompass.size, minHeight: 30)
+            .background(Rectangle().fill(.white.opacity(hovering ? 0.14 : 0)))
+            .contentShape(Rectangle())
+        }
+        .buttonStyle(.plain)
+        .onHover { hovering = $0 }
+        .help(help)
+        .accessibilityLabel(label)
+    }
+}
+
+/// Which way the map is turned: the needle points north, its red half first. Clicking it turns the map back to north;
+/// dragging round it turns the map, as a trackpad's rotate does.
+private struct MapCompass: View {
+    let map: PlacesMapController
+    /// Where a drag round the compass started: the map's heading then, and the pointer's angle from the compass's middle.
+    @State private var turning: (heading: Double, angle: Double)?
+    @State private var hovering = false
+
+    static let size: CGFloat = 32
+
+    var body: some View {
+        let heading = map.hover.heading
+        CompassNeedle()
+            .frame(width: 12, height: 22)
+            .rotationEffect(.degrees(-heading))
+            .frame(width: Self.size, height: Self.size)
+            .background(Circle().fill(.white.opacity(hovering ? 0.14 : 0)))
+            .mapChip(in: Circle())
+            .contentShape(Circle())
+            .onHover { hovering = $0 }
+            .gesture(
+                DragGesture(minimumDistance: 0)
+                    .onChanged { value in
+                        guard hypot(value.translation.width, value.translation.height) >= 3 else { return }
+                        let angle = Self.angle(of: value.location)
+                        let start = turning ?? (map.hover.heading, Self.angle(of: value.startLocation))
+                        turning = start
+                        map.turn(to: start.heading - (angle - start.angle), animated: false)
+                    }
+                    .onEnded { _ in
+                        if turning == nil { map.turnNorth() }
+                        turning = nil
+                    }
+            )
+            .help("Compass: click to turn the map to north, or drag round it to turn the map")
+            .accessibilityElement()
+            .accessibilityAddTraits(.isButton)
+            .accessibilityLabel("Compass")
+            .accessibilityValue(heading.magnitude < 0.5 ? "North up" : "Turned \(Int(heading.rounded()))°")
+            .accessibilityHint("Turns the map to north")
+            .accessibilityAction { map.turnNorth() }
+    }
+
+    /// A point's angle round the compass's middle, clockwise from straight up, in degrees.
+    private static func angle(of point: CGPoint) -> Double {
+        atan2(point.x - size / 2, size / 2 - point.y) * 180 / .pi
+    }
+}
+
+/// The compass's needle, upright: the north half red, the south half white.
+private struct CompassNeedle: View {
+    var body: some View {
+        Canvas { context, size in
+            let middle = CGPoint(x: size.width / 2, y: size.height / 2)
+            var north = Path()
+            north.move(to: CGPoint(x: middle.x, y: 0))
+            north.addLine(to: CGPoint(x: size.width, y: middle.y))
+            north.addLine(to: CGPoint(x: 0, y: middle.y))
+            north.closeSubpath()
+            var south = Path()
+            south.move(to: CGPoint(x: 0, y: middle.y))
+            south.addLine(to: CGPoint(x: size.width, y: middle.y))
+            south.addLine(to: CGPoint(x: middle.x, y: size.height))
+            south.closeSubpath()
+            context.fill(north, with: .color(Theme.onBackdropAlarm))
+            context.fill(south, with: .color(Theme.onBackdropSecondary))
+        }
+        .accessibilityHidden(true)
+    }
+}
+
+extension View {
+    /// What's laid over the map: a dark frosted chip with white words, as on the window's backdrop, so it reads the same
+    /// on a light map as on a dark one. GuardDog's deep navy at 0.78 over the frosting: white words read at 8.6:1 or
+    /// better whatever's under it (white at 0.88, 7.1:1), and the legend's dots stand out at 3.6:1 or better.
+    func mapChip(in shape: some InsettableShape) -> some View {
+        onBackdrop()
+            // A button's highlight keeps to the chip's corners.
+            .clipShape(shape)
+            .background(shape.fill(Theme.pawInk.opacity(0.78)))
+            .background(.ultraThinMaterial, in: shape)
+            .overlay(shape.strokeBorder(.white.opacity(0.18)))
+            .environment(\.colorScheme, .dark)
+            .shadow(color: .black.opacity(0.22), radius: 4, y: 1)
+    }
+}
+
+/// The one place chosen: where it is, and the hosts there with their apps, traffic and what was decided, on a small
+/// solid panel that follows the Mac's light or dark, as the list beside the map does. Choosing a host shows it in the
+/// inspector.
 struct MapPlaceCard: View {
     let place: MapPlace
     let hosts: [HostSummary]
@@ -352,8 +479,9 @@ struct MapPlaceCard: View {
         }
         .padding(12)
         .frame(width: Self.width)
-        .glassPane(in: RoundedRectangle(cornerRadius: 12, style: .continuous))
-        .shadow(color: .black.opacity(0.16), radius: 8, y: 2)
+        .background(RoundedRectangle(cornerRadius: 14, style: .continuous).fill(Theme.surface))
+        .overlay(RoundedRectangle(cornerRadius: 14, style: .continuous).strokeBorder(Theme.divider))
+        .shadow(color: .black.opacity(0.22), radius: 10, y: 3)
         .accessibilityElement(children: .contain)
         .accessibilityLabel("\(place.fullTitle), \(place.figures)")
     }
@@ -437,7 +565,8 @@ extension RuleState {
     }
 }
 
-/// What the pointer is over, beside it: a place with its hosts and traffic, a bubble of places, or this Mac.
+/// What the pointer is over, beside it on a dark frosted chip: a place with its hosts and traffic, a bubble of places, or
+/// this Mac.
 private struct MapHoverLabel: View {
     let hover: MapHoverModel
     let places: [String: MapPlace]
@@ -450,15 +579,14 @@ private struct MapHoverLabel: View {
                 let left = point.x > geometry.size.width * 0.62
                 let above = point.y > geometry.size.height * 0.62
                 VStack(alignment: .leading, spacing: 2) {
-                    Text(lines.title).font(.gd(12, .semibold)).foregroundStyle(Theme.textPrimary)
+                    Text(lines.title).font(.gd(12, .semibold)).foregroundStyle(Theme.onBackdrop)
                     ForEach(Array(lines.details.enumerated()), id: \.offset) { _, line in
-                        Text(line).font(.gd(11)).foregroundStyle(Theme.textSecondary).monospacedDigit()
+                        Text(line).font(.gd(11)).foregroundStyle(Theme.onBackdropSecondary).monospacedDigit()
                     }
                 }
-                .padding(.horizontal, 9)
-                .padding(.vertical, 6)
-                .glassPane(in: RoundedRectangle(cornerRadius: 7, style: .continuous))
-                .shadow(color: .black.opacity(0.14), radius: 4, y: 1)
+                .padding(.horizontal, 10)
+                .padding(.vertical, 7)
+                .mapChip(in: RoundedRectangle(cornerRadius: 9, style: .continuous))
                 .fixedSize()
                 .frame(width: left ? max(point.x - 12, 0) : nil, height: above ? max(point.y - 10, 0) : nil,
                        alignment: left ? (above ? .bottomTrailing : .topTrailing) : (above ? .bottomLeading : .topLeading))

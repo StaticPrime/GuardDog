@@ -3,8 +3,8 @@ import AppKit
 import GuardDogKit
 import SwiftUI
 
-/// The search field over the Map view's list, against the sample filter. It's the Monitor's search, the one the toolbar's
-/// field edits: typing in either narrows the list as it goes and shows in the other; Esc clears it, and ⌘F comes to it
+/// The search field over the Map view's list, against the sample filter. It's the Monitor's search, the one the window
+/// header's field edits: typing in either narrows the list as it goes and shows in the other; Esc clears it, and ⌘F comes to it
 /// while the Map view shows. Its direction and verdict menus set the Monitor's filters and narrow the list, and choosing
 /// what's chosen again lets go. Its time menu sets the chart's page, ending now (Show All: the year), which the button
 /// shows in a few letters and the chart under the list shows too, whichever of them changes it; and From Now. In the Map
@@ -53,8 +53,9 @@ extension SelfTest {
 
     private static func checkSearchTyping(_ app: AppModel, _ controller: MainWindowController, _ bar: MapSearchBar, _ panel: MapPanelController) async {
         let monitor = app.monitor
-        guard let window = controller.window, let toolbarField = toolbarSearchField(controller) else {
-            check("the window has the toolbar’s search field, beside the panel’s", false)
+        let headerField = controller.searchField
+        guard let window = controller.window, headerField.window === window else {
+            check("the window has the header’s search field, beside the panel’s", false)
             return
         }
         let everything = hostRows(panel.rows).count
@@ -72,12 +73,12 @@ extension SelfTest {
         type(".com", into: window)
         let narrower = await waitFor { hostRows(panel.rows).allSatisfy { $0.name.contains("www.example.com") } }
         check("…each letter typed narrowing it again", monitor.search == "www.example.com" && narrower, monitor.search)
-        check("…and the toolbar’s field shows the same search", await waitFor { toolbarField.stringValue == "www.example.com" }, toolbarField.stringValue)
+        check("…and the header’s field shows the same search", await waitFor { headerField.stringValue == "www.example.com" }, headerField.stringValue)
 
-        // The toolbar's field: the same search, which the panel's field shows.
-        toolbarField.stringValue = "ads.example.net"
-        controller.searchChanged(toolbarField)
-        check("searching in the toolbar’s field shows in the panel’s, and narrows its list", await waitFor {
+        // The header's field: the same search, which the panel's field shows.
+        headerField.stringValue = "ads.example.net"
+        controller.searchChanged(headerField)
+        check("searching in the header’s field shows in the panel’s, and narrows its list", await waitFor {
             bar.field.stringValue == "ads.example.net" && !hostRows(panel.rows).isEmpty
                 && hostRows(panel.rows).allSatisfy { $0.name == "ads.example.net" }
         }, "\(bar.field.stringValue): \(hostRows(panel.rows).map(\.name))")
@@ -86,7 +87,7 @@ extension SelfTest {
         window.makeFirstResponder(bar.field)
         command(#selector(NSResponder.cancelOperation(_:)), in: window)
         check("Esc in the panel’s field clears the search, in both fields, and the list shows everything again", await waitFor {
-            monitor.search.isEmpty && bar.field.stringValue.isEmpty && toolbarField.stringValue.isEmpty && hostRows(panel.rows).count >= everything
+            monitor.search.isEmpty && bar.field.stringValue.isEmpty && headerField.stringValue.isEmpty && hostRows(panel.rows).count >= everything
         }, "“\(monitor.search)”, \(hostRows(panel.rows).count) of \(everything)")
         check("…keeping the keyboard in the field", bar.field.isTyping)
         command(#selector(NSResponder.cancelOperation(_:)), in: window)
@@ -268,7 +269,6 @@ extension SelfTest {
     /// connection closed 8 minutes ago is made for it, and forgotten after.
     private static func checkTimeNarrowing(_ app: AppModel, _ controller: MainWindowController, _ bar: MapSearchBar, _ panel: MapPanelController) async {
         let monitor = app.monitor
-        let view = (controller.content.mapSplit?.arrangedSubviews.first as? NSHostingView<MapConnectionsPanel>)?.rootView
         let id = UUID(), now = Date(), name = "older.example.org"
         let facts = FlowFacts(id: id, started: now.addingTimeInterval(-9 * 60), direction: .outgoing, transport: .tcp,
                               remote: NetworkEndpoint(address: "198.51.100.23", port: 443), local: nil, remoteHostname: name,
@@ -277,7 +277,9 @@ extension SelfTest {
         monitor.load([FlowRecord(facts: facts, traffic: FlowTraffic(id: id, received: 20_000, sent: 4_000, at: ended), closed: ended,
                                  verdict: FlowVerdict(.allowed, .rule, rule: nil))])
         func listed() -> Set<String> { Set(hostRows(panel.rows).map(\.id)) }
-        func counted() -> Bool { view?.counts == "\(monitor.apps.count) \(monitor.apps.count == 1 ? "app" : "apps") · \(monitor.hosts.count) \(monitor.hosts.count == 1 ? "host" : "hosts")" }
+        func listsWhatsLeft() -> Bool {
+            monitor.hosts.count == listed().count && Set(panel.appRows.map(\.appKey)) == Set(monitor.apps.map(\.id))
+        }
 
         choose("Last Hour", from: .time, in: bar)
         let hour = await waitFor { monitor.narrowsLiveToTime && hostRows(panel.rows).contains { $0.name == name } }
@@ -290,7 +292,7 @@ extension SelfTest {
                 && hostRows(panel.rows).allSatisfy { $0.openConnections > 0 || $0.lastActivity >= start }
                 && !monitor.mapHosts.contains { $0.name == name }
         }, "\(listed().count) of \(hourHosts.count)")
-        check("…the header counting what’s left", counted() && monitor.hosts.count == listed().count, view?.counts ?? "no panel")
+        check("…an app’s row and a host’s row for each of what’s left", listsWhatsLeft(), "\(listed().count) of \(monitor.hosts.count) hosts")
         choose("Last 10 Minutes", from: .time, in: bar)
         check("…Last 10 Minutes lists it again", await waitFor { hostRows(panel.rows).contains { $0.name == name } })
 
@@ -355,10 +357,6 @@ extension SelfTest {
 
     private static func checked(_ menu: NSMenu) -> [String] {
         menu.items.filter { $0.state == .on }.map(\.title)
-    }
-
-    private static func toolbarSearchField(_ controller: MainWindowController) -> NSSearchField? {
-        (controller.window?.toolbar?.items.first { $0.itemIdentifier == MainWindowController.ToolbarItem.search } as? NSSearchToolbarItem)?.searchField
     }
 
     /// Text typed where the keyboard is: into the field editor of the field that has it.

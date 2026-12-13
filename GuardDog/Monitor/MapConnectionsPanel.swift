@@ -2,11 +2,12 @@ import AppKit
 import GuardDogKit
 import SwiftUI
 
-/// Beside the map in the Monitor's Map view: the apps the Monitor lists, each opening to its hosts, with their traffic
-/// and a control that allows or denies each. Over them, the search field with its direction, verdict and time menus
-/// (`MapSearchBar`), how many apps and hosts are listed and the order, and what else narrows the list (the app focused
-/// on, the places chosen on the map); under them, the rows chosen (if any), what was sent and received and the chart,
-/// where the time chosen shows and can be paged and zoomed.
+/// Beside the map in the Monitor's Map view, on the page's panel: the apps the Monitor lists, each opening to its hosts,
+/// with their traffic and a control that allows or denies each. Over them, the search field with its direction, verdict
+/// and time menus (`MapSearchBar`) and the order, and what else narrows the list (the app focused on, the places chosen
+/// on the map); under them, the rows chosen (if any), what was sent and received, big and rounded on their tiles, and the
+/// chart, where the time chosen shows and can be paged and zoomed. Drawn in `Theme`'s colours, following the Mac's light
+/// or dark.
 struct MapConnectionsPanel: View {
     let app: AppModel
     @State private var options = MapPanelOptions()
@@ -16,46 +17,22 @@ struct MapConnectionsPanel: View {
     var body: some View {
         VStack(spacing: 0) {
             header
-            Rectangle().fill(Theme.divider).frame(height: 1)
             MapPanelList(app: app, options: options)
                 .overlay { if monitor.apps.isEmpty { emptyState } }
-            Rectangle().fill(Theme.divider).frame(height: 1)
+            Rectangle().fill(Theme.divider).frame(height: 1).padding(.horizontal, 12)
             footer
         }
-        .background(Theme.surfaceWash)
     }
 
     // MARK: The header
 
     private var header: some View {
-        VStack(alignment: .leading, spacing: 5) {
-            MapSearchField(monitor: monitor)
-                .frame(height: MapSearchBar.height)
-            HStack(spacing: 2) {
-                Text(counts)
-                    .font(.gd(11.5, .medium)).foregroundStyle(Theme.textSecondary).monospacedDigit()
-                    .lineLimit(1).minimumScaleFactor(0.8)
-                    .padding(.leading, 4)
-                    .help("The apps and hosts listed: those active in the time shown that the search, the filters and the places chosen on the map leave")
-                Spacer(minLength: 6)
-                Menu {
-                    Picker("Order", selection: $options.order) {
-                        ForEach(MapPanelOrder.allCases, id: \.self) { Text($0.title).tag($0) }
-                    }
-                    .pickerStyle(.inline)
-                    .labelsHidden()
-                } label: {
-                    Image(systemName: "arrow.up.arrow.down").font(.system(size: 12))
-                }
-                .menuStyle(.borderlessButton)
-                .menuIndicator(.hidden)
-                .fixedSize()
-                .frame(width: 24, height: 20)
-                .help("Order: \(options.order.title)")
-                .accessibilityLabel("Order")
-                .accessibilityValue(options.order.title)
+        VStack(alignment: .leading, spacing: 8) {
+            HStack(spacing: 6) {
+                MapSearchField(monitor: monitor)
+                    .frame(height: MapSearchBar.height)
+                orderMenu
             }
-            .frame(height: 20)
             if focusedApp != nil || places != nil {
                 ViewThatFits(in: .horizontal) {
                     HStack(spacing: 6) { capsules }
@@ -63,10 +40,34 @@ struct MapConnectionsPanel: View {
                 }
             }
         }
-        .padding(.horizontal, 10)
-        .padding(.top, 8)
-        .padding(.bottom, 5)
-        .background(Theme.barWash)
+        .padding(.horizontal, 12)
+        .padding(.top, 12)
+        .padding(.bottom, 8)
+    }
+
+    /// How the list is ordered, as a menu: a button the search field's size and shape, beside it.
+    private var orderMenu: some View {
+        Menu {
+            Picker("Order", selection: $options.order) {
+                ForEach(MapPanelOrder.allCases, id: \.self) { Text($0.title).tag($0) }
+            }
+            .pickerStyle(.inline)
+            .labelsHidden()
+        } label: {
+            Image(systemName: "arrow.up.arrow.down")
+                .font(.system(size: 12, weight: .semibold))
+                .foregroundStyle(Theme.textSecondary)
+                .frame(width: MapSearchBar.height, height: MapSearchBar.height)
+                .background(RoundedRectangle(cornerRadius: MapSearchBar.radius, style: .continuous).fill(MapSearchBar.fill))
+                .contentShape(RoundedRectangle(cornerRadius: MapSearchBar.radius, style: .continuous))
+        }
+        .menuStyle(.button)
+        .buttonStyle(.plain)
+        .menuIndicator(.hidden)
+        .fixedSize()
+        .help("Order: \(options.order.title)")
+        .accessibilityLabel("Order")
+        .accessibilityValue(options.order.title)
     }
 
     @ViewBuilder private var capsules: some View {
@@ -92,12 +93,6 @@ struct MapConnectionsPanel: View {
     /// "Only Frankfurt am Main": the places chosen on the map.
     var places: String? {
         MapPanelText.places(monitor.mapPlaces, hosts: monitor.mapHosts)
-    }
-
-    /// "10 apps · 15 hosts".
-    var counts: String {
-        let apps = monitor.apps.count, hosts = monitor.hosts.count
-        return "\(apps) \(apps == 1 ? "app" : "apps") · \(hosts) \(hosts == 1 ? "host" : "hosts")"
     }
 
     func showAllApps() {
@@ -132,8 +127,8 @@ struct MapConnectionsPanel: View {
     private var footer: some View {
         let totals = MonitorChartPanel.totals(monitor)
         let time = MonitorChartPanel.shown(monitor.page, endingAt: monitor.pageEnd)
-        return VStack(spacing: 8) {
-            // What the tiles and the chart count, when rows are chosen. (Here, under the list, rather than over it, so
+        return VStack(spacing: 10) {
+            // What the figures and the chart count, when rows are chosen. (Here, under the list, rather than over it, so
             // choosing a row doesn't move the rows.)
             if let chosen {
                 NarrowingCapsule(icon: nil, symbol: "checkmark.circle", text: chosen,
@@ -141,17 +136,17 @@ struct MapConnectionsPanel: View {
                                  spoken: "Chosen: \(chosen)", clear: chooseNone)
                     .frame(maxWidth: .infinity, alignment: .leading)
             }
-            HStack(spacing: 8) {
-                TotalTile(symbol: "arrow.up", title: "Sent", bytes: totals.sent, tint: Theme.sent, text: Theme.accentText,
-                          help: "Data sent in the time shown (\(time.lowercased()))")
-                TotalTile(symbol: "arrow.down", title: "Received", bytes: totals.received, tint: Theme.received, text: Theme.shieldText,
-                          help: "Data received in the time shown (\(time.lowercased()))")
+            HStack(spacing: 10) {
+                TotalFigure(symbol: "arrow.up", title: "Sent", bytes: totals.sent, palette: .orange,
+                            help: "Data sent in the time shown (\(time.lowercased()))")
+                TotalFigure(symbol: "arrow.down", title: "Received", bytes: totals.received, palette: .blue,
+                            help: "Data received in the time shown (\(time.lowercased()))")
             }
             MonitorChartPanel(monitor: monitor, compact: true)
         }
-        .padding(.horizontal, 10)
-        .padding(.top, 8)
-        .padding(.bottom, 6)
+        .padding(.horizontal, 12)
+        .padding(.top, 10)
+        .padding(.bottom, 8)
     }
 }
 
@@ -222,33 +217,27 @@ private struct NarrowingCapsule: View {
     }
 }
 
-/// What was sent or received in the time shown, on a tile tinted orange or blue.
-private struct TotalTile: View {
+/// What was sent or received in the time shown: its arrow on an orange or blue tile, and the amount, big and rounded.
+private struct TotalFigure: View {
     let symbol: String
     let title: String
     let bytes: UInt64
-    let tint: Color
-    let text: Color
+    let palette: TilePalette
     let help: String
 
     var body: some View {
-        HStack(spacing: 7) {
-            Image(systemName: symbol)
-                .font(.system(size: 10.5, weight: .bold))
-                .foregroundStyle(text)
-                .frame(width: 20, height: 20)
-                .background(Circle().fill(tint.opacity(0.18)))
+        HStack(spacing: 8) {
+            IconTile(symbol: symbol, palette: palette, size: 28)
             VStack(alignment: .leading, spacing: 0) {
-                Text(ByteText.string(bytes)).font(.gd(13.5, .semibold)).monospacedDigit().foregroundStyle(text)
+                Text(ByteText.string(bytes))
+                    .font(.system(size: 17, weight: .semibold, design: .rounded)).monospacedDigit()
+                    .foregroundStyle(Theme.textPrimary)
                     .lineLimit(1).minimumScaleFactor(0.7)
-                Text(title).font(.gd(10.5)).foregroundStyle(Theme.textSecondary).lineLimit(1)
+                Text(title).font(.gd(11)).foregroundStyle(Theme.textSecondary).lineLimit(1)
             }
             Spacer(minLength: 0)
         }
-        .padding(.horizontal, 8)
-        .padding(.vertical, 6)
         .frame(maxWidth: .infinity)
-        .badgeBackground(tint, in: RoundedRectangle(cornerRadius: 8, style: .continuous))
         .help(help)
         .accessibilityElement(children: .ignore)
         .accessibilityLabel("\(title) \(bytes == 0 ? "nothing" : ByteText.string(bytes))")
