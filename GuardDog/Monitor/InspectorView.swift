@@ -35,39 +35,36 @@ struct InspectorView: View {
     }
 }
 
-/// Everything the list shows: totals, the busiest apps, domains and countries, and what needs attention.
+/// Everything the list shows: the time, what was sent and received, what needs attention (what was denied or came in
+/// last, the app waiting for an answer, the newest rule to review), and the busiest apps, domains and countries. It
+/// says what, not how many.
 private struct MonitorSummary: View {
     let app: AppModel
     private var monitor: MonitorModel { app.monitor }
 
     var body: some View {
         let hosts = monitor.hosts
-        let denied = hosts.reduce(0) { $0 + $1.verdicts.denied }
-        let incoming = hosts.filter { $0.direction == .incoming }.reduce(0) { $0 + $1.totalConnections }
         let busiest = monitor.apps.sorted { $0.sent + $0.received > $1.sent + $1.received }.prefix(5)
         let domains = Self.top(hosts) { $0.domain }
         let countries = Self.top(hosts.filter { $0.geo?.country != nil }) { $0.geo?.country ?? "" }
         VStack(alignment: .leading, spacing: 12) {
             InspectorCard(title: monitor.showsHistory ? "Everything shown" : "Everything now") {
                 PropertyRow(label: "Time", value: Self.time(monitor))
-                PropertyRow(label: "Apps", value: "\(monitor.apps.count)")
-                PropertyRow(label: "Connections", value: monitor.showsHistory ? "\(monitor.connectionCount)"
-                                                                               : "\(monitor.connectionCount) (\(monitor.totals.open) open)")
                 PropertyRow(label: "Sent", value: ByteText.string(monitor.totals.sent), tint: Theme.textPrimary)
                 PropertyRow(label: "Received", value: ByteText.string(monitor.totals.received))
-                if denied > 0 {
-                    SummaryLink(label: "Denied", value: denied == 1 ? "1 connection" : "\(denied) connections", tint: Theme.denied,
+                if let denied = Self.latest(hosts.filter { $0.verdicts.denied > 0 }) {
+                    SummaryLink(label: "Denied", value: DomainName.unicode(denied.name), tint: Theme.denied,
                                 help: "List only denied connections") { monitor.verdict = .denied }
                 }
-                if incoming > 0 {
-                    SummaryLink(label: "Incoming", value: incoming == 1 ? "1 connection" : "\(incoming) connections",
+                if let incoming = Self.latest(hosts.filter { $0.direction == .incoming }) {
+                    SummaryLink(label: "Incoming", value: DomainName.unicode(incoming.name),
                                 help: "List only incoming connections") { monitor.direction = .incoming }
                 }
-                if !app.state.alerts.isEmpty {
-                    PropertyRow(label: "Waiting", value: "\(app.state.alerts.count) to answer", tint: Theme.accentText)
+                if let waiting = app.state.alerts.max(by: { $0.lastSeen < $1.lastSeen }) {
+                    PropertyRow(label: "Waiting", value: "\(waiting.facts.app.displayName), for an answer", tint: Theme.accentText)
                 }
-                if app.state.reviewCount > 0 {
-                    SummaryLink(label: "To review", value: app.state.reviewCount == 1 ? "1 rule" : "\(app.state.reviewCount) rules", tint: Theme.toReview,
+                if let review = app.state.rules.filter(\.needsReview).max(by: { $0.created < $1.created }) {
+                    SummaryLink(label: "To review", value: review.process.title, tint: Theme.toReview,
                                 help: "List only connections decided by rules to review") { monitor.verdict = .toReview }
                 }
             }
@@ -105,11 +102,12 @@ private struct MonitorSummary: View {
                     }
                 }
             }
-            Text("Choose an app, a domain or a host to see more about it. Click a line here to list only what it counts.")
-                .font(.gd(11.5))
-                .foregroundStyle(Theme.textTertiary)
-                .padding(.horizontal, 4)
         }
+    }
+
+    /// The host of these active last, to name in place of counting them all.
+    static func latest(_ hosts: [HostSummary]) -> HostSummary? {
+        hosts.max { $0.lastActivity < $1.lastActivity }
     }
 
     /// The time the figures cover, in words.
@@ -129,7 +127,8 @@ private struct MonitorSummary: View {
 }
 
 /// Several rows chosen at once (⌘-click adds a row or takes it away, ⇧-click chooses the rows between): what they add
-/// up to, each of them with its traffic (clicking one chooses it alone), and their busiest domains and countries.
+/// up to and what of theirs was denied last, each of them with its traffic (clicking one chooses it alone), and their
+/// busiest domains and countries.
 private struct ChosenSummary: View {
     let app: AppModel
     private var monitor: MonitorModel { app.monitor }
@@ -139,22 +138,16 @@ private struct ChosenSummary: View {
         let hosts = monitor.hosts(inAny: selections)
         let sent = hosts.reduce(0) { $0 + $1.sent }
         let received = hosts.reduce(0) { $0 + $1.received }
-        let connections = hosts.reduce(0) { $0 + $1.totalConnections }
-        let open = hosts.reduce(0) { $0 + $1.openConnections }
-        let denied = hosts.reduce(0) { $0 + $1.verdicts.denied }
-        let apps = Set(hosts.map(\.app)).count
+        let denied = MonitorSummary.latest(hosts.filter { $0.verdicts.denied > 0 })
         let domains = MonitorSummary.top(hosts) { $0.domain }
         let countries = MonitorSummary.top(hosts.filter { $0.geo?.country != nil }) { $0.geo?.country ?? "" }
         VStack(alignment: .leading, spacing: 12) {
-            InspectorCard(title: "\(selections.count) chosen") {
+            InspectorCard(title: "Everything chosen") {
                 PropertyRow(label: "Time", value: MonitorSummary.time(monitor))
-                PropertyRow(label: "Apps", value: "\(apps)")
-                PropertyRow(label: "Hosts", value: "\(hosts.count)")
-                PropertyRow(label: "Connections", value: monitor.showsHistory ? "\(connections)" : "\(connections) (\(open) open)")
                 PropertyRow(label: "Sent", value: ByteText.string(sent), tint: Theme.textPrimary)
                 PropertyRow(label: "Received", value: ByteText.string(received))
-                if denied > 0 {
-                    PropertyRow(label: "Denied", value: denied == 1 ? "1 connection" : "\(denied) connections", tint: Theme.denied)
+                if let denied {
+                    PropertyRow(label: "Denied", value: DomainName.unicode(denied.name), tint: Theme.denied)
                 }
             }
             InspectorCard(title: "Chosen") {
@@ -190,10 +183,6 @@ private struct ChosenSummary: View {
                     }
                 }
             }
-            Text("⌘-click a row to add it or take it away, or ⇧-click to choose the rows between. With nothing chosen, everything shows.")
-                .font(.gd(11.5))
-                .foregroundStyle(Theme.textTertiary)
-                .padding(.horizontal, 4)
         }
     }
 
@@ -327,7 +316,7 @@ private struct SelectionCards: View {
     }
 }
 
-/// A domain, a country or a group: what it is, and its busiest hosts.
+/// A domain, a country or a group: what it is, the apps that reached it, and its busiest hosts.
 private struct GroupCards: View {
     let node: TrafficNode
     let monitor: MonitorModel
@@ -368,7 +357,6 @@ private struct GroupCards: View {
                 // The dot's color, in words.
                 .accessibilityValue(deniedOnly ? "Denied" : "Allowed")
             }
-            if hosts.count > 6 { Text("and \(hosts.count - 6) more").font(.gd(11.5)).foregroundStyle(Theme.textSecondary) }
         }
     }
 
@@ -399,15 +387,23 @@ private struct GroupCards: View {
         }
     }
 
+    /// The apps that reached it, busiest first, by name: two at most, then "and others".
     private func subtitle(_ hosts: [HostSummary]) -> String {
-        let apps = Set(hosts.map(\.app)).count
-        let hostText = hosts.count == 1 ? "1 host" : "\(hosts.count) hosts"
-        if let app = node.scope.app, let identity = monitor.identity(app) { return "\(hostText) reached by \(identity.displayName)" }
-        return apps == 1 ? "\(hostText), 1 app" : "\(hostText), \(apps) apps"
+        let verb = if case .group(.incoming) = node.kind { "Connected to" } else { "Reached by" }
+        if let app = node.scope.app, let identity = monitor.identity(app) { return "\(verb) \(identity.displayName)" }
+        var seen = Set<String>()
+        let names = hosts.map(\.app).filter { seen.insert($0).inserted }.compactMap { monitor.identity($0)?.displayName }
+        switch names.count {
+        case 0: return ""
+        case 1: return "\(verb) \(names[0])"
+        case 2: return "\(verb) \(names[0]) and \(names[1])"
+        default: return "\(verb) \(names[0]), \(names[1]) and others"
+        }
     }
 }
 
-/// What's chosen's traffic: a small chart of the page shown, and its totals.
+/// What's chosen's traffic: a small chart of the page shown, what was sent and received, and when it was first seen and
+/// last active.
 private struct TrafficCard: View {
     let node: TrafficNode
     let chart: [ChartBucket]
@@ -418,7 +414,6 @@ private struct TrafficCard: View {
             if chart.contains(where: { $0.counts.sent > 0 || $0.counts.received > 0 }) {
                 Sparkline(buckets: chart).padding(.bottom, 2)
             }
-            PropertyRow(label: "Connections", value: live ? "\(node.totalConnections) (\(node.openConnections) open)" : "\(node.totalConnections)")
             PropertyRow(label: "Sent", value: ByteText.string(node.sent), tint: Theme.sent)
             PropertyRow(label: "Received", value: ByteText.string(node.received), tint: Theme.shieldText)
             PropertyRow(label: "First seen", value: node.firstSeen.formatted(date: .abbreviated, time: .standard))
@@ -463,7 +458,7 @@ private struct AppCards: View {
             Image(nsImage: AppIcons.icon(for: identity)).resizable().frame(width: 40, height: 40).accessibilityHidden(true)
             VStack(alignment: .leading, spacing: 2) {
                 Text(identity.displayName).font(.gd(15, .semibold)).foregroundStyle(Theme.textPrimary)
-                Text("\(identity.signer.verifiedTitle) · \(node.hostCount == 1 ? "1 host" : "\(node.hostCount) hosts")")
+                Text(identity.signer.verifiedTitle)
                     .font(.gd(11.5)).foregroundStyle(identity.signer.isTrusted ? Theme.textSecondary : Theme.warning)
             }
         }
@@ -685,11 +680,10 @@ private struct RuleCards: View {
 
     var body: some View {
         InspectorCard(title: title) {
-            if verdicts.allowed + verdicts.denied + verdicts.waiting > 0 {
-                HStack(spacing: 12) {
-                    tally(verdicts.allowed, "allowed", Theme.allowed)
-                    tally(verdicts.denied, "denied", Theme.denied)
-                    tally(verdicts.waiting, "waiting", Theme.accentText)
+            if let outcome = Self.outcome(verdicts) {
+                HStack(spacing: 6) {
+                    Circle().fill(outcome.color).frame(width: 6, height: 6).accessibilityHidden(true)
+                    Text(outcome.words).font(.gd(11.5, .medium)).foregroundStyle(outcome.color)
                 }
             }
             if rules.isEmpty {
@@ -704,9 +698,14 @@ private struct RuleCards: View {
         }
     }
 
-    @ViewBuilder private func tally(_ count: Int, _ word: String, _ color: Color) -> some View {
-        if count > 0 {
-            Text("\(count) \(word)").font(.gd(11.5, .medium)).foregroundStyle(color)
+    /// What the rules did with the connections, in a word or two rather than counts; none before anything decided them.
+    static func outcome(_ verdicts: VerdictTally) -> (words: String, color: Color)? {
+        if verdicts.waiting > 0 { return ("Waiting for an answer", Theme.accentText) }
+        switch (verdicts.allowed > 0, verdicts.denied > 0) {
+        case (true, true): return ("Some allowed, some denied", Theme.textSecondary)
+        case (true, false): return ("Allowed", Theme.allowed)
+        case (false, true): return ("Denied", Theme.denied)
+        case (false, false): return nil
         }
     }
 }
@@ -751,7 +750,8 @@ struct RuleLine: View {
     }
 }
 
-/// The inspector beside the rules: the chosen rule in full, a few chosen at once, or a summary.
+/// The inspector beside the rules: the chosen rule in full, a few chosen at once, or, with none chosen, which rule
+/// decides.
 private struct RulesInspector: View {
     let app: AppModel
 
@@ -760,9 +760,10 @@ private struct RulesInspector: View {
         if chosen.count == 1, let rule = chosen.first {
             RuleDetails(app: app, rule: rule)
         } else if chosen.count > 1 {
-            InspectorCard(title: "\(chosen.count) rules") {
+            InspectorCard(title: "Chosen rules") {
                 ForEach(chosen.prefix(6)) { RuleLine(app: app, rule: $0) }
-                if chosen.count > 6 { Text("and \(chosen.count - 6) more").font(.gd(11.5)).foregroundStyle(Theme.textSecondary) }
+                // What the buttons below do, they do to every rule chosen.
+                if chosen.count > 6 { Text("and others").font(.gd(11.5)).foregroundStyle(Theme.textSecondary) }
                 HStack(spacing: 6) {
                     if chosen.contains(where: \.needsReview) {
                         BarButton(title: "Approve", help: "They leave To Review") { app.actions.approve(chosen.map(\.id)) }
@@ -774,17 +775,6 @@ private struct RulesInspector: View {
                 }
             }
         } else {
-            let rules = app.state.rules
-            InspectorCard(title: "Rules") {
-                PropertyRow(label: "Rules", value: "\(rules.count)")
-                PropertyRow(label: "Allow", value: "\(rules.count { $0.action == .allow })", tint: Theme.allowed)
-                PropertyRow(label: "Deny", value: "\(rules.count { $0.action == .deny })", tint: Theme.denied)
-                PropertyRow(label: "Ask", value: "\(rules.count { $0.action == .ask })")
-                if rules.contains(where: { $0.action == .hide }) { PropertyRow(label: "Hide", value: "\(rules.count { $0.action == .hide })") }
-                PropertyRow(label: "To review", value: "\(app.state.reviewCount)", tint: Theme.toReview)
-                PropertyRow(label: "Temporary", value: "\(app.state.temporaryCount)")
-                PropertyRow(label: "Off", value: "\(rules.count { !$0.isEnabled })")
-            }
             InspectorCard(title: "Which rule decides") {
                 Text("The most specific rule that matches a connection decides: a high-priority rule first, then one for an exact host or address, then an address range, then a domain, then any server. Then fewer ports, a named protocol, a named app, one person’s programs before everyone’s, and one direction. Deny goes before Ask, and Ask before Allow, when all else is equal.")
                     .font(.gd(11.5)).foregroundStyle(Theme.textSecondary).fixedSize(horizontal: false, vertical: true)
@@ -899,9 +889,6 @@ private struct BlocklistCard: View {
                     }
                 }
             }
-            if entries.count > 5 {
-                Text("and \(entries.count - 5) more").font(.gd(11.5)).foregroundStyle(Theme.textSecondary)
-            }
             Button("Show Blocklists") { app.monitor.sidebar = .blocklists }
                 .buttonStyle(.link)
                 .font(.gd(11.5))
@@ -909,7 +896,9 @@ private struct BlocklistCard: View {
     }
 }
 
-/// Beside the groups, blocklists, profiles and networks: how things stand.
+/// Beside the groups, blocklists, profiles and networks: how things stand. The blocklists and the rule groups say
+/// whether they're on, which was updated last and when, and which couldn't be updated; a card for what there's none of
+/// is left out.
 private struct OrganizeInspector: View {
     let app: AppModel
 
@@ -922,22 +911,38 @@ private struct OrganizeInspector: View {
             PropertyRow(label: "Network", value: library.currentNetwork?.name ?? "Not known")
             PropertyRow(label: "New networks", value: NetworkText.unknown(state.settings.unknownNetwork, library: library))
         }
-        InspectorCard(title: "Blocklists") {
-            let on = library.blocklists.filter(\.isEnabled)
-            PropertyRow(label: "Lists on", value: "\(on.count) of \(library.blocklists.count)")
-            PropertyRow(label: "Entries", value: on.reduce(0) { $0 + $1.entryCount }.formatted())
-            PropertyRow(label: "Turned off", value: library.disabledEntries.count.formatted())
-            let failing = library.blocklists.filter { $0.subscription?.lastError != nil }.count
-            if failing > 0 { PropertyRow(label: "Failing", value: "\(failing)", tint: Theme.danger) }
+        if !library.blocklists.isEmpty {
+            InspectorCard(title: "Blocklists") {
+                let lists = library.blocklists.map { (name: $0.name, isOn: $0.isEnabled, subscription: $0.subscription) }
+                SubscribedRows(items: lists)
+            }
         }
-        InspectorCard(title: "Rule groups") {
-            PropertyRow(label: "Groups", value: "\(library.groups.count)")
-            PropertyRow(label: "Subscribed", value: "\(library.groups.filter(\.isRemote).count)")
-            PropertyRow(label: "Off", value: "\(library.groups.filter { !$0.isEnabled }.count)")
+        if !library.groups.isEmpty {
+            InspectorCard(title: "Rule groups") {
+                let groups = library.groups.map { (name: $0.name, isOn: $0.isEnabled, subscription: $0.subscription) }
+                SubscribedRows(items: groups)
+            }
         }
         InspectorCard(title: "Which rule decides") {
             Text("A blocklist entry counts as a deny rule for every app, of normal priority. A rule for an exact host, a high-priority rule, or an app’s own rule for the domain still decides before it. Rules in a profile apply only while it’s on; rules in a group, only while the group is on.")
                 .font(.gd(11.5)).foregroundStyle(Theme.textSecondary).fixedSize(horizontal: false, vertical: true)
+        }
+    }
+}
+
+/// Whether any of some blocklists or rule groups is on, which subscribed one was updated last and when, and which
+/// couldn't be updated.
+private struct SubscribedRows: View {
+    let items: [(name: String, isOn: Bool, subscription: GuardDogKit.Subscription?)]
+
+    var body: some View {
+        PropertyRow(label: "State", value: items.contains(where: \.isOn) ? "On" : "Off")
+        let updated = items.compactMap { item in item.subscription?.lastUpdated.map { (item.name, $0) } }.max { $0.1 < $1.1 }
+        if let updated {
+            PropertyRow(label: "Last updated", value: "\(updated.0), \(updated.1.formatted(date: .abbreviated, time: .shortened))")
+        }
+        if let failing = items.first(where: { $0.subscription?.lastError != nil }) {
+            PropertyRow(label: "Couldn’t update", value: failing.name, tint: Theme.danger)
         }
     }
 }

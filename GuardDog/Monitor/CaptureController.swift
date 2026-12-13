@@ -9,6 +9,9 @@ import UniformTypeIdentifiers
 ///
 /// The filter sends the bytes to this app alone, and they're written out as they come (`CaptureRecording`). Capturing
 /// other people's programs, or macOS's own that run as root, asks for an administrator first (`CapturePolicy`).
+///
+/// The window has the look the alert has: the Monitor's deep blue whatever the Mac's look, white words, Stop (then
+/// Close) as a white paw button and Show in Finder as a frosted pill.
 @MainActor
 final class CaptureController: NSObject, NSMenuItemValidation, NSWindowDelegate {
     static let shared = CaptureController()
@@ -156,12 +159,14 @@ final class CaptureController: NSObject, NSMenuItemValidation, NSWindowDelegate 
     private func show(_ session: CaptureSession) {
         let view = CaptureView(session: session, stop: { [weak self] in self?.stop(session.id) },
                                close: { [weak self] in self?.panels[session.id]?.close() })
-        let host = NSHostingController(rootView: view.floatingGlass())
+        let host = NSHostingController(rootView: view)
         host.sizingOptions = .preferredContentSize
         let panel = KeyablePanel(contentViewController: host)
         panel.title = "Capture Traffic"
         panel.styleMask = [.titled, .closable, .nonactivatingPanel]
         panel.wearGlass()
+        // Its title and close button on the deep blue, whatever the Mac's look.
+        panel.appearance = NSAppearance(named: .darkAqua)
         panel.becomesKeyOnlyIfNeeded = true
         panel.level = .floating
         panel.collectionBehavior = [.canJoinAllSpaces, .fullScreenAuxiliary]
@@ -286,7 +291,8 @@ final class CaptureSession {
     }
 }
 
-/// The capture's window: what's captured, how much so far, and Stop (then Show in Finder).
+/// The capture's window: what's captured, how much so far, and Stop (then Show in Finder), on the Monitor's deep blue.
+/// White words read at 7:1 or better on it, and the softer white at 5.8:1 (see `Backdrop`).
 private struct CaptureView: View {
     let session: CaptureSession
     let stop: () -> Void
@@ -299,29 +305,32 @@ private struct CaptureView: View {
                     .frame(width: 32, height: 32)
                     .accessibilityHidden(true)
                 VStack(alignment: .leading, spacing: 3) {
-                    Text(title).font(.gd(13, .semibold)).foregroundStyle(Theme.textPrimary)
+                    Text(title).font(.system(size: 15, weight: .semibold, design: .rounded)).foregroundStyle(Theme.onBackdrop)
                         .fixedSize(horizontal: false, vertical: true)
-                    Text(detail).font(.gd(12).monospacedDigit()).foregroundStyle(detailColor)
+                    Text(detail).font(.gd(12).monospacedDigit()).foregroundStyle(Theme.onBackdropSecondary)
                         .fixedSize(horizontal: false, vertical: true)
-                    Text(session.url.lastPathComponent).font(.gd(11)).foregroundStyle(Theme.textTertiary)
+                    Text(session.url.lastPathComponent).font(.gd(11)).foregroundStyle(Theme.onBackdropSecondary)
                         .lineLimit(1).truncationMode(.middle)
                         .help(session.url.path)
                 }
                 .accessibilityElement(children: .combine)
             }
-            HStack {
+            HStack(spacing: 10) {
                 Spacer()
                 if session.state != .starting, !isFailedEarly {
                     Button("Show in Finder") { NSWorkspace.shared.activateFileViewerSelecting([session.url]) }
+                        .buttonStyle(PillButtonStyle(compact: true))
                         .accessibilityLabel("Show the capture file in Finder")
                 }
                 if isRunning {
                     Button("Stop") { stop() }
+                        .buttonStyle(PawButtonStyle(symbol: "stop.fill", compact: true))
                         .keyboardShortcut(.defaultAction)
                         .disabled(session.state == .stopping)
                         .accessibilityLabel("Stop capturing \(session.target.name)’s traffic")
                 } else {
                     Button("Close") { close() }
+                        .buttonStyle(PawButtonStyle(compact: true))
                         .keyboardShortcut(.defaultAction)
                         .accessibilityLabel("Close this window")
                 }
@@ -329,6 +338,8 @@ private struct CaptureView: View {
         }
         .padding(16)
         .frame(width: 360)
+        .background { CaptureBackdrop().ignoresSafeArea() }
+        .onBackdrop()
     }
 
     private var isRunning: Bool { [.starting, .capturing, .stopping].contains(session.state) }
@@ -358,23 +369,29 @@ private struct CaptureView: View {
         return session.summary.prefix(1).uppercased() + session.summary.dropFirst()
     }
 
-    private var detailColor: Color {
-        if case .failed = session.state { return Theme.danger }
-        return Theme.textSecondary
-    }
-
     @ViewBuilder private var symbol: some View {
         switch session.state {
         case .starting, .capturing, .stopping:
             ZStack {
-                Circle().fill(Theme.accent.opacity(0.16))
-                Circle().fill(Theme.accent).frame(width: 12, height: 12)
+                Circle().fill(Theme.glow.opacity(0.22))
+                Circle().fill(Theme.glow).frame(width: 12, height: 12)
                     .opacity(session.state == .capturing ? 1 : 0.45)
             }
         case .finished:
-            Image(systemName: "checkmark.circle.fill").font(.system(size: 26)).foregroundStyle(Theme.success)
+            Image(systemName: "checkmark.circle.fill").font(.system(size: 26)).foregroundStyle(Theme.onBackdropGood)
         case .failed:
-            Image(systemName: "exclamationmark.triangle.fill").font(.system(size: 24)).foregroundStyle(Theme.warning)
+            Image(systemName: "exclamationmark.triangle.fill").font(.system(size: 24)).foregroundStyle(Theme.onBackdropCaution)
+        }
+    }
+}
+
+/// The capture window's ground: the Monitor's deep blue with a darker foot, as the alert's is, without its light.
+private struct CaptureBackdrop: View {
+    var body: some View {
+        let colors = Backdrop.monitor.colors
+        ZStack {
+            LinearGradient(colors: [colors.top, colors.bottom], startPoint: .topLeading, endPoint: .bottomTrailing)
+            LinearGradient(colors: [.clear, .black.opacity(0.22)], startPoint: .center, endPoint: .bottom)
         }
     }
 }

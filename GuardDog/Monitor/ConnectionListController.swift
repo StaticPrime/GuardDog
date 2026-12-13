@@ -5,7 +5,8 @@ import GuardDogKit
 /// opens to show them. Each row says what the rules did (its rule button, which allows or denies what it shows), how
 /// much is coming and going, how many connections there are and how many are open, how much was sent and received,
 /// where the host is, and when it was last active. Clicking a column's title orders the list by it. Arranged by app,
-/// macOS's own background programs are listed under a macOS row, which stands for all of them.
+/// macOS's own background programs are listed under a macOS row, which stands for all of them. The list sits on a
+/// surface panel of its own on the page's backdrop, which follows the Mac's light or dark.
 final class ConnectionListController: NSViewController, NSOutlineViewDataSource, NSOutlineViewDelegate, NSMenuItemValidation {
     let monitor: MonitorModel
     let settings: AppSettings
@@ -68,6 +69,8 @@ final class ConnectionListController: NSViewController, NSOutlineViewDataSource,
     /// Bytes a second by row, worked out at each reload; and the most of any row, which fills a meter.
     private var rowRates: [String: (sent: Double, received: Double)] = [:]
     private var meterScale: Double = 1
+    /// The list's panel, and how far it stands from the bottom: clear of the log's panel while the log shows under it.
+    private var panelBottom: NSLayoutConstraint?
     private let relative: RelativeDateTimeFormatter = {
         let formatter = RelativeDateTimeFormatter()
         formatter.unitsStyle = .short
@@ -83,6 +86,12 @@ final class ConnectionListController: NSViewController, NSOutlineViewDataSource,
     }
 
     required init?(coder: NSCoder) { fatalError("init(coder:) is not supported") }
+
+    /// The gap on the backdrop between the list's panel and the log's under it, where the divider between them is dragged.
+    static let gap: CGFloat = 10
+
+    /// How far the list's panel stops short of the bottom: half the gap while the log shows under it.
+    private var panelInset: CGFloat { settings.drawer == nil ? 0 : -Self.gap / 2 }
 
     override func loadView() {
         for column in Column.allCases {
@@ -132,7 +141,7 @@ final class ConnectionListController: NSViewController, NSOutlineViewDataSource,
         outlineView.style = .inset
         // The inset style's wide gaps between cells would push the last columns out of a narrow window.
         outlineView.intercellSpacing = NSSize(width: 6, height: 0)
-        outlineView.isWashed = true
+        outlineView.isStriped = true
         outlineView.rowHeight = 24
         outlineView.columnAutoresizingStyle = .firstColumnOnlyAutoresizingStyle
         // ⇧-click chooses the rows between, ⌘-click adds a row or takes it away; with none chosen, the Monitor shows all.
@@ -152,7 +161,7 @@ final class ConnectionListController: NSViewController, NSOutlineViewDataSource,
         if let column = Column.allCases.first(where: { $0.sorts && $0.order == monitor.order }) {
             outlineView.sortDescriptors = [NSSortDescriptor(key: column.rawValue, ascending: column == .name)]
         }
-        // The list lets the window's glass through (see `ChoosingOutlineView.isWashed`).
+        // The panel under the list shows through it (see `ChoosingOutlineView.isStriped`).
         outlineView.backgroundColor = .clear
         let scroll = NSScrollView()
         scroll.drawsBackground = false
@@ -160,7 +169,20 @@ final class ConnectionListController: NSViewController, NSOutlineViewDataSource,
         scroll.hasVerticalScroller = true
         scroll.hasHorizontalScroller = true
         scroll.autohidesScrollers = true
-        view = scroll
+        let panel = PanelView(look: .surface, radius: WindowChromeMetrics.panelRadius, holding: scroll)
+        panel.translatesAutoresizingMaskIntoConstraints = false
+        let ground = NSView()
+        ground.addSubview(panel)
+        let bottom = panel.bottomAnchor.constraint(equalTo: ground.bottomAnchor, constant: panelInset)
+        panelBottom = bottom
+        NSLayoutConstraint.activate([
+            panel.topAnchor.constraint(equalTo: ground.topAnchor),
+            panel.leadingAnchor.constraint(equalTo: ground.leadingAnchor),
+            panel.trailingAnchor.constraint(equalTo: ground.trailingAnchor),
+            bottom,
+        ])
+        view = ground
+        follow(self, read: { _ = $0.settings.drawer }, changed: { $0.panelBottom?.constant = $0.panelInset })
         reload()
         follow(self, read: { controller in
             _ = controller.monitor.revision
