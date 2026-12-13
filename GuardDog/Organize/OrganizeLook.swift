@@ -145,9 +145,10 @@ extension View {
         formStyle(.grouped).scrollContentBackground(.hidden)
     }
 
-    /// A sheet's button that isn't the one thing to do, such as Cancel: a pill as tall as the paw button beside it.
+    /// A sheet's button that isn't the one thing to do, such as Cancel: a pill as tall as the paw button beside it, as
+    /// in the rule editor.
     func sheetPill() -> some View {
-        buttonStyle(.bordered).buttonBorderShape(.capsule).controlSize(.large)
+        buttonStyle(PanelPillStyle(large: true))
     }
 
     /// The words under a section of a sheet's form.

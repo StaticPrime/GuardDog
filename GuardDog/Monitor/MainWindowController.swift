@@ -187,8 +187,8 @@ final class MainWindowController: NSWindowController, NSWindowDelegate, NSMenuIt
     // MARK: The header and the sidebar's foot
 
     /// The header's controls on the page shown, in order: the Sidebar button; on the connections, the View, and Allow
-    /// and Deny while what's chosen can be decided; on the rules' pages, New Rule (not on a subscribed group's); then
-    /// the search and the Inspector button. During the setup, the Sidebar and Inspector buttons alone.
+    /// and Deny while what's chosen can be decided; on the pages listing rules, New Rule; then the search and the
+    /// Inspector button. During the setup, the Sidebar and Inspector buttons alone.
     var headerItems: [HeaderItem] {
         guard app.setup.state.isRunning else { return [.sidebar, .inspector] }
         var items: [HeaderItem] = [.sidebar]
@@ -196,16 +196,21 @@ final class MainWindowController: NSWindowController, NSWindowDelegate, NSMenuIt
         if !page.isRules {
             items.append(.layout)
             if canPerform(#selector(allowSelection(_:))) { items += [.allow, .deny] }
-        } else if page != .dns, !isSubscribedGroup(page) {
+        } else if listsRulesOfItsOwn(page) {
             items.append(.newRule)
         }
         return items + [.search, .inspector]
     }
 
-    /// A subscribed group's page: its rules are the maintainer's, so a new rule doesn't go there and New Rule isn't offered.
-    private func isSubscribedGroup(_ page: SidebarItem) -> Bool {
-        if case let .group(id) = page { return app.state.library.group(id)?.isRemote == true }
-        return false
+    /// A page listing rules a new one can join: the rules' lists, a profile's and a group of the person's own. Not a
+    /// subscribed group's (its rules are the maintainer's), nor Clean Up, the groups, the blocklists, the profiles, the
+    /// networks or DNS, each of which has its own thing to do at its foot.
+    private func listsRulesOfItsOwn(_ page: SidebarItem) -> Bool {
+        switch page {
+        case .rules, .profile: true
+        case let .group(id): app.state.library.group(id)?.isRemote != true
+        default: false
+        }
     }
 
     /// What the sidebar foot's menus have chosen, under the names of the toolbar items they replace: the mode the Mode
