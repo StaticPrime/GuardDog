@@ -22,8 +22,9 @@ struct RulesArea: View {
 }
 
 /// A bar across the top of a page with its buttons at the end. The page's title is in the window's header, so the bar
-/// doesn't repeat it, nor count what's below; a page without buttons has no bar. `title`, `count` and `symbol` stay for
-/// the pages that pass them, and for VoiceOver.
+/// doesn't repeat it, nor count what's below; a page without buttons has no bar, nor does one whose buttons all wait on
+/// something (a choice, a subscription). `title`, `count` and `symbol` stay for the pages that pass them, and for
+/// VoiceOver.
 struct PageHeader<Trailing: View>: View {
     let title: String
     var count: Int?
@@ -33,24 +34,51 @@ struct PageHeader<Trailing: View>: View {
 
     var body: some View {
         if Trailing.self != EmptyView.self {
-            HStack(spacing: 10) {
-                Spacer(minLength: 8)
-                trailing
-            }
-            .padding(.horizontal, 14)
-            .frame(height: 38)
-            .overlay(alignment: .bottom) {
-                if !isOnBackdrop { Rectangle().fill(Theme.divider).frame(height: 1) }
-            }
-            .accessibilityElement(children: .contain)
-            .accessibilityLabel(title)
+            PageBarRow(spacing: 10) { trailing }
+                .padding(.horizontal, 14)
+                .overlay(alignment: .bottom) {
+                    if !isOnBackdrop { Rectangle().fill(Theme.divider).frame(height: 1) }
+                }
+                // With no buttons the bar has no height, and its line goes with it.
+                .clipped()
+                .accessibilityElement(children: .contain)
+                .accessibilityLabel(title)
         }
     }
 }
 
+/// A page bar's buttons in a row at its end, 38 points tall; no height at all while none of them shows. A button that
+/// doesn't fit is given less room, as an `HStack` would.
+private struct PageBarRow: Layout {
+    var spacing: CGFloat
+
+    func sizeThatFits(proposal: ProposedViewSize, subviews: Subviews, cache _: inout ()) -> CGSize {
+        let ideal = subviews.map { $0.sizeThatFits(.unspecified).width }
+        guard ideal.contains(where: { $0 > 0 }) else { return .zero }
+        return CGSize(width: proposal.width ?? ideal.reduce(0, +) + gaps(subviews), height: 38)
+    }
+
+    func placeSubviews(in bounds: CGRect, proposal _: ProposedViewSize, subviews: Subviews, cache _: inout ()) {
+        let ideal = subviews.map { $0.sizeThatFits(.unspecified).width }
+        let wanted = ideal.reduce(0, +)
+        let room = max(bounds.width - gaps(subviews), 0)
+        let scale = wanted > room && wanted > 0 ? room / wanted : 1
+        var x = bounds.maxX
+        for index in subviews.indices.reversed() {
+            let offer = ProposedViewSize(width: ideal[index] * scale, height: bounds.height)
+            x -= subviews[index].sizeThatFits(offer).width
+            subviews[index].place(at: CGPoint(x: x, y: bounds.midY), anchor: .leading, proposal: offer)
+            x -= spacing
+        }
+    }
+
+    private func gaps(_ subviews: Subviews) -> CGFloat { spacing * CGFloat(max(subviews.count - 1, 0)) }
+}
+
 /// The rules: all of them, the ones to review, the temporary ones, a group's or a profile's, as the sidebar chooses,
 /// narrowed by the search, or to one app's. Double-click a rule to edit it; its context menu approves, changes, files,
-/// turns off or deletes it; rules can be dragged to a group or a profile in the sidebar (⌥ copies them).
+/// turns off or deletes it; rules can be dragged to a group or a profile in the sidebar (⌥ copies them). They fill the
+/// page's solid panel: a group's or a profile's summary at the top, the filters as pills under it, then the list.
 struct RulesView: View {
     let app: AppModel
     @State private var sortOrder = [KeyPathComparator(\RuleRow.process)]
@@ -130,7 +158,7 @@ struct RulesView: View {
         let term = monitor.search.trimmingCharacters(in: .whitespaces).lowercased()
         let focus = monitor.ruleFocus
         let library = state.library
-        // Whether the network filter is on is said in the toolbar: here a rule is in effect if it would be with it on.
+        // Whether the network filter is on is said at the sidebar’s foot: here a rule is in effect if it would be with it on.
         var settings = state.settings
         settings.filterSwitch = .on
         let filter = app.ruleList.filter
@@ -146,14 +174,12 @@ struct RulesView: View {
     var body: some View {
         let (rows, total) = rows
         VStack(spacing: 0) {
-            header(count: rows.count, rows: rows)
             switch scope {
             case let .group(group): GroupBanner(app: app, group: group)
             case let .profile(profile): ProfileBanner(app: app, profile: profile)
             case .list: EmptyView()
             }
-            if let focus = monitor.ruleFocus { focusBar(focus) }
-            if total > 0 { RuleFilterBar(options: app.ruleList, shown: rows.count, total: total) }
+            bar(rows, total: total)
             if rows.isEmpty, total > 0 {
                 EmptyStateView(symbol: "line.3.horizontal.decrease.circle", title: "No rules match",
                                message: app.ruleList.filter.isNarrowed ? "None of the rules here passes the filters and the search."
@@ -165,7 +191,6 @@ struct RulesView: View {
                 table(rows)
             }
         }
-        .background(Theme.surfaceWash)
         .task(id: monitor.sidebar) { await state.refreshRules() }
         // Recent Changes lists the newest change first; the other lists go back to ordering by the process.
         .onChange(of: monitor.sidebar, initial: true) { old, new in
@@ -177,63 +202,29 @@ struct RulesView: View {
         }
     }
 
-    private var title: String {
-        switch scope {
-        case let .list(list): list.title
-        case let .group(group): group.name
-        case let .profile(profile): profile.name
-        }
-    }
-
-    private var symbol: String? {
-        switch scope {
-        case .list: nil
-        case let .group(group): SidebarSymbols.group(group)
-        case .profile: SidebarSymbols.profile
-        }
-    }
-
-    /// Whether new rules can be made here: not in a group that isn't the person's own.
-    private var takesNewRules: Bool {
-        if case let .group(group) = scope { return group.kind == .local }
-        return true
-    }
-
-    private func header(count: Int, rows: [RuleRow]) -> some View {
-        PageHeader(title: title, count: count, symbol: symbol) {
-            if scope == .list(.toReview), count > 0 {
-                BarButton(title: "Approve All", symbol: "checkmark.circle", help: "Approve every rule listed: they leave To Review") {
-                    actions.approve(rows.map(\.id))
+    /// Over the list, while there are rules to narrow or it's narrowed to one app: the filters, and on To Review,
+    /// Approve All. New Rule is in the window's header.
+    @ViewBuilder private func bar(_ rows: [RuleRow], total: Int) -> some View {
+        let focus = monitor.ruleFocus
+        if total > 0 || focus != nil {
+            RuleFilterBar(options: app.ruleList, showsFilters: total > 0, focus: focus, unfocus: { monitor.ruleFocus = nil }) {
+                if scope == .list(.toReview), !rows.isEmpty {
+                    PawButton("Approve All", look: .orange, compact: true) { actions.approve(rows.map(\.id)) }
+                        .help("Approve every rule listed: they leave To Review")
                 }
             }
-            if takesNewRules {
-                BarButton(title: "New Rule", symbol: "plus", help: "New Rule (⌘N)", isProminent: true) { actions.newRule() }
-            }
         }
     }
 
-    private func focusBar(_ identity: ProcessIdentity) -> some View {
-        HStack(spacing: 8) {
-            Image(nsImage: AppIcons.icon(for: identity)).resizable().frame(width: 16, height: 16)
-            Text("Only the rules for \(identity.displayName)").font(.gd(12)).foregroundStyle(Theme.textPrimary)
-            Spacer()
-            BarButton(title: "Show All Rules", symbol: "xmark.circle", help: "Show every rule again") { monitor.ruleFocus = nil }
-        }
-        .padding(.horizontal, 14)
-        .frame(height: 30)
-        .background(Theme.selection.opacity(0.5))
-        .overlay(alignment: .bottom) { Rectangle().fill(Theme.divider).frame(height: 1) }
-    }
-
+    /// What an empty list says. New Rule is in the window's header, so it isn't offered again here.
     @ViewBuilder private var empty: some View {
         switch scope {
         case .list(.all):
             EmptyStateView(symbol: "list.bullet.rectangle", title: monitor.search.isEmpty && monitor.ruleFocus == nil ? "No rules yet" : "No rules match",
-                           message: "Rules decide which connections are allowed. They’re made when you answer an alert, or here.",
-                           buttonTitle: "New Rule") { actions.newRule() }
+                           message: "Rules decide which connections are allowed. They’re made when you answer an alert, or here.")
         case .list(.toReview):
             EmptyStateView(symbol: "checkmark.circle", title: "Nothing to review",
-                           message: "Rules GuardDog makes without asking you (in a silent mode, or when no one could answer) wait here for you to look over.")
+                           message: "Rules GuardDog makes without asking you wait here for you to look over.")
         case .list(.temporary):
             EmptyStateView(symbol: "timer", title: "No temporary rules",
                            message: "Rules that last for a while, or until an app quits, you log out or the Mac restarts, are listed here.")
@@ -246,16 +237,14 @@ struct RulesView: View {
         case let .group(group):
             if group.isRemote {
                 EmptyStateView(symbol: SidebarSymbols.group(group), title: "No rules yet",
-                               message: "The group’s rules appear once GuardDog’s network filter has downloaded it.")
+                               message: "The group’s rules appear once it’s downloaded.")
             } else {
                 EmptyStateView(symbol: SidebarSymbols.group(group), title: "No rules in this group",
-                               message: "Drag rules here from the other lists (⌥ copies them), or make a new one. Turning the group off turns all its rules off.",
-                               buttonTitle: "New Rule") { actions.newRule() }
+                               message: "Drag rules here from the other lists (⌥ copies them), or make a new one.")
             }
         case .profile:
             EmptyStateView(symbol: SidebarSymbols.profile, title: "No rules in this profile",
-                           message: "Rules in a profile apply only while it’s on. Drag rules here from the other lists (⌥ copies them), or make a new one.",
-                           buttonTitle: "New Rule") { actions.newRule() }
+                           message: "Rules in a profile apply only while it’s on. Drag rules here from the other lists (⌥ copies them), or make a new one.")
         }
     }
 
@@ -293,7 +282,7 @@ struct RulesView: View {
         TableColumn("On", value: \.isOn) { row in
             Toggle("Rule is on", isOn: Binding(get: { row.rule.isEnabled }, set: { actions.setEnabled([row.id], $0) }))
                 .labelsHidden()
-                .toggleStyle(.checkbox)
+                .toggleStyle(TickBoxStyle())
         }
         .width(30)
         .customizationID("on")
@@ -465,35 +454,39 @@ private struct GroupBanner: View {
     let app: AppModel
     let group: RuleGroup
 
+    /// Orange for the person's own groups, blue for subscribed ones, slate for those that come with GuardDog.
+    private var palette: TilePalette {
+        switch group.kind {
+        case .local: .orange
+        case .remote: .blue
+        case .factory: .slate
+        }
+    }
+
     var body: some View {
-        HStack(alignment: .center, spacing: 12) {
+        RulesSummary(symbol: SidebarSymbols.group(group), palette: palette, title: GroupText.kind(group)) {
+            if let line = GroupText.status(group) {
+                Text(line.text).foregroundStyle(line.isProblem ? Theme.danger : Theme.textSecondary).lineLimit(2)
+                    .textSelection(.enabled)
+            } else if !group.notes.isEmpty {
+                Text(group.notes).lineLimit(2)
+            }
+        } controls: {
             Toggle("Group is on", isOn: Binding(get: { group.isEnabled }, set: { app.actions.setEnabled(group, $0) }))
                 .labelsHidden()
                 .toggleStyle(.switch)
                 .controlSize(.small)
+                .tint(Theme.tickFill)
                 .help(group.isEnabled ? "Turn the group’s rules off" : "Turn the group’s rules on")
-            VStack(alignment: .leading, spacing: 2) {
-                Text(GroupText.kind(group)).font(.gd(11.5, .medium)).foregroundStyle(Theme.textSecondary)
-                if let line = GroupText.status(group) {
-                    Text(line.text).font(.gd(11.5)).foregroundStyle(line.isProblem ? Theme.danger : Theme.textSecondary).lineLimit(2)
-                        .textSelection(.enabled)
-                } else if !group.notes.isEmpty {
-                    Text(group.notes).font(.gd(11.5)).foregroundStyle(Theme.textSecondary).lineLimit(2)
-                }
-            }
-            Spacer(minLength: 8)
+                .padding(.trailing, 4)
             if group.isRemote {
-                BarButton(title: "Update Now", symbol: "arrow.clockwise", help: "Download the group again now") { app.actions.updateNow([group.id]) }
+                PanelButton(title: "Update Now", symbol: "arrow.clockwise", help: "Download the group again now") { app.actions.updateNow([group.id]) }
             }
-            BarButton(title: "Edit…", symbol: "pencil", help: "Change the group") { app.actions.edit(group) }
+            PanelButton(title: "Edit…", symbol: "pencil", help: "Change the group") { app.actions.edit(group) }
             if group.kind != .factory {
-                BarButton(title: "Delete…", help: "Delete the group and its rules") { app.actions.delete(group) }
+                PanelButton(title: "Delete…", help: "Delete the group and its rules") { app.actions.delete(group) }
             }
         }
-        .padding(.horizontal, 14)
-        .padding(.vertical, 8)
-        .background(Theme.canvasWash)
-        .overlay(alignment: .bottom) { Rectangle().fill(Theme.divider).frame(height: 1) }
     }
 }
 
@@ -505,25 +498,53 @@ private struct ProfileBanner: View {
     private var isOn: Bool { app.state.settings.activeProfileID == profile.id }
 
     var body: some View {
-        HStack(spacing: 12) {
-            StatusCapsule(title: isOn ? "On" : "Off", color: isOn ? Theme.allowed : Theme.textTertiary)
-            Text(profile.mode.map { "Sets the mode to \($0.title)" } ?? "Keeps the mode as it is")
-                .font(.gd(11.5)).foregroundStyle(Theme.textSecondary)
+        RulesSummary(symbol: SidebarSymbols.profile, palette: .violet,
+                     title: profile.mode.map { "Sets the mode to \($0.title)" } ?? "Keeps the mode as it is") {
             if !profile.notes.isEmpty {
-                Text("· " + profile.notes).font(.gd(11.5)).foregroundStyle(Theme.textSecondary).lineLimit(1)
+                Text(profile.notes).lineLimit(2)
             }
-            Spacer(minLength: 8)
-            BarButton(title: isOn ? "Turn Off" : "Turn On", symbol: isOn ? "stop.circle" : "play.circle",
-                      help: isOn ? "Go back to no profile" : "Make this the profile that’s on") {
+        } controls: {
+            StatusCapsule(title: isOn ? "On" : "Off", color: isOn ? Theme.allowed : Theme.textTertiary)
+                .padding(.trailing, 4)
+            PanelButton(title: isOn ? "Turn Off" : "Turn On", symbol: isOn ? "stop.circle" : "play.circle",
+                        help: isOn ? "Go back to no profile" : "Make this the profile that’s on") {
                 app.actions.activate(isOn ? nil : profile.id)
             }
-            BarButton(title: "Edit…", symbol: "pencil", help: "Change the profile") { app.actions.edit(profile) }
-            BarButton(title: "Delete…", help: "Delete the profile and its rules") { app.actions.delete(profile) }
+            PanelButton(title: "Edit…", symbol: "pencil", help: "Change the profile") { app.actions.edit(profile) }
+            PanelButton(title: "Delete…", help: "Delete the profile and its rules") { app.actions.delete(profile) }
         }
-        .padding(.horizontal, 14)
-        .padding(.vertical, 8)
-        .background(Theme.canvasWash)
-        .overlay(alignment: .bottom) { Rectangle().fill(Theme.divider).frame(height: 1) }
+    }
+}
+
+/// The top of a group's or a profile's page, on its panel: its icon tile, a line saying what it is over a quieter
+/// line or two, and its switch and buttons at the end.
+private struct RulesSummary<Detail: View, Controls: View>: View {
+    let symbol: String
+    let palette: TilePalette
+    let title: String
+    @ViewBuilder var detail: Detail
+    @ViewBuilder var controls: Controls
+
+    var body: some View {
+        HStack(spacing: 12) {
+            IconTile(symbol: symbol, palette: palette, size: 36)
+            VStack(alignment: .leading, spacing: 2) {
+                Text(title)
+                    .font(.system(size: 14, weight: .semibold, design: .rounded))
+                    .foregroundStyle(Theme.textPrimary)
+                    .lineLimit(1)
+                detail
+                    .font(.gd(12))
+                    .foregroundStyle(Theme.textSecondary)
+            }
+            Spacer(minLength: 8)
+            HStack(spacing: 8) { controls }
+                .fixedSize()
+        }
+        .padding(.horizontal, 16)
+        .padding(.top, 14)
+        .padding(.bottom, 12)
+        .overlay(alignment: .bottom) { Rectangle().fill(Theme.divider).frame(height: 1).padding(.horizontal, 16) }
     }
 }
 
@@ -617,5 +638,82 @@ struct ProcessIcon: View {
         case .simulator: "iphone"
         case .program: "app"
         }
+    }
+}
+
+// MARK: Pills on a page's panel
+
+/// What buttons and menus on a page's solid panel are drawn as: soft pills, as the frosted ones are on the backdrop,
+/// that follow the panel's light or dark. Their words are the panel's own: `Theme.textPrimary` reads at 9.9:1 or better
+/// on a pill (8.3:1 pressed) and `Theme.textSecondary` at 5:1 or better, in light and dark. A lit pill, for a filter
+/// that leaves rules out or a list narrowed to one app, is `Theme.selection` with `Theme.onSelection` words: 9.8:1 in
+/// light, 10.8:1 in dark.
+enum PanelPill {
+    static let fill = Theme.hover
+    static let pressed = Theme.pressed
+    static let edge = Theme.dynamic(light: 0x1D1F21, dark: 0xFFFFFF, lightAlpha: 0.14, darkAlpha: 0.14)
+    static let litEdge = Theme.dynamic(light: 0xE97502, dark: 0xFF9F43, lightAlpha: 0.45, darkAlpha: 0.45)
+}
+
+extension View {
+    /// A pill's ground on a page's panel, lit or not: a rounded rectangle, or a capsule to sit beside a paw button.
+    func panelPill(lit: Bool = false, pressed: Bool = false, capsule: Bool = false) -> some View {
+        let shape = RoundedRectangle(cornerRadius: capsule ? 100 : 8, style: .continuous)
+        return background {
+            shape.fill(lit ? Theme.selection : pressed ? PanelPill.pressed : PanelPill.fill)
+            shape.strokeBorder(lit ? PanelPill.litEdge : PanelPill.edge)
+        }
+        .contentShape(shape)
+    }
+}
+
+/// A button on a page's solid panel, such as Edit… or Clear Filters: a soft pill with an icon, a title or both.
+struct PanelButton: View {
+    var title: String?
+    var symbol: String?
+    var help: String
+    var isDisabled = false
+    let action: () -> Void
+
+    var body: some View {
+        Button(action: action) {
+            HStack(spacing: 5) {
+                if let symbol { Image(systemName: symbol).font(.system(size: 11.5, weight: .semibold)) }
+                // One line always: in a narrow bar a title is cut short rather than broken across lines.
+                if let title { Text(title).font(.gd(12, .medium)).lineLimit(1) }
+            }
+        }
+        .buttonStyle(PanelPillStyle(iconOnly: title == nil))
+        .disabled(isDisabled)
+        .help(help)
+        .accessibilityLabel(title ?? help)
+    }
+}
+
+/// A soft pill on a page's panel or in a sheet, for a button that isn't the one thing to do. `large` is as tall as a
+/// compact paw button, to sit beside one.
+struct PanelPillStyle: ButtonStyle {
+    var iconOnly = false
+    var large = false
+
+    func makeBody(configuration: Configuration) -> some View {
+        PanelPillLabel(configuration: configuration, iconOnly: iconOnly, large: large)
+    }
+}
+
+private struct PanelPillLabel: View {
+    let configuration: ButtonStyleConfiguration
+    let iconOnly: Bool
+    let large: Bool
+    @Environment(\.isEnabled) private var isEnabled
+
+    var body: some View {
+        configuration.label
+            .font(large ? .system(size: 13.5, weight: .semibold, design: .rounded) : nil)
+            .foregroundStyle(Theme.textPrimary)
+            .padding(.horizontal, large ? 16 : iconOnly ? 6 : 10)
+            .frame(minWidth: 26, minHeight: large ? 34 : 26)
+            .panelPill(pressed: configuration.isPressed, capsule: large)
+            .opacity(isEnabled ? 1 : 0.45)
     }
 }

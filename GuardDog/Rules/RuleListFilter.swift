@@ -164,54 +164,62 @@ struct RuleListFilter: Equatable {
     }
 }
 
-/// The bar over the rules list: where the search looks, and the filters, each a menu naming its choice. In a narrow
-/// window the filters share one menu.
-struct RuleFilterBar: View {
+/// The bar over the rules list, on the page's panel: the app the list is narrowed to, where the search looks and the
+/// filters, each a pill naming its choice and lit while it leaves rules out; then Clear Filters and the page's own
+/// button at the end. In a narrow window the filters share one pill.
+struct RuleFilterBar<Trailing: View>: View {
     @Bindable var options: RuleListOptions
-    let shown: Int
-    let total: Int
+    /// Off while there are no rules to narrow: the bar is there only for the app it's narrowed to.
+    var showsFilters = true
+    /// The app the list is narrowed to, and how to show every rule again.
+    var focus: ProcessIdentity?
+    var unfocus: () -> Void = {}
+    @ViewBuilder var trailing: Trailing
 
     private var filter: RuleListFilter { options.filter }
 
     var body: some View {
-        HStack(spacing: 6) {
-            ViewThatFits(in: .horizontal) {
-                HStack(spacing: 2) {
-                    searchMenu
-                    divider
-                    directionMenu
-                    actionMenu
-                    stateMenu
-                    processMenu
-                    serverMenu
-                }
-                HStack(spacing: 2) {
-                    searchMenu
-                    divider
-                    allFiltersMenu
+        HStack(spacing: 8) {
+            if let focus { FocusPill(identity: focus, clear: unfocus) }
+            if showsFilters {
+                ViewThatFits(in: .horizontal) {
+                    HStack(spacing: 6) {
+                        searchMenu
+                        divider
+                        directionMenu
+                        actionMenu
+                        stateMenu
+                        processMenu
+                        serverMenu
+                    }
+                    HStack(spacing: 6) {
+                        searchMenu
+                        divider
+                        allFiltersMenu
+                    }
                 }
             }
             Spacer(minLength: 6)
-            if filter.isNarrowed {
-                Text("\(shown) of \(total)").font(.gd(11.5)).foregroundStyle(Theme.textSecondary).monospacedDigit().lineLimit(1).fixedSize()
-                BarButton(title: "Clear Filters", symbol: "xmark.circle", help: "Show every rule the search finds again") { options.filter.clear() }
+            if showsFilters, filter.isNarrowed {
+                PanelButton(title: "Clear Filters", symbol: "xmark.circle", help: "Show every rule the search finds again") { options.filter.clear() }
                     .fixedSize()
             }
+            trailing
         }
-        .padding(.horizontal, 10)
-        .frame(height: 30)
-        .background(Theme.barWash)
-        .overlay(alignment: .bottom) { Rectangle().fill(Theme.divider).frame(height: 1) }
+        .padding(.horizontal, 14)
+        .padding(.vertical, 8)
+        // As tall with a paw button at the end as without, so the list starts in the same place on every page.
+        .frame(minHeight: 50)
         .accessibilityElement(children: .contain)
         .accessibilityLabel("Rule filters")
     }
 
     private var divider: some View {
-        Rectangle().fill(Theme.divider).frame(width: 1, height: 16).padding(.horizontal, 4)
+        Rectangle().fill(Theme.divider).frame(width: 1, height: 18).padding(.horizontal, 3)
     }
 
     private var searchMenu: some View {
-        FilterMenu(title: "Search: \(filter.field.title)", isNarrowed: false,
+        FilterMenu(label: "Search", title: filter.field.title, isNarrowed: false,
                    help: "Where the search looks: everything, the process, the server, the folders the program is in, its bundle identifier or the notes") {
             Picker("Search", selection: $options.filter.field) {
                 ForEach(RuleListFilter.Field.allCases, id: \.self) { Text($0.title).tag($0) }
@@ -245,8 +253,7 @@ struct RuleFilterBar: View {
     }
 
     private var allFiltersMenu: some View {
-        let count = [filter.direction != nil, filter.action != nil, filter.state != nil, filter.process != nil, filter.server != nil].count { $0 }
-        return FilterMenu(title: count == 0 ? "Filters" : "Filters (\(count))", isNarrowed: count > 0, help: "Show only some of the rules") {
+        FilterMenu(title: "Filters", isNarrowed: filter.isNarrowed, help: "Show only some of the rules") {
             Menu("Direction") { directionPicker }
             Menu("Action") { actionPicker }
             Menu("State") { statePicker }
@@ -296,8 +303,10 @@ struct RuleFilterBar: View {
     }
 }
 
-/// A borderless menu naming its choice, tinted while it leaves rules out.
+/// A menu as a pill on the panel, naming its choice (after what it chooses, in quieter words, when `label` is given),
+/// lit while it leaves rules out.
 private struct FilterMenu<Content: View>: View {
+    var label: String?
     let title: String
     let isNarrowed: Bool
     let help: String
@@ -307,15 +316,60 @@ private struct FilterMenu<Content: View>: View {
         Menu {
             content.pickerStyle(.inline)
         } label: {
-            Text(title).font(.gd(12, isNarrowed ? .semibold : .regular))
+            HStack(spacing: 5) {
+                if let label {
+                    Text(label + ":").foregroundStyle(Theme.textSecondary)
+                }
+                Text(title)
+                    .foregroundStyle(isNarrowed ? Theme.onSelection : Theme.textPrimary)
+                Image(systemName: "chevron.down")
+                    .font(.system(size: 8.5, weight: .bold))
+                    .foregroundStyle(isNarrowed ? Theme.onSelection : Theme.textSecondary)
+                    .accessibilityHidden(true)
+            }
+            .font(.gd(12, isNarrowed ? .semibold : .medium))
+            .lineLimit(1)
+            .padding(.horizontal, 10)
+            .frame(minHeight: 26)
+            .panelPill(lit: isNarrowed)
         }
-        .menuStyle(.borderlessButton)
-        .menuIndicator(.visible)
-        .foregroundStyle(isNarrowed ? Theme.accentText : Theme.textPrimary)
-        .tint(isNarrowed ? Theme.accentText : Theme.textPrimary)
+        .menuStyle(.button)
+        .buttonStyle(.plain)
+        .menuIndicator(.hidden)
         .fixedSize()
-        .padding(.horizontal, 6)
         .help(help)
-        .accessibilityLabel(title)
+        .accessibilityLabel(label.map { "\($0): \(title)" } ?? title)
+    }
+}
+
+/// The app the rules list is narrowed to, as a lit pill with its icon, and ✕ to show every rule again.
+private struct FocusPill: View {
+    let identity: ProcessIdentity
+    let clear: () -> Void
+
+    var body: some View {
+        HStack(spacing: 6) {
+            Image(nsImage: AppIcons.icon(for: identity)).resizable().frame(width: 16, height: 16)
+                .accessibilityHidden(true)
+            Text("Only the rules for \(identity.displayName)")
+                .font(.gd(12, .semibold))
+                .foregroundStyle(Theme.onSelection)
+                .lineLimit(1)
+                .truncationMode(.middle)
+            Button(action: clear) {
+                Image(systemName: "xmark.circle.fill")
+                    .font(.system(size: 12, weight: .semibold))
+                    .foregroundStyle(Theme.onSelection)
+                    .contentShape(Circle())
+            }
+            .buttonStyle(.plain)
+            .help("Show every rule again")
+            .accessibilityLabel("Show All Rules")
+        }
+        .padding(.leading, 7)
+        .padding(.trailing, 8)
+        .frame(minHeight: 26)
+        .panelPill(lit: true)
+        .accessibilityElement(children: .contain)
     }
 }
