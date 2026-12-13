@@ -207,11 +207,6 @@ final class MainWindowController: NSWindowController, NSWindowDelegate, NSMenuIt
     }
     var profileItem: MenuChoice? { MenuChoice(title: app.state.activeProfile?.name ?? "No Profile") }
 
-    /// The toolbar's search item, as SelfTest+MapSearch still looks for it: the header's search is `searchField`.
-    enum ToolbarItem {
-        static let search = NSToolbarItem.Identifier("Search")
-    }
-
     @objc func searchChanged(_ sender: NSSearchField) {
         app.monitor.search = sender.stringValue
     }
