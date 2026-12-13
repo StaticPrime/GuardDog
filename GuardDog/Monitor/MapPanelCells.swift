@@ -302,6 +302,13 @@ final class MapPanelOutlineView: ChoosingOutlineView {
     var onSpace: (() -> Void)?
     /// ⌘C: the chosen rows' names.
     var onCopy: (() -> Void)?
+    /// The list is back on screen.
+    var onUnhide: (() -> Void)?
+
+    override func viewDidUnhide() {
+        super.viewDidUnhide()
+        onUnhide?()
+    }
 
     override func keyDown(with event: NSEvent) {
         let modifiers = event.modifierFlags.intersection(.deviceIndependentFlagsMask).subtracting([.numericPad, .function, .capsLock])

@@ -34,6 +34,8 @@ final class MapPanelController: NSObject, NSOutlineViewDataSource, NSOutlineView
     private var scales = (apps: 1.0, hosts: 1.0, appTotals: 1.0, hostTotals: 1.0)
     private var deniedCounts: [String: Int] = [:]
     private var lastSidebar: SidebarItem?
+    /// Set when something changed while the list was out of sight: it's worked out again when it's back.
+    private var isStale = false
     /// Rows whose change is on its way to the filter: their controls wait for it.
     private var pending: Set<String> = []
     /// Rows chosen elsewhere (in Details, on the map, by a link) that weren't listed yet: the list scrolls to them once
@@ -77,19 +79,22 @@ final class MapPanelController: NSObject, NSOutlineViewDataSource, NSOutlineView
         scrollView.borderType = .noBorder
         scrollView.drawsBackground = false
         reload()
+        outlineView.onUnhide = { [weak self] in
+            if self?.isStale == true { self?.reload() }
+        }
         follow(self, read: { panel in
             _ = panel.state.rules
             _ = panel.state.library
             _ = panel.state.settings
         }, changed: { panel in
             panel.standings.invalidate()
-            panel.reload()
+            panel.reloadIfShown()
         })
         follow(self, read: { panel in
             _ = panel.monitor.revision
             _ = panel.options.order
             _ = panel.app.settings.rateUnit
-        }, changed: { $0.reload() })
+        }, changed: { $0.reloadIfShown() })
         // What's chosen elsewhere (Details, the map, a link), chosen here too; what the list itself chose needs nothing.
         follow(self, read: { _ = $0.monitor.selections }, changed: { panel in
             guard !panel.isSyncing, Set(panel.chosenRows.flatMap(\.scopes)) != Set(panel.monitor.selections) else { return }
@@ -101,8 +106,15 @@ final class MapPanelController: NSObject, NSOutlineViewDataSource, NSOutlineView
 
     // MARK: Reloading
 
+    /// Behind the rules or another layout the rows aren't worked out: that takes a while with many rules, and the traffic
+    /// would have it done every second, holding up whatever is in front.
+    private func reloadIfShown() {
+        if scrollView.isHiddenOrHasHiddenAncestor { isStale = true } else { reload() }
+    }
+
     /// The rows again: what's listed, what decides it and its traffic; what's open and chosen stays.
     func reload() {
+        isStale = false
         // macOS's row chosen: programs new to it are chosen with it.
         let macOSBefore = rowsByID[MapPanelRow.macOSID]
         let macOSChosen = macOSBefore.map { outlineView.isRowSelected(outlineView.row(forItem: $0)) } ?? false

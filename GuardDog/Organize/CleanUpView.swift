@@ -333,51 +333,38 @@ struct CleanUpView: View {
         app.actions.run("The rules couldn’t be forgotten.") { try await self.state.forgetEnded(ids) }
     }
 
-    @ViewBuilder private func content(_ findings: Findings) -> some View {
+    /// The chosen kind's rules, each with why it's listed, and what to say when there are none. One table serves every
+    /// kind: another kind then fills the rows it has, rather than building a table anew.
+    private func listed(_ findings: Findings) -> (items: [(Rule, String)], none: String) {
         switch kind {
         case .redundant:
-            if findings.redundant.isEmpty {
-                empty("No redundant rules")
-            } else {
-                RuleFindingTable(app: app, items: findings.redundant.map { ($0.rule, "Covered by: " + $0.coveredBy.sentence) })
-            }
+            (findings.redundant.map { ($0.rule, "Covered by: " + $0.coveredBy.sentence) }, "No redundant rules")
         case .neverDecides:
-            if findings.neverDecides.isEmpty {
-                empty("Every rule can decide")
-            } else {
-                RuleFindingTable(app: app, items: findings.neverDecides.map { ($0.rule, "Always beaten by: " + $0.beatenBy.sentence) })
-            }
+            (findings.neverDecides.map { ($0.rule, "Always beaten by: " + $0.beatenBy.sentence) }, "Every rule can decide")
         case .priority:
-            if findings.priority.isEmpty {
-                empty("Every high priority counts")
-            } else {
-                RuleFindingTable(app: app, items: findings.priority.map { ($0, "Nothing of lower priority decides otherwise") })
-            }
+            (findings.priority.map { ($0, "Nothing of lower priority decides otherwise") }, "Every high priority counts")
         case .unused:
-            if findings.unused.isEmpty {
-                empty("No unused rules")
-            } else {
-                RuleFindingTable(app: app, items: findings.unused.map { ($0, "Last used " + RuleText.lastUsed($0)) })
-            }
-        case .ended:
-            EndedRulesTable(app: app, selection: $endedChosen, keep: keep, forget: forget)
+            (findings.unused.map { ($0, "Last used " + RuleText.lastUsed($0)) }, "No unused rules")
         case .gone:
-            if findings.gone.isEmpty {
-                empty("Every program is there")
-            } else {
-                RuleFindingTable(app: app, items: findings.gone.map { ($0, "Not at " + ($0.process.program?.identity.path ?? "")) })
-            }
+            (findings.gone.map { ($0, "Not at " + ($0.process.program?.identity.path ?? "")) }, "Every program is there")
         case .codeChanged:
-            if findings.codeChanged.isEmpty {
-                empty("No changed code")
-            } else {
-                RuleFindingTable(app: app, items: findings.codeChanged.map { ($0.rule, "Now signed by " + $0.current.signer.title) })
-            }
+            (findings.codeChanged.map { ($0.rule, "Now signed by " + $0.current.signer.title) }, "No changed code")
         case .noIdentityCheck:
-            if findings.noIdentityCheck.isEmpty {
-                empty("Every rule checks the signature")
+            (findings.noIdentityCheck.map { ($0, $0.process.program?.identity.path ?? "") }, "Every rule checks the signature")
+        case .ended:
+            ([], "")
+        }
+    }
+
+    @ViewBuilder private func content(_ findings: Findings) -> some View {
+        if kind == .ended {
+            EndedRulesTable(app: app, selection: $endedChosen, keep: keep, forget: forget)
+        } else {
+            let (items, none) = listed(findings)
+            if items.isEmpty {
+                empty(none)
             } else {
-                RuleFindingTable(app: app, items: findings.noIdentityCheck.map { ($0, $0.process.program?.identity.path ?? "") })
+                RuleFindingTable(app: app, items: items)
             }
         }
     }
@@ -428,12 +415,15 @@ private struct RuleFindingTable: View {
     nonisolated struct Row: Identifiable, Sendable {
         let rule: Rule
         let reason: String
-        var id: UUID { rule.id }
+        /// Its place in the list, which is what the table knows it by (as in the rules list).
+        let id: Int
     }
 
     var body: some View {
-        let rows = items.map { Row(rule: $0.0, reason: $0.1) }
-        Table(rows, selection: Binding(get: { app.monitor.ruleSelection }, set: { app.monitor.ruleSelection = $0 })) {
+        let rows = items.enumerated().map { Row(rule: $1.0, reason: $1.1, id: $0) }
+        let chosen = Binding(get: { Set(rows.filter { app.monitor.ruleSelection.contains($0.rule.id) }.map(\.id)) },
+                             set: { app.monitor.ruleSelection = Set(rules(at: $0, in: rows).map(\.id)) })
+        Table(rows, selection: chosen) {
             TableColumn("Action") { row in ActionCapsule(action: row.rule.action, needsReview: row.rule.needsReview) }
                 .width(min: 56, ideal: 64, max: 80)
             TableColumn("Rule") { row in
@@ -451,15 +441,19 @@ private struct RuleFindingTable: View {
             }
             .width(min: 120, ideal: 340)
         }
-        .contextMenu(forSelectionType: UUID.self) { ids in
-            RuleMenu(app: app, ids: Array(ids))
-        } primaryAction: { ids in
-            if let id = ids.first, let rule = app.state.rule(id) { app.actions.edit(rule) }
+        .contextMenu(forSelectionType: Int.self) { places in
+            RuleMenu(app: app, ids: rules(at: places, in: rows).map(\.id))
+        } primaryAction: { places in
+            if let rule = rules(at: places, in: rows).first { app.actions.edit(rule) }
         }
         .onDeleteCommand { app.actions.delete(app.actions.changeable(Array(app.monitor.ruleSelection)).map(\.id)) }
         .scrollContentBackground(.hidden)
         .alternatingRowBackgrounds(.disabled)
         .accessibilityLabel("Rules to clean up")
+    }
+
+    private func rules(at places: Set<Int>, in rows: [Row]) -> [Rule] {
+        places.sorted().filter(rows.indices.contains).map { rows[$0].rule }
     }
 }
 

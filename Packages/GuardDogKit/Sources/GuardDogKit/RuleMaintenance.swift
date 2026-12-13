@@ -18,15 +18,23 @@ public enum RuleMaintenance {
                                  isBlocklisted: (RemoteMatch) -> Bool = { _ in false }) -> [UUID: UUID] {
         let deciding = rules.filter { $0.isEnabled && library.applies($0, activeProfile: $0.profileID) && $0.action.decides }
         let active = deciding.filter { $0.action == .allow || $0.action == .deny }
+        let broader = CoveringRules(active), around = OverlappingRules(deciding)
         var result: [UUID: UUID] = [:]
         for rule in active where rule.origin != .factory && library.group(rule.groupID)?.isRemote != true {
-            for other in active where other.id != rule.id && other.action == rule.action && covers(other, rule) {
+            // Whether nothing decides otherwise: worked out once, and only when it comes to that.
+            var unopposed: Bool?
+            for other in broader.covering(rule) where other.id != rule.id && other.action == rule.action {
                 let mutual = covers(rule, other) && other.priority == rule.priority
                 // Of two rules alike, only the older goes.
                 if mutual, (other.created, other.id.uuidString) < (rule.created, rule.id.uuidString) { continue }
                 if mutual, result[other.id] == rule.id { continue }
                 let outranks = other.priority.rank > rule.priority.rank
-                if outranks || mutual || (!conflicts(rule, in: deciding) && !isBlocklisted(rule.remote)) {
+                if !outranks, !mutual, unopposed == nil {
+                    // A rule with another action could decide some connection this one covers.
+                    let conflicts = around.contains(overlapping: rule) { $0.action != rule.action && $0.id != rule.id }
+                    unopposed = !conflicts && !isBlocklisted(rule.remote)
+                }
+                if outranks || mutual || unopposed == true {
                     result[rule.id] = other.id
                     break
                 }
@@ -35,21 +43,20 @@ public enum RuleMaintenance {
         return result
     }
 
-    /// Whether a rule with another action could decide some connection the rule covers.
-    private static func conflicts(_ rule: Rule, in rules: [Rule]) -> Bool {
-        rules.contains { $0.action != rule.action && $0.id != rule.id && overlaps($0, rule) }
-    }
-
     /// Whether `broad` matches every connection `narrow` matches, in the same profile (or every profile) and for at least
     /// as long.
     public static func covers(_ broad: Rule, _ narrow: Rule) -> Bool {
+        connections(of: broad, cover: narrow) && process(broad.process, covers: narrow.process)
+    }
+
+    /// `covers` but for the programs: comparing those takes far longer, so it's done last.
+    fileprivate static func connections(of broad: Rule, cover narrow: Rule) -> Bool {
         if let profile = broad.profileID, profile != narrow.profileID { return false }
         guard broad.lifetime == .forever || broad.lifetime == narrow.lifetime else { return false }
         guard broad.direction == .both || broad.direction == narrow.direction else { return false }
         guard broad.transport == nil || broad.transport == narrow.transport else { return false }
         guard ports(broad.ports, cover: narrow.ports) else { return false }
         guard owner(broad.owner, covers: narrow.owner) else { return false }
-        guard process(broad.process, covers: narrow.process) else { return false }
         return remote(broad.remote, covers: narrow.remote)
     }
 
@@ -65,12 +72,16 @@ public enum RuleMaintenance {
 
     /// Whether two rules could match the same connection.
     public static func overlaps(_ a: Rule, _ b: Rule) -> Bool {
+        connections(of: a, overlap: b) && processesOverlap(a.process, b.process)
+    }
+
+    /// `overlaps` but for the programs.
+    fileprivate static func connections(of a: Rule, overlap b: Rule) -> Bool {
         if let one = a.profileID, let other = b.profileID, one != other { return false }
         guard a.direction == .both || b.direction == .both || a.direction == b.direction else { return false }
         guard a.transport == nil || b.transport == nil || a.transport == b.transport else { return false }
         guard a.ports.isAny || b.ports.isAny || a.ports.ranges.contains(where: { one in b.ports.ranges.contains { one.overlaps($0) } }) else { return false }
         guard ownersOverlap(a.owner, b.owner) else { return false }
-        guard processesOverlap(a.process, b.process) else { return false }
         return remotesOverlap(a.remote, b.remote)
     }
 
@@ -85,11 +96,16 @@ public enum RuleMaintenance {
         case (.any, _): return true
         case let (.program(wide), .program(small)):
             guard samePrograms(wide.identity, small.identity, checks: wide.checksIdentity, small.checksIdentity) else { return false }
-            guard let via = wide.via else { return true }
-            guard let smallVia = small.via else { return false }
-            return samePrograms(via, smallVia, checks: wide.checksViaIdentity, small.checksViaIdentity)
+            return via(wide, covers: small)
         default: return broad == narrow
         }
+    }
+
+    /// Whether the process `wide` connects through takes in the one `small` does.
+    fileprivate static func via(_ wide: ProgramMatch, covers small: ProgramMatch) -> Bool {
+        guard let via = wide.via else { return true }
+        guard let smallVia = small.via else { return false }
+        return samePrograms(via, smallVia, checks: wide.checksViaIdentity, small.checksViaIdentity)
     }
 
     private static func samePrograms(_ a: ProcessIdentity, _ b: ProcessIdentity, checks: Bool, _ otherChecks: Bool) -> Bool {
@@ -102,12 +118,17 @@ public enum RuleMaintenance {
         switch (a, b) {
         case let (.program(one), .program(other)):
             guard one.identity.location == other.identity.location || one.identity.key == other.identity.key else { return false }
-            if let first = one.via, let second = other.via { return first.location == second.location || first.key == second.key }
-            return true
+            return viasOverlap(one, other)
         default:
             // The broad kinds (any, signed, macOS) may cover anything.
             return true
         }
+    }
+
+    /// Whether one process could connect for both.
+    fileprivate static func viasOverlap(_ a: ProgramMatch, _ b: ProgramMatch) -> Bool {
+        guard let first = a.via, let second = b.via else { return true }
+        return first.location == second.location || first.key == second.key
     }
 
     static func remote(_ broad: RemoteMatch, covers narrow: RemoteMatch) -> Bool {
@@ -156,10 +177,11 @@ public enum RuleMaintenance {
     /// Ask, then Allow). Rules from a subscribed group, and rules that come with GuardDog, aren't listed.
     public static func neverDeciding(_ rules: [Rule], library: RuleLibrary = RuleLibrary()) -> [UUID: UUID] {
         let deciding = rules.filter { $0.isEnabled && library.applies($0, activeProfile: $0.profileID) && $0.action.decides }
+        let broader = CoveringRules(deciding)
         var result: [UUID: UUID] = [:]
         for rule in deciding where rule.origin != .factory && library.group(rule.groupID)?.isRemote != true {
-            let above = deciding.first { other in
-                guard other.id != rule.id, other.action != rule.action, covers(other, rule) else { return false }
+            let above = broader.covering(rule).first { other in
+                guard other.id != rule.id, other.action != rule.action else { return false }
                 if other.priority.rank != rule.priority.rank { return other.priority.rank > rule.priority.rank }
                 return covers(rule, other) && actionRank(other.action) > actionRank(rule.action)
             }
@@ -182,11 +204,12 @@ public enum RuleMaintenance {
     public static func unnecessaryPriority(_ rules: [Rule], library: RuleLibrary = RuleLibrary(),
                                            isBlocklisted: (RemoteMatch) -> Bool = { _ in false }) -> [Rule] {
         let deciding = rules.filter { $0.isEnabled && library.applies($0, activeProfile: $0.profileID) && $0.action.decides }
+        let around = OverlappingRules(deciding)
         return deciding.filter { rule in
             guard rule.priority == .high, rule.origin != .factory, library.group(rule.groupID)?.isRemote != true else { return false }
             if rule.action == .allow, isBlocklisted(rule.remote) { return false }
-            return !deciding.contains { other in
-                other.id != rule.id && other.priority.rank < rule.priority.rank && other.action != rule.action && overlaps(other, rule)
+            return !around.contains(overlapping: rule) { other in
+                other.id != rule.id && other.priority.rank < rule.priority.rank && other.action != rule.action
             }
         }
     }
@@ -262,6 +285,88 @@ public enum RuleMaintenance {
             guard case let .program(program) = rule.process else { return false }
             return !program.checksIdentity
         }
+    }
+}
+
+/// Rules filed by their program, to find the ones that cover a rule without trying every rule against every other:
+/// with hundreds of rules that held up the window for seconds.
+private struct CoveringRules {
+    /// What a rule's program takes in.
+    private enum Reach: Hashable {
+        case every
+        case signature(String)
+        case place(String)
+        case only(ProcessMatch)
+    }
+
+    private let rules: [Rule]
+    private var filed: [Reach: [Int]] = [:]
+
+    init(_ rules: [Rule]) {
+        self.rules = rules
+        for (index, rule) in rules.enumerated() {
+            let reach: Reach = switch rule.process {
+            case .any: .every
+            case let .program(program): program.checksIdentity ? .signature(program.identity.key) : .place(program.identity.location)
+            default: .only(rule.process)
+            }
+            filed[reach, default: []].append(index)
+        }
+    }
+
+    /// The rules that cover `narrow` (`RuleMaintenance.covers`), itself among them, in the order given.
+    func covering(_ narrow: Rule) -> some Sequence<Rule> {
+        var found = filed[.every] ?? []
+        switch narrow.process {
+        case .any: break
+        case let .program(program):
+            // A rule that checks the signature covers only one that does too.
+            if program.checksIdentity { found += filed[.signature(program.identity.key)] ?? [] }
+            found += filed[.place(program.identity.location)] ?? []
+        default:
+            found += filed[.only(narrow.process)] ?? []
+        }
+        found.sort()
+        return found.lazy.map { rules[$0] }.filter { broad in
+            guard RuleMaintenance.connections(of: broad, cover: narrow) else { return false }
+            guard case let .program(wide) = broad.process, case let .program(small) = narrow.process else { return true }
+            return RuleMaintenance.via(wide, covers: small)
+        }
+    }
+}
+
+/// Rules filed the same way, to find the ones that overlap a rule.
+private struct OverlappingRules {
+    private let rules: [Rule]
+    /// The ones about no one program, which may overlap any.
+    private var broad: [Int] = []
+    private var places: [String: [Int]] = [:]
+    private var signatures: [String: [Int]] = [:]
+
+    init(_ rules: [Rule]) {
+        self.rules = rules
+        for (index, rule) in rules.enumerated() {
+            if case let .program(program) = rule.process {
+                places[program.identity.location, default: []].append(index)
+                signatures[program.identity.key, default: []].append(index)
+            } else {
+                broad.append(index)
+            }
+        }
+    }
+
+    /// Whether one of the rules that overlap `rule` (`RuleMaintenance.overlaps`) is one `include` takes.
+    func contains(overlapping rule: Rule, where include: (Rule) -> Bool) -> Bool {
+        func overlaps(_ index: Int) -> Bool {
+            let other = rules[index]
+            guard include(other), RuleMaintenance.connections(of: other, overlap: rule) else { return false }
+            guard case let .program(one) = other.process, case let .program(two) = rule.process else { return true }
+            return RuleMaintenance.viasOverlap(one, two)
+        }
+        guard case let .program(program) = rule.process else { return rules.indices.contains(where: overlaps) }
+        return broad.contains(where: overlaps)
+            || places[program.identity.location]?.contains(where: overlaps) == true
+            || signatures[program.identity.key]?.contains(where: overlaps) == true
     }
 }
 

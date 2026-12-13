@@ -82,6 +82,10 @@ private struct PageBarRow: Layout {
 struct RulesView: View {
     let app: AppModel
     @State private var sortOrder = [KeyPathComparator(\RuleRow.process)]
+    /// Recent Changes has an order of its own, the newest first: changing the one order as the list appeared worked the
+    /// rows out, and filled the table, twice.
+    @State private var recentOrder = RulesView.newestFirst
+    private static let newestFirst = [KeyPathComparator(\RuleRow.modified, order: .reverse)]
     /// The columns shown and their order, kept between launches.
     @AppStorage("GDRulesColumns") private var columnData = Data()
 
@@ -108,7 +112,9 @@ struct RulesView: View {
     /// A rule as the table lists it, with what it's ordered by.
     nonisolated struct RuleRow: Identifiable, Sendable {
         let rule: Rule
-        let id: UUID
+        /// Its place in the list, which is what the table knows it by: another list then fills the rows the table has,
+        /// where rows known by their rules would be taken out and others built, which takes several times as long.
+        var id = 0
         let isOn: Int
         let action: String
         let process: String
@@ -127,7 +133,6 @@ struct RulesView: View {
 
         @MainActor init(_ rule: Rule, library: RuleLibrary, settings: FilterSettings, precedence: Int, now: Date) {
             self.rule = rule
-            id = rule.id
             isOn = rule.isEnabled ? 1 : 0
             action = rule.action.title
             // The program alone: the process it connects through has its own words beside it.
@@ -153,6 +158,10 @@ struct RulesView: View {
         }
     }
 
+    private var order: Binding<[KeyPathComparator<RuleRow>]> {
+        monitor.sidebar == .rules(.recentChanges) ? $recentOrder : $sortOrder
+    }
+
     /// The rules listed, as filtered, searched and sorted, and how many the sidebar's choice has in all.
     private var rows: (shown: [RuleRow], total: Int) {
         let term = monitor.search.trimmingCharacters(in: .whitespaces).lowercased()
@@ -164,10 +173,11 @@ struct RulesView: View {
         let filter = app.ruleList.filter
         let now = Date()
         let listed = state.rules.filter(includes).filter { rule in focus.map { RuleText.isAbout(rule, $0) } ?? true }
-        let order = Dictionary(RuleMaintenance.precedence(state.rules).enumerated().map { ($1.id, $0 + 1) }) { first, _ in first }
-        let shown = listed.filter { filter.matches($0, term: term) && filter.includes($0, library: library, settings: settings, now: now) }
-            .map { RuleRow($0, library: library, settings: settings, precedence: order[$0.id] ?? 0, now: now) }
-            .sorted(using: sortOrder)
+        let precedence = Dictionary(RuleMaintenance.precedence(state.rules).enumerated().map { ($1.id, $0 + 1) }) { first, _ in first }
+        var shown = listed.filter { filter.matches($0, term: term) && filter.includes($0, library: library, settings: settings, now: now) }
+            .map { RuleRow($0, library: library, settings: settings, precedence: precedence[$0.id] ?? 0, now: now) }
+            .sorted(using: self.order.wrappedValue)
+        for index in shown.indices { shown[index].id = index }
         return (shown, listed.count)
     }
 
@@ -192,13 +202,9 @@ struct RulesView: View {
             }
         }
         .task(id: monitor.sidebar) { await state.refreshRules() }
-        // Recent Changes lists the newest change first; the other lists go back to ordering by the process.
-        .onChange(of: monitor.sidebar, initial: true) { old, new in
-            if new == .rules(.recentChanges) {
-                sortOrder = [KeyPathComparator(\RuleRow.modified, order: .reverse)]
-            } else if old == .rules(.recentChanges) {
-                sortOrder = [KeyPathComparator(\RuleRow.process)]
-            }
+        // Recent Changes lists the newest change first each time it's opened.
+        .onChange(of: monitor.sidebar) { old, _ in
+            if old == .rules(.recentChanges) { recentOrder = Self.newestFirst }
         }
     }
 
@@ -209,7 +215,7 @@ struct RulesView: View {
         if total > 0 || focus != nil {
             RuleFilterBar(options: app.ruleList, showsFilters: total > 0, focus: focus, unfocus: { monitor.ruleFocus = nil }) {
                 if scope == .list(.toReview), !rows.isEmpty {
-                    PawButton("Approve All", look: .orange, compact: true) { actions.approve(rows.map(\.id)) }
+                    PawButton("Approve All", look: .orange, compact: true) { actions.approve(rows.map(\.rule.id)) }
                         .help("Approve every rule listed: they leave To Review")
                 }
             }
@@ -255,20 +261,26 @@ struct RulesView: View {
     }
 
     private func table(_ rows: [RuleRow]) -> some View {
-        Table(of: RuleRow.self, selection: Binding(get: { monitor.ruleSelection }, set: { monitor.ruleSelection = $0 }), sortOrder: $sortOrder,
-              columnCustomization: columns) {
-            leadingColumns
-            trailingColumns
-        } rows: {
-            ForEach(rows) { row in
-                TableRow(row)
-                    .draggable(RuleDrag.text(monitor.ruleSelection.contains(row.id) ? Array(monitor.ruleSelection) : [row.id]))
+        // The table chooses rows by their place in the list; the Monitor, rules by their ids.
+        let chosen = Binding(get: { Set(rows.filter { monitor.ruleSelection.contains($0.rule.id) }.map(\.id)) },
+                             set: { monitor.ruleSelection = Set(rules(at: $0, in: rows).map(\.id)) })
+        return ScrollViewReader { scroller in
+            Table(of: RuleRow.self, selection: chosen, sortOrder: order, columnCustomization: columns) {
+                leadingColumns
+                trailingColumns
+            } rows: {
+                ForEach(rows) { row in
+                    TableRow(row)
+                        .draggable(RuleDrag.text(monitor.ruleSelection.contains(row.rule.id) ? Array(monitor.ruleSelection) : [row.rule.id]))
+                }
             }
-        }
-        .contextMenu(forSelectionType: UUID.self) { ids in
-            RuleMenu(app: app, ids: Array(ids))
-        } primaryAction: { ids in
-            if let id = ids.first, let rule = state.rule(id) { actions.edit(rule) }
+            .contextMenu(forSelectionType: Int.self) { places in
+                RuleMenu(app: app, ids: rules(at: places, in: rows).map(\.id))
+            } primaryAction: { places in
+                if let rule = rules(at: places, in: rows).first { actions.edit(rule) }
+            }
+            // Another list starts at its top, not where the last one had been scrolled to.
+            .onChange(of: monitor.sidebar) { scroller.scrollTo(0, anchor: .top) }
         }
         .onDeleteCommand { actions.delete(actions.changeable(Array(monitor.ruleSelection)).map(\.id)) }
         .scrollContentBackground(.hidden)
@@ -276,11 +288,15 @@ struct RulesView: View {
         .accessibilityLabel("Rules")
     }
 
+    private func rules(at places: Set<Int>, in rows: [RuleRow]) -> [Rule] {
+        places.sorted().filter(rows.indices.contains).map { rows[$0].rule }
+    }
+
     /// What the rule is: whether it's on, its action, its process and connections, and where it's filed.
     @TableColumnBuilder<RuleRow, KeyPathComparator<RuleRow>>
     private var leadingColumns: some TableColumnContent<RuleRow, KeyPathComparator<RuleRow>> {
         TableColumn("On", value: \.isOn) { row in
-            Toggle("Rule is on", isOn: Binding(get: { row.rule.isEnabled }, set: { actions.setEnabled([row.id], $0) }))
+            Toggle("Rule is on", isOn: Binding(get: { row.rule.isEnabled }, set: { actions.setEnabled([row.rule.id], $0) }))
                 .labelsHidden()
                 .toggleStyle(TickBoxStyle())
         }

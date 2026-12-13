@@ -97,7 +97,8 @@ final class FilterState {
 
     /// The rules again, with how often each was used (which the filter doesn't send with every connection).
     func refreshRules() async {
-        guard let link, case let .rules(rules)? = try? await link.send(.rules) else { return }
+        // Set only when they differ: the lists, the sidebar and the map would all be worked out again for nothing.
+        guard let link, case let .rules(rules)? = try? await link.send(.rules), rules != self.rules else { return }
         self.rules = rules
     }
 
