@@ -31,21 +31,59 @@ struct RuleEditorView: View {
 
     var body: some View {
         VStack(alignment: .leading, spacing: 0) {
-            HStack(alignment: .top, spacing: 10) {
-                ActionCapsule(action: draft.action, needsReview: draft.needsReview)
-                Text(draft.problem == nil ? draft.preview : "This rule isn’t finished.")
-                    .font(.gd(14, .semibold))
+            header
+                .padding(.horizontal, 24)
+                .padding(.top, 20)
+                .padding(.bottom, 6)
+            form
+            Divider()
+            footer
+                .padding(.horizontal, 20)
+                .padding(.vertical, 14)
+        }
+        .frame(width: 560)
+        .background(Self.ground)
+        // The switches in GuardDog's orange, which stands out at 3.3:1 or better from a light or a dark sheet.
+        .tint(Theme.tickFill)
+    }
+
+    /// The sheet's ground: GuardDog's canvas in light; in dark, a step lighter than the window's panels, so the sheet
+    /// stands off the dark window behind it. Its words read at 11.3:1 on it in dark (secondary 6.9:1, a warning 8.7:1, a
+    /// failure 5.9:1), and at 15.3:1 on the canvas in light (6.9:1, 5.5:1, 5.8:1).
+    static let ground = Theme.dynamic(light: 0xF4F6F9, dark: 0x2A2B2F)
+
+    /// What the sheet is, which a sheet has no title bar to show: the action's tile, New Rule or Edit Rule, and the
+    /// rule as it will read, or that it isn't finished.
+    private var header: some View {
+        let tile = Self.tile(draft.action)
+        return HStack(alignment: .top, spacing: 14) {
+            IconTile(symbol: tile.symbol, palette: tile.palette, size: 42)
+            VStack(alignment: .leading, spacing: 4) {
+                Text(draft.isNew ? "New Rule" : "Edit Rule")
+                    .font(.system(size: 22, weight: .bold, design: .rounded))
                     .foregroundStyle(Theme.textPrimary)
+                    .accessibilityAddTraits(.isHeader)
+                Text(draft.problem == nil ? draft.preview : "This rule isn’t finished.")
+                    .font(.gd(13, .medium))
+                    .foregroundStyle(draft.problem == nil ? Theme.textPrimary : Theme.textSecondary)
                     .fixedSize(horizontal: false, vertical: true)
                     .textSelection(.enabled)
             }
-            .padding(16)
-            Divider()
-            form
-            Divider()
-            footer.padding(12)
+            Spacer(minLength: 0)
         }
-        .frame(width: 560)
+    }
+
+    /// The tile for what a rule does: Allow green, Deny coral, Ask orange; blue, violet and slate for the rules that
+    /// only watch.
+    static func tile(_ action: RuleAction) -> (symbol: String, palette: TilePalette) {
+        switch action {
+        case .allow: ("checkmark", .green)
+        case .deny: ("xmark", .coral)
+        case .ask: ("questionmark", .orange)
+        case .notify: ("bell.fill", .blue)
+        case .playSound: ("speaker.wave.2.fill", .violet)
+        case .hide: ("eye.slash.fill", .slate)
+        }
     }
 
     private var form: some View {
@@ -91,8 +129,8 @@ struct RuleEditorView: View {
                         }
                     }
                     explanation(draft.action == .playSound
-                                ? "Decides nothing: once the other rules have allowed or denied a connection, GuardDog Helper plays the sound. Turn sounds on or off in Settings ▸ Notifications."
-                                : "Decides nothing: once the other rules have allowed or denied a connection, GuardDog Helper shows a notification. Turn these on or off in Settings ▸ Notifications.")
+                                ? "Decides nothing: it plays the sound once the other rules have allowed or denied a connection. Turn sounds on or off in Settings ▸ Notifications."
+                                : "Decides nothing: it shows a notification once the other rules have allowed or denied a connection. Turn these on or off in Settings ▸ Notifications.")
                 }
                 Picker("Process", selection: $draft.process) {
                     Text("Any process").tag(RuleDraft.ProcessChoice.any)
@@ -194,7 +232,8 @@ struct RuleEditorView: View {
             }
         }
         .formStyle(.grouped)
-        .frame(height: 520)
+        .scrollContentBackground(.hidden)
+        .frame(height: 500)
     }
 
     private func explanation(_ text: String) -> some View {
@@ -216,8 +255,9 @@ struct RuleEditorView: View {
         }
     }
 
+    /// What's wrong, if anything, then Cancel, and Add Rule or Save as a paw button: the one thing to do.
     private var footer: some View {
-        HStack {
+        HStack(spacing: 10) {
             if let message = failure ?? draft.problem {
                 Label(message, systemImage: "exclamationmark.triangle.fill")
                     .font(.gd(11.5))
@@ -226,8 +266,9 @@ struct RuleEditorView: View {
             }
             Spacer()
             Button("Cancel") { closer.close() }
+                .buttonStyle(PanelPillStyle(large: true))
                 .keyboardShortcut(.cancelAction)
-            Button(draft.isNew ? "Add Rule" : "Save") { save() }
+            PawButton(draft.isNew ? "Add Rule" : "Save", look: .orange, busy: isSaving, compact: true) { save() }
                 .keyboardShortcut(.defaultAction)
                 .disabled(draft.problem != nil || isSaving)
         }
