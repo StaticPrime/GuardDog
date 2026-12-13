@@ -2,9 +2,11 @@ import SwiftUI
 
 // The deep backdrops GuardDog's pages, its menu bar panel and its alert sit on, the colours of what's drawn on them,
 // and the colours of its paw buttons: the look GuardDog shares with TidyPaws and HealthyPaws. Every pair is measured:
-// white words read at 7:1 or better on every backdrop, and at 5.8:1 or better on a card on one.
+// white words read at 7:1 or better on every page's own backdrop, and at 5.8:1 or better on a card on one; on the
+// colours to choose from (BackdropColor) at 5.8:1 and 5:1 or better.
 
-/// The deep gradient behind a page, chosen by what the page is about.
+/// The deep gradient behind a page. Its colour is the one chosen in Settings ▸ General ▸ Background color; with
+/// Rotating colors on, it goes by what the page is about.
 enum Backdrop: CaseIterable {
     /// The connections (All Connections and each app's), and setting up the filter: the shield's deep blue.
     case monitor
@@ -33,7 +35,14 @@ enum Backdrop: CaseIterable {
 
     /// Top to bottom.
     var colors: (top: Color, bottom: Color) {
-        let pair: (UInt32, UInt32) = switch self {
+        let choice = BackdropChoice.shared
+        let pair = choice.rotating ? own : choice.color.pair
+        return (Theme.hex(pair.0), Theme.hex(pair.1))
+    }
+
+    /// The page's own colours, for Rotating colors.
+    private var own: (UInt32, UInt32) {
+        switch self {
         case .monitor: (0x174A8C, 0x06142B)
         case .dns: (0x0F6452, 0x052620)
         case .rules: (0x7A3E12, 0x2B1205)
@@ -47,7 +56,6 @@ enum Backdrop: CaseIterable {
         case .profiles: (0x55307A, 0x1C0C2B)
         case .networks: (0x0F4C6B, 0x051B28)
         }
-        return (Theme.hex(pair.0), Theme.hex(pair.1))
     }
 }
 

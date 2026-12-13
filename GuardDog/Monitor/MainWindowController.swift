@@ -55,8 +55,8 @@ final class MainWindowController: NSWindowController, NSWindowDelegate, NSMenuIt
         window.titleVisibility = .hidden
         window.titlebarAppearsTransparent = true
         window.titlebarSeparatorStyle = .none
-        // Under the backdrop: the darkest of its blues.
-        window.backgroundColor = Theme.hexNS(0x06142B)
+        // Under the backdrop: its darkest colour.
+        window.backgroundColor = NSColor(Backdrop.monitor.colors.bottom)
         window.minSize = NSSize(width: 1000, height: 640)
         window.isRestorable = false
         window.tabbingMode = .disallowed

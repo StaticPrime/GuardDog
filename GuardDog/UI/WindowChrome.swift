@@ -131,22 +131,27 @@ final class WindowRootController: NSViewController {
     }
 }
 
-/// The page's backdrop, crossfading to the next page's (at once with Reduce Motion).
+/// The page's backdrop, crossfading to the next page's colour (at once with Reduce Motion). Pages of one colour share one
+/// backdrop, so moving between them draws nothing new: two of the same fading past each other would flash.
 struct WindowBackdrop: View {
     let chrome: WindowChrome
     @Environment(\.accessibilityReduceMotion) private var reduceMotion
 
     var body: some View {
+        let colors = chrome.backdrop.colors
+        let floor = colors.bottom
         ZStack {
-            // The darkest of the backdrops, under the crossfade.
-            Theme.hex(0x06142B)
+            // The page's darkest, under the crossfade.
+            floor
             SceneBackdrop(chrome.backdrop)
-                .id(chrome.backdrop)
+                .id([colors.top, colors.bottom])
                 .transition(.opacity)
         }
         .ignoresSafeArea()
-        .animation(reduceMotion ? nil : .easeInOut(duration: 0.4), value: chrome.backdrop)
+        .animation(reduceMotion ? nil : .easeInOut(duration: 0.4), value: [colors.top, colors.bottom])
         .accessibilityHidden(true)
+        // The window's own colour, seen for a moment as it's resized, goes with it.
+        .onChange(of: floor, initial: true) { chrome.controller?.window?.backgroundColor = NSColor(floor) }
     }
 }
 

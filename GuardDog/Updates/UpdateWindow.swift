@@ -270,7 +270,7 @@ struct UpdateBannerView: View {
             .padding(.trailing, 6)
             .padding(.vertical, 6)
             .background {
-                // The deep blue, with a card's frosting and edge over it: white words read at 7:1 or better.
+                // The backdrop, with a card's frosting and edge over it: white words read at 4.5:1 or better.
                 shape.fill(LinearGradient(colors: [colors.top, colors.bottom], startPoint: .leading, endPoint: .trailing))
                 shape.fill(Theme.cardFill)
                 shape.strokeBorder(.white.opacity(0.2))

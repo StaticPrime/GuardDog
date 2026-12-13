@@ -1,11 +1,11 @@
 import SwiftUI
 
-// What the connection alert is drawn with, as TidyPaws' and HealthyPaws' panels are: GuardDog's deep blue whatever the
-// Mac's look, its choices as frosted pills, a frosted segmented row for what more it can show, and translucent cards.
+// What the connection alert is drawn with, as TidyPaws' and HealthyPaws' panels are: the background colour chosen in
+// Settings (the deep blue with Rotating colors), dark whatever the Mac's look, its choices as frosted pills, a frosted segmented row for what more it can show, and translucent cards.
 
 /// The alert's look, beyond `Backdrop`'s colours.
 ///
-/// Contrast, measured on the alert as it's drawn, where each part is lightest (its top left, near the orange light):
+/// Contrast, measured on the alert as it's drawn on the deep blue, where each part is lightest (its top left, near the orange light):
 /// white words read at 6:1 or better on the backdrop, and the softer white at 5:1. On the choices' card they read at
 /// 5.3:1 and 4.5:1, and on a frosted pill on it at 4.8:1. On the section on show, white reads at 5:1, and the caution
 /// symbol beside Warnings at 3.6:1. On a section's card, white reads at 7.3:1, the softer white at 6:1, the backdrop's
@@ -37,7 +37,7 @@ enum AlertLook {
     }
 }
 
-/// The alert's backdrop: the Monitor's deep blue, a soft orange light behind the app's icon, and a darker foot. The
+/// The alert's backdrop: the Monitor's colour, a soft orange light behind the app's icon, and a darker foot. The
 /// light is kept to the icon's corner (a page spreads its light wider): over the whole alert it would lift the choices
 /// below 4.5:1.
 struct AlertBackdrop: View {

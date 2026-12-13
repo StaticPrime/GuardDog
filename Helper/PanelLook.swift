@@ -2,10 +2,11 @@ import AppKit
 import GuardDogKit
 import SwiftUI
 
-/// The menu bar panel's look, as TidyPaws' and HealthyPaws' panels have it: the Monitor's deep blue backdrop, the same
-/// in light and dark as the window's pages are, with translucent cards on it, white words, and GuardDog's orange.
+/// The menu bar panel's look, as TidyPaws' and HealthyPaws' panels have it: the Monitor's backdrop (the background colour
+/// chosen in Settings, or its deep blue with Rotating colors), the same in light and dark as the window's pages are, with
+/// translucent cards on it, white words, and GuardDog's orange.
 ///
-/// Contrast, worked out on the backdrop's lightest part (its top left) with a card (white at 0.08) over it: white words
+/// Contrast, worked out on the deep blue's lightest part (its top left) with a card (white at 0.08) over it: white words
 /// read at 7.1:1, the softer white at 6.0:1, the orange for words at 5.7:1 and amber at 5.1:1. On a tile that's
 /// selected or under the pointer (white at 0.14) they read at 6.1, 5.2, 4.8 and 4.4:1, so no words on a tile are amber:
 /// there it's for symbols only. On the backdrop itself, where the filter's state is written large, its green reads at
@@ -17,8 +18,9 @@ enum PanelLook {
     /// The corners of the panel and its details.
     static let radius: CGFloat = 16
 
-    static let top = Backdrop.monitor.colors.top
-    static let bottom = Backdrop.monitor.colors.bottom
+    /// Worked out each time, so a colour newly chosen in Settings shows.
+    static var top: Color { Backdrop.monitor.colors.top }
+    static var bottom: Color { Backdrop.monitor.colors.bottom }
 
     static let text = Theme.onBackdrop
     static let secondary = Theme.onBackdropSecondary

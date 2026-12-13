@@ -385,7 +385,7 @@ private struct CaptureView: View {
     }
 }
 
-/// The capture window's ground: the Monitor's deep blue with a darker foot, as the alert's is, without its light.
+/// The capture window's ground: the Monitor's colour with a darker foot, as the alert's is, without its light.
 private struct CaptureBackdrop: View {
     var body: some View {
         let colors = Backdrop.monitor.colors
