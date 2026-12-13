@@ -99,6 +99,8 @@ plutil -extract KeepAlive.PathState xml1 -o - "$HELPER_AGENT" 2>/dev/null | grep
     || fail "the installer's launch agent doesn't offer HealthyPaws GuardDog's service"
 [ -x "$SCRIPTS/postinstall" ] || fail "the installer has no postinstall script to install the launch agent ($SCRIPTS/postinstall)"
 sh -n "$SCRIPTS/postinstall" || fail "the installer's postinstall script doesn't parse"
+[ -x "$SCRIPTS/preinstall" ] || fail "the installer has no preinstall script to stop GuardDog Helper before the new app goes in ($SCRIPTS/preinstall)"
+sh -n "$SCRIPTS/preinstall" || fail "the installer's preinstall script doesn't parse"
 # The update installer service installs updates, which the app's sandbox can't: it must be there, and not sandboxed
 # itself.
 [ -d "$INSTALLER_SERVICE" ] || fail "the app has no update installer service ($INSTALLER_SERVICE)"
@@ -243,8 +245,9 @@ if [ -n "${DEVELOPER_ID_APPLICATION:-}" ]; then
 fi
 
 # 3. The app package. Installers normally update any other copy of an app they find on the disk
-#    (in a build folder, say) instead of installing it where they should, so relocation is turned off. Its postinstall
-#    script installs the launch agent that keeps GuardDog Helper open (Installer/scripts).
+#    (in a build folder, say) instead of installing it where they should, so relocation is turned off. Its preinstall
+#    script stops GuardDog Helper before the new app goes in, and its postinstall script installs the launch agent that
+#    keeps GuardDog Helper open (Installer/scripts).
 echo "Packaging…"
 ditto "$APP" "$WORK/root/GuardDog.app"
 pkgbuild --quiet --analyze --root "$WORK/root" "$WORK/components.plist"
@@ -289,11 +292,15 @@ if [ -n "${DEVELOPER_ID_INSTALLER:-}" ]; then
 else
     productbuild --quiet --distribution "$WORK/Distribution.xml" --package-path "$WORK/packages" "$OUTPUT"
 fi
-# The installer must carry the postinstall script as it is in Installer/scripts, or GuardDog Helper wouldn't open.
+# The installer must carry the scripts as they are in Installer/scripts: without the postinstall script GuardDog Helper
+# wouldn't open, and without the preinstall script the old helper could start against the new app before it.
 pkgutil --expand "$OUTPUT" "$WORK/expanded"
 cmp -s "$SCRIPTS/postinstall" "$WORK/expanded/GuardDogApp.pkg/Scripts/postinstall" \
     && [ -x "$WORK/expanded/GuardDogApp.pkg/Scripts/postinstall" ] \
     || fail "the installer doesn't carry the postinstall script that installs GuardDog Helper's launch agent"
+cmp -s "$SCRIPTS/preinstall" "$WORK/expanded/GuardDogApp.pkg/Scripts/preinstall" \
+    && [ -x "$WORK/expanded/GuardDogApp.pkg/Scripts/preinstall" ] \
+    || fail "the installer doesn't carry the preinstall script that stops GuardDog Helper before the new app goes in"
 
 # 5. Notarization: Apple checks the installer and the app inside it, then the ticket is stapled to the
 #    installer so Gatekeeper accepts it even offline.

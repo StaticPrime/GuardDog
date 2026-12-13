@@ -40,6 +40,8 @@ final class HelperDelegate: NSObject, NSApplicationDelegate {
     /// Working with HealthyPaws, when it's on the Mac.
     private lazy var healthyPaws = HealthyPawsPartner(helper: self)
     private var retryDelay: TimeInterval = 2
+    /// GuardDog's app, watched so the helper quits once GuardDog is moved to the Trash or deleted.
+    private var appWatch: AppRemovalWatch?
     private let log = Logger(subsystem: GuardDogBundles.helperIdentifier, category: "Helper")
 
     private static var isSample: Bool {
@@ -119,9 +121,35 @@ final class HelperDelegate: NSObject, NSApplicationDelegate {
             }
         }
         RunLoop.main.add(timer, forMode: .common)
+        watchApp()
         #if DEBUG
         HelperDebug.runIfRequested(self)
         #endif
+    }
+
+    // MARK: Uninstalling
+
+    /// Watches GuardDog's app, so the helper, and its shield in the menu bar, go once GuardDog is moved to the Trash or
+    /// deleted, as people uninstall apps. Sample runs and self-checks don't, nor a helper that isn't inside GuardDog.
+    private func watchApp() {
+        guard !Self.isSample else { return }
+        let app = AppRemovalWatch.enclosingApp()
+        let info = NSDictionary(contentsOf: app.appendingPathComponent("Contents/Info.plist"))
+        guard info?["CFBundleIdentifier"] as? String == GuardDogBundles.appIdentifier else { return }
+        let watch = AppRemovalWatch(app: app, bundleIdentifier: GuardDogBundles.appIdentifier) { [weak self] in
+            self?.leave()
+        }
+        appWatch = watch
+        watch.start()
+    }
+
+    /// GuardDog is gone: the helper quits. launchd doesn't open it again, as the helper is no longer at its place in
+    /// /Applications. Should quitting not have happened within a few seconds, the helper exits all the same.
+    private func leave() {
+        log.info("GuardDog is gone: GuardDog Helper quits")
+        closePanel()
+        NSApp.terminate(nil)
+        DispatchQueue.main.asyncAfter(deadline: .now() + 3) { exit(0) }
     }
 
     // MARK: The filter

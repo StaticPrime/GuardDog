@@ -1,0 +1,51 @@
+#!/bin/sh
+# GuardDog's installer runs this as root before it puts the new GuardDog.app in /Applications. It stops GuardDog Helper
+# for everyone logged in, taking its launch agent (and the one versions before 1.0.2 registered from inside the app) out
+# of their sessions. Otherwise launchd, which keeps the helper open while it's at its place in /Applications, would open
+# the new app's helper as soon as it's there, under the launch constraint macOS set for the old one, and macOS would stop
+# it as a code signing violation. The postinstall script then opens the new helper with a constraint of its own. If the
+# installation goes no further, the helper opens again at the next login. What it does goes to /var/log/install.log. It
+# always ends well: GuardDog is installed whatever becomes of the old helper.
+#
+# macOS's installer passes the package, the install location and the volume it installs on ($3, / for the startup disk).
+# To try it without root:
+#
+#   GUARDDOG_PREINSTALL_DRY_RUN=1 Installer/scripts/preinstall
+#
+# A dry run prints the commands that would stop the helper instead of running them.
+PATH=/bin:/sbin:/usr/bin:/usr/sbin
+export PATH
+
+LABEL=com.pugglesoft.GuardDog.HelperAgent
+LEGACY_LABEL=com.pugglesoft.GuardDog.Helper
+say() { echo "GuardDog preinstall: $*"; }
+
+volume=${3:-/}
+volume=${volume%/}
+dry_run=false
+if [ "${GUARDDOG_PREINSTALL_DRY_RUN:-}" = 1 ]; then
+    dry_run=true
+    say "a dry run: the commands that would stop GuardDog Helper are only shown"
+fi
+
+# Runs a command and leaves out what it says, or in a dry run shows it.
+quietly() {
+    if $dry_run; then echo "    would run: $*"; else "$@" > /dev/null 2>&1; fi
+}
+
+# On another volume, no helper runs from the app being replaced.
+if [ -n "$volume" ]; then
+    say "installing on $volume, not the startup disk: no GuardDog Helper to stop"
+    exit 0
+fi
+
+# Everyone logged in to the Mac: each session's loginwindow runs as its user.
+users=$(ps -axo uid=,comm= | awk '$1 != 0 && $2 ~ /\/loginwindow$/ { print $1 }' | sort -un)
+[ -n "$users" ] || say "nobody is logged in: no GuardDog Helper to stop"
+for uid in $users; do
+    say "user $uid: stopping GuardDog Helper until the new version is in place"
+    # launchd answers an error for a helper that isn't there, which is fine.
+    quietly launchctl bootout "gui/$uid/$LEGACY_LABEL"
+    quietly launchctl bootout "gui/$uid/$LABEL"
+done
+exit 0

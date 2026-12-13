@@ -9,6 +9,9 @@ let isSampleRun = HelperDebug.usesSampleData
 #else
 let isSampleRun = false
 #endif
+// A helper inside a GuardDog in the Trash quits at once, successfully: GuardDog is being uninstalled. While GuardDog is
+// in the Trash, launchd doesn't open the helper again (see AppRemovalWatch).
+if !isSampleRun, AppRemovalWatch.isInTrash(Bundle.main.bundleURL) { exit(0) }
 // Sample runs and self-checks run beside the person's own helper, however they were opened.
 if !isSampleRun { HelperCopy.claim() }
 let application = NSApplication.shared
