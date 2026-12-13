@@ -130,13 +130,7 @@ struct MigrationView: View {
         let personal = Migration.Setting.changing(plan.personalSettings, helper: actions.app.settings.helper, app: actions.app.settings.preferences)
         let changes = plan.lines + personal.map { "Sets “\($0.title)” to \($0.valueText)" }
         let leftOut = migration.leftOut.filter { parts.contains($0.part) || !available.contains($0.part) }
-        VStack(alignment: .leading, spacing: 0) {
-            VStack(alignment: .leading, spacing: 4) {
-                Text(name).font(.gd(14, .semibold)).foregroundStyle(Theme.textPrimary).lineLimit(1).truncationMode(.middle)
-                Text(summary).font(.gd(12)).foregroundStyle(Theme.textSecondary).fixedSize(horizontal: false, vertical: true)
-            }
-            .padding(16)
-            Divider()
+        SheetFrame(title: name, symbol: "arrow.down.doc", palette: .blue, subtitle: summary) {
             Form {
                 if !available.isEmpty {
                     Section {
@@ -152,7 +146,7 @@ struct MigrationView: View {
                         Text("Bring in")
                     } footer: {
                         if !policyText.isEmpty {
-                            Text(policyText).font(.gd(11.5)).foregroundStyle(.secondary).fixedSize(horizontal: false, vertical: true)
+                            Text(policyText).sheetNote()
                         }
                     }
                     Section {
@@ -166,22 +160,22 @@ struct MigrationView: View {
                         Text("What changes")
                     } footer: {
                         if !plan.changesNothing {
-                            Text("Importing asks for an administrator’s name and password. What GuardDog has now is kept: File ▸ Restore ▸ “Before the last restore” puts it back.")
-                                .font(.gd(11.5)).foregroundStyle(.secondary).fixedSize(horizontal: false, vertical: true)
+                            Text("Importing asks for an administrator’s name and password. File ▸ Restore ▸ “Before the last restore” puts back what GuardDog has now.")
+                                .sheetNote()
                         }
                     }
                 }
                 if !leftOut.isEmpty {
-                    Section("Left out (\(leftOut.count))") {
+                    Section("Left out") {
                         ForEach(Array(leftOut.enumerated()), id: \.offset) { _, item in
                             Text(item.sentence).font(.gd(11.5)).foregroundStyle(Theme.textSecondary).fixedSize(horizontal: false, vertical: true)
                         }
                     }
                 }
             }
-            .formStyle(.grouped)
-            .frame(height: 460)
-            Divider()
+            .sheetForm()
+            .frame(height: 440)
+        } foot: {
             SheetFooter(problem: problem(plan, personal: personal), failure: failure, saveTitle: plan.changesNothing ? "Import" : "Import…",
                         isBusy: isBusy, closer: closer, canceled: { finished?(false) }, save: importChosen)
         }
@@ -194,22 +188,9 @@ struct MigrationView: View {
         })
     }
 
-    /// "Holds 40 rules, 9 blocklists and subscriptions and 12 settings".
+    /// What the file is; what's in it is under What changes.
     private var summary: String {
-        func count(_ number: Int, _ one: String, _ many: String) -> String? {
-            number == 0 ? nil : "\(number.formatted()) \(number == 1 ? one : many)"
-        }
-        let held = [
-            count(migration.rules.count, "rule", "rules"),
-            count(migration.localGroups.count, "group", "groups"),
-            count(migration.profiles.count, "profile", "profiles"),
-            count(migration.blocklists.count, "blocklist", "blocklists"),
-            count(migration.remoteGroups.count, "rule group subscription", "rule group subscriptions"),
-            count(migration.settings.count, "setting", "settings"),
-        ].compactMap { $0 }
-        guard let last = held.last else { return "A backup from another firewall, with nothing in it GuardDog can take." }
-        let list = held.count == 1 ? last : held.dropLast().joined(separator: ", ") + " and " + last
-        return "A backup from another firewall: \(list)."
+        available.isEmpty ? "A backup from another firewall, with nothing in it GuardDog can take." : "A backup from another firewall."
     }
 
     static func title(_ policy: MergePolicy) -> String {

@@ -40,28 +40,22 @@ struct GroupsView: View {
     var body: some View {
         let rows = rows
         VStack(spacing: 0) {
-            PageHeader(title: "Rule Groups", count: rows.count, symbol: SidebarSymbols.groups) {
-                if rows.contains(where: { $0.group.isRemote }) {
+            if rows.contains(where: { $0.group.isRemote }) {
+                PageHeader(title: "Rule Groups", symbol: SidebarSymbols.groups) {
                     BarButton(title: "Update All", symbol: "arrow.clockwise", help: "Download every subscribed group again now") {
                         app.actions.updateNow(state.library.groups.filter(\.isRemote).map(\.id))
                     }
                 }
-                BarButton(title: "Subscribe…", symbol: "globe", help: "Subscribe to a group of rules on the web") { app.actions.subscribeToGroup() }
-                BarButton(title: "New Group", symbol: "plus", help: "A group for rules of your own", isProminent: true) { app.actions.newGroup() }
             }
-            PageNote(text: "A group keeps rules together: turning it off turns its rules off. Drag rules onto a group in the sidebar to file them (⌥ copies them). A subscribed group is kept up to date from the web; its rules can be turned off one by one.")
             Table(of: GroupRow.self, selection: $selection, sortOrder: $sortOrder) {
                 TableColumn("On", value: \.isOn) { row in
                     Toggle("Group is on", isOn: Binding(get: { row.group.isEnabled }, set: { app.actions.setEnabled(row.group, $0) }))
-                        .labelsHidden().toggleStyle(.checkbox)
+                        .labelsHidden().toggleStyle(TickBoxStyle())
                 }
                 .width(30)
                 TableColumn("Name", value: \.name) { row in
-                    HStack(spacing: 6) {
-                        Image(systemName: SidebarSymbols.group(row.group)).foregroundStyle(Theme.accent).frame(width: 16)
-                        Text(row.name).lineLimit(1)
-                    }
-                    .opacity(row.group.isEnabled ? 1 : 0.5)
+                    TiledName(name: row.name, symbol: SidebarSymbols.group(row.group), palette: OrganizeTiles.group(row.group),
+                              isOn: row.group.isEnabled)
                 }
                 .width(min: 140, ideal: 200)
                 TableColumn("Kind", value: \.kind) { row in Text(row.kind).foregroundStyle(Theme.textSecondary).lineLimit(1) }
@@ -92,8 +86,12 @@ struct GroupsView: View {
             .scrollContentBackground(.hidden)
             .alternatingRowBackgrounds(.disabled)
             .accessibilityLabel("Rule groups")
+            PageFoot(note: "Drag rules onto a group in the sidebar to file them (⌥ copies them). Turning a group off turns its rules off.") {
+                BarButton(title: "Subscribe…", symbol: "globe", help: "Subscribe to a group of rules on the web") { app.actions.subscribeToGroup() }
+                PawButton("New Group", look: .orange, compact: true) { app.actions.newGroup() }
+                    .help("A group for rules of your own")
+            }
         }
-        .background(Theme.surfaceWash)
     }
 
     @ViewBuilder private func menu(_ group: RuleGroup) -> some View {
@@ -110,23 +108,6 @@ struct GroupsView: View {
     }
 }
 
-/// A sentence under a page's header, saying what the page is for.
-struct PageNote: View {
-    let text: String
-
-    var body: some View {
-        Text(text)
-            .font(.gd(11.5))
-            .foregroundStyle(Theme.textSecondary)
-            .fixedSize(horizontal: false, vertical: true)
-            .frame(maxWidth: .infinity, alignment: .leading)
-            .padding(.horizontal, 14)
-            .padding(.vertical, 8)
-            .background(Theme.canvasWash)
-            .overlay(alignment: .bottom) { Rectangle().fill(Theme.divider).frame(height: 1) }
-    }
-}
-
 // MARK: Profiles
 
 /// The profiles: which is on, the mode each sets, and how many rules each has.
@@ -139,13 +120,11 @@ struct ProfilesView: View {
     var body: some View {
         let profiles = state.library.profiles
         VStack(spacing: 0) {
-            PageHeader(title: "Profiles", count: profiles.count, symbol: SidebarSymbols.profiles) {
-                if state.activeProfile != nil {
+            if state.activeProfile != nil {
+                PageHeader(title: "Profiles", symbol: SidebarSymbols.profiles) {
                     BarButton(title: "Turn Off Profile", symbol: "stop.circle", help: "Go back to no profile") { app.actions.activate(nil) }
                 }
-                BarButton(title: "New Profile", symbol: "plus", help: "A set of rules for a situation", isProminent: true) { app.actions.newProfile() }
             }
-            PageNote(text: "A profile is a set of rules for a situation, and can set the mode too. Its rules apply only while it’s on, along with the rules that apply in every profile. Turn one on from the toolbar, the Filter menu or the menu bar, or let a network turn it on when the Mac joins it.")
             if profiles.isEmpty {
                 EmptyStateView(symbol: SidebarSymbols.profiles, title: "No profiles yet",
                                message: "Make one for working, for a café’s Wi-Fi, or for presenting with everything new denied.",
@@ -161,10 +140,7 @@ struct ProfilesView: View {
                     }
                     .width(30)
                     TableColumn("Name") { profile in
-                        HStack(spacing: 6) {
-                            Image(systemName: SidebarSymbols.profile).foregroundStyle(Theme.accent)
-                            Text(profile.name).lineLimit(1)
-                        }
+                        TiledName(name: profile.name, symbol: OrganizeTiles.profileSymbol, palette: OrganizeTiles.profile)
                     }
                     .width(min: 140, ideal: 200)
                     TableColumn("Mode") { profile in
@@ -189,9 +165,13 @@ struct ProfilesView: View {
                 .scrollContentBackground(.hidden)
                 .alternatingRowBackgrounds(.disabled)
                 .accessibilityLabel("Profiles")
+                // The one thing to do is in the empty page's middle while there are none.
+                PageFoot(note: "A profile’s rules apply only while it’s on. Turn one on from the foot of the sidebar or the Filter menu, or let a network turn it on.") {
+                    PawButton("New Profile", look: .orange, compact: true) { app.actions.newProfile() }
+                        .help("A set of rules for a situation")
+                }
             }
         }
-        .background(Theme.surfaceWash)
     }
 
     private func networks(turningOn profile: Profile) -> String {
@@ -222,8 +202,8 @@ struct NetworksView: View {
     var body: some View {
         let networks = state.library.networks.sorted { $0.lastSeen > $1.lastSeen }
         VStack(spacing: 0) {
-            PageHeader(title: "Networks", count: networks.count, symbol: SidebarSymbols.networks) {
-                if !selection.isEmpty {
+            if !selection.isEmpty {
+                PageHeader(title: "Networks", symbol: SidebarSymbols.networks) {
                     BarButton(title: "Forget…", symbol: "trash", help: "Forget the chosen networks") {
                         app.actions.forget(networks.filter { selection.contains($0.id) })
                     }
@@ -232,28 +212,26 @@ struct NetworksView: View {
             current
             if networks.isEmpty {
                 EmptyStateView(symbol: SidebarSymbols.networks, title: "No networks yet",
-                               message: "GuardDog’s network filter notes each network the Mac joins, by its router. Then a network can turn a profile on when the Mac joins it.")
+                               message: "A network can turn a profile on when the Mac joins it.")
             } else {
                 Table(networks, selection: $selection) {
                     TableColumn("Name") { network in
-                        HStack(spacing: 6) {
-                            let isCurrent = network.id == state.library.currentNetworkID
-                            Image(systemName: isCurrent ? "wifi" : SidebarSymbols.networks)
-                                .foregroundStyle(isCurrent ? Theme.allowed : Theme.accent)
-                                .help(isCurrent ? "The Mac is on this network" : "")
-                                .accessibilityLabel("Current network")
-                                .accessibilityHidden(!isCurrent)
-                            if renaming == network.id {
+                        let isCurrent = network.id == state.library.currentNetworkID
+                        if renaming == network.id {
+                            HStack(spacing: 8) {
+                                IconTile(symbol: isCurrent ? "wifi" : SidebarSymbols.networks, palette: isCurrent ? .green : OrganizeTiles.network, size: 20)
                                 TextField("Name", text: $newName)
                                     .textFieldStyle(.roundedBorder)
                                     .onSubmit { rename(network) }
                                     .onExitCommand { renaming = nil }
-                            } else {
-                                Text(network.name).lineLimit(1)
-                                if let wifi = network.wifiName, wifi != network.name {
-                                    Text(wifi).foregroundStyle(Theme.textSecondary).lineLimit(1).help("Its Wi-Fi name")
-                                }
                             }
+                        } else {
+                            TiledName(name: network.name, symbol: isCurrent ? "wifi" : SidebarSymbols.networks,
+                                      palette: isCurrent ? .green : OrganizeTiles.network,
+                                      detail: network.wifiName.flatMap { $0 == network.name ? nil : $0 })
+                                .help(isCurrent ? "The Mac is on this network" : "")
+                                .accessibilityElement(children: .combine)
+                                .accessibilityValue(isCurrent ? "Current network" : "")
                         }
                     }
                     .width(min: 160, ideal: 260)
@@ -295,41 +273,46 @@ struct NetworksView: View {
                 .alternatingRowBackgrounds(.disabled)
                 .accessibilityLabel("Networks")
             }
+            // Wi-Fi names come only with Location Services: said while no network has one.
+            if !networks.contains(where: { $0.wifiName != nil }) {
+                PageFoot(note: "Wi-Fi names need Location Services: turn them on in Settings ▸ Profiles & Networks.") { EmptyView() }
+            }
         }
-        .background(Theme.surfaceWash)
     }
 
     /// The network the Mac is on, and what happens on networks GuardDog hasn't seen.
     private var current: some View {
-        VStack(alignment: .leading, spacing: 8) {
-            HStack(spacing: 6) {
-                Text("Now on").font(.gd(12)).foregroundStyle(Theme.textSecondary)
-                if let network = state.library.currentNetwork {
-                    Text(network.name).font(.gd(12, .semibold)).foregroundStyle(Theme.textPrimary)
-                    if let wifi = network.wifiName, wifi != network.name { Text("(\(wifi))").font(.gd(12)).foregroundStyle(Theme.textSecondary) }
+        let network = state.library.currentNetwork
+        return HStack(spacing: 12) {
+            IconTile(symbol: network == nil ? "questionmark" : "wifi", palette: network == nil ? .slate : .green, size: 36)
+            VStack(alignment: .leading, spacing: 2) {
+                Text("Now on").font(.gd(11.5)).foregroundStyle(Theme.textSecondary)
+                if let network {
+                    HStack(alignment: .firstTextBaseline, spacing: 6) {
+                        Text(network.name).font(.system(size: 15, weight: .semibold, design: .rounded)).foregroundStyle(Theme.textPrimary)
+                        if let wifi = network.wifiName, wifi != network.name {
+                            Text(wifi).font(.gd(12)).foregroundStyle(Theme.textSecondary).help("Its Wi-Fi name")
+                        }
+                    }
+                    .lineLimit(1)
                 } else {
-                    Text("A network GuardDog can’t tell apart (no router, or a VPN)").font(.gd(12)).foregroundStyle(Theme.textSecondary)
-                }
-                Spacer()
-                if let profile = state.activeProfile {
-                    StatusCapsule(title: "Profile: \(profile.name)", color: Theme.allowed)
+                    Text("A network GuardDog can’t tell apart (no router, or a VPN)").font(.gd(13, .medium)).foregroundStyle(Theme.textPrimary)
+                        .fixedSize(horizontal: false, vertical: true)
                 }
             }
-            HStack(spacing: 8) {
-                Text("On a network GuardDog hasn’t seen").font(.gd(12)).foregroundStyle(Theme.textSecondary)
+            .accessibilityElement(children: .combine)
+            Spacer(minLength: 12)
+            VStack(alignment: .trailing, spacing: 3) {
+                Text("On a network GuardDog hasn’t seen").font(.gd(11.5)).foregroundStyle(Theme.textSecondary)
                 NetworkChoicePicker(title: "On a new network", choice: Binding(get: { NetworkChoice(state.settings.unknownNetwork) }, set: { choice in
                     app.actions.run("The setting couldn’t be changed.") { try await self.state.change { $0.unknownNetwork = choice.unknownAction } }
                 }), profiles: state.library.profiles, offersAsk: true)
                 .labelsHidden()
                 .fixedSize()
-                Spacer()
             }
-            Text("Networks are told apart by their router’s hardware address, which needs no permission. Wi-Fi names need Location Services: turn them on in Settings ▸ Profiles & Networks.")
-                .font(.gd(11)).foregroundStyle(Theme.textTertiary).fixedSize(horizontal: false, vertical: true)
         }
-        .padding(.horizontal, 14)
-        .padding(.vertical, 10)
-        .background(Theme.canvasWash)
+        .padding(.horizontal, 16)
+        .padding(.vertical, 12)
         .overlay(alignment: .bottom) { Rectangle().fill(Theme.divider).frame(height: 1) }
     }
 

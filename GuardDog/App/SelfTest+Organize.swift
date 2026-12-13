@@ -84,7 +84,7 @@ extension SelfTest {
               titles == ["No Profile", "Presenting", "Public Wi-Fi", "Edit Profiles…"], titles.joined(separator: ", "))
         let filterMenu = NSApp.mainMenu?.items.first { $0.submenu?.title == "Filter" }?.submenu
         check("Filter has a Profiles submenu", filterMenu?.items.contains { $0.title == "Profiles" && $0.submenu != nil } == true)
-        check("the toolbar says no profile is on", controller.profileItem?.title == "No Profile", controller.profileItem?.title ?? "no item")
+        check("the sidebar's foot says no profile is on", controller.profileItem?.title == "No Profile", controller.profileItem?.title ?? "no item")
 
         if let item = menu.items.first(where: { $0.title == "Presenting" }) {
             controller.activateProfileItem(item)
@@ -99,7 +99,7 @@ extension SelfTest {
               state.matchingRules(facts).map(\.rule.sentence).joined(separator: " | "))
         check("while a profile sets the mode, the mode is the profile's to change",
               !controller.canPerform(#selector(MainWindowController.setModeAsk(_:))))
-        check("the toolbar names the profile and its mode", await waitFor {
+        check("the sidebar's foot names the profile and its mode", await waitFor {
             controller.profileItem?.title == "Presenting" && controller.modeItem?.title == FilterMode.denySilently.title
         }, "\(controller.profileItem?.title ?? "") / \(controller.modeItem?.title ?? "")")
         check("the subtitle names the profile", await waitFor { controller.window?.subtitle.contains("Presenting") == true },

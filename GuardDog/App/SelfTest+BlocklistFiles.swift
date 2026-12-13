@@ -29,7 +29,7 @@ extension SelfTest {
         let added = { state.library.blocklist(list.id) }
         check("a list made from a file is added, kept on this Mac, its entries counted", await waitFor {
             added().map { $0.isLocal && $0.entryCount == 2 && $0.imported != nil } == true
-        }, added().map { "\($0.entryCount ?? -1) \($0.isLocal)" } ?? "missing")
+        }, added().map { "\($0.entryCount) \($0.isLocal)" } ?? "missing")
         let texts = { (try? await state.entries(BlocklistEntryQuery(source: list.id)))?.entries.map(\.text).sorted() }
         check("its entries are listed", await texts() == ["own-list.example.com", "tracker.own-list.example.org"])
         let kept = try? await state.blocklistFile(list.id)
