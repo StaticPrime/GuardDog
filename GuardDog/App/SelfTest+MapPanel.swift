@@ -95,9 +95,8 @@ extension SelfTest {
             return zip(names, names.dropFirst()).allSatisfy { $0.localizedStandardCompare($1) != .orderedDescending }
         })
         panel.options.order = .traffic
-        let counted = "\(monitor.apps.count) apps · \(monitor.hosts.count) hosts"
-        let view = (hosting as? NSHostingView<MapConnectionsPanel>)?.rootView
-        check("the header counts the apps and hosts listed", view?.counts == counted, view?.counts ?? "no panel")
+        check("…a row for every host listed, and none more", await waitFor { hostRows(panel.rows).count == monitor.hosts.count },
+              "\(hostRows(panel.rows).count) rows for \(monitor.hosts.count) hosts")
 
         // What the controls show: Safari is allowed by its rule, but the blocklist denies ads.example.net.
         guard let safariRow = row(safariScope) else {

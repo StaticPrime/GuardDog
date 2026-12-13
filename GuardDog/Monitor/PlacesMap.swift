@@ -70,13 +70,16 @@ final class PlacesMapController: NSObject, MKMapViewDelegate {
     }
     #endif
 
-    /// Where the legend and notes, and the place card, lie over the map, in the map view's points: no name goes under
-    /// them. (They're SwiftUI's; WorldMapView says where they are.)
+    /// Where the legend and notes, the place card, and Show All, the compass and the zoom buttons lie over the map, in
+    /// the map view's points: no name goes under them. (They're SwiftUI's; WorldMapView says where they are.)
     var notesFrame = CGRect.zero {
         didSet { if notesFrame != oldValue { layoutNamesSoon() } }
     }
     var cardFrame = CGRect.zero {
         didSet { if cardFrame != oldValue { layoutNamesSoon() } }
+    }
+    var controlsFrame = CGRect.zero {
+        didSet { if controlsFrame != oldValue { layoutNamesSoon() } }
     }
 
     /// Whether the map moves smoothly when GuardDog moves it (fitting, zooming, a bubble's places): not with Reduce
@@ -89,8 +92,9 @@ final class PlacesMapController: NSObject, MKMapViewDelegate {
 
     private func makeMapView() -> PlacesMKMapView {
         let mapView = PlacesMKMapView()
-        mapView.showsCompass = true
-        mapView.showsZoomControls = true
+        // WorldMapView draws its own compass and zoom buttons, in the look of what else is laid over the map.
+        mapView.showsCompass = false
+        mapView.showsZoomControls = false
         // The scale only zoomed in to a region (updateScale).
         mapView.showsScale = false
         mapView.isPitchEnabled = false
@@ -312,13 +316,13 @@ final class PlacesMapController: NSObject, MKMapViewDelegate {
             if a.look.isChosen != b.look.isChosen { return a.look.isChosen }
             return a.look.share > b.look.share
         }
-        // Nor under what's laid over the map: the legend and notes and the place card, MapKit's scale, its logo and Legal
-        // link, and Show All over its zoom control and compass.
+        // Nor under what's laid over the map: the legend and notes, the place card, Show All, the compass and the zoom
+        // buttons, MapKit's scale, and its logo and Legal link.
         let bounds = mapView.bounds
-        taken += [notesFrame, cardFrame].filter { !$0.isEmpty }.map { $0.insetBy(dx: -4, dy: -4) }
+        let controls = controlsFrame.isEmpty ? CGRect(x: bounds.width - 140, y: bounds.height - 160, width: 140, height: 160) : controlsFrame
+        taken += [notesFrame, cardFrame, controls].filter { !$0.isEmpty }.map { $0.insetBy(dx: -4, dy: -4) }
         if mapView.showsScale { taken.append(CGRect(x: 0, y: 0, width: 300, height: 46)) }
-        taken += [CGRect(x: 0, y: bounds.height - 40, width: 170, height: 40),
-                  CGRect(x: bounds.width - 140, y: bounds.height - 130, width: 140, height: 130)]
+        taken.append(CGRect(x: 0, y: bounds.height - 40, width: 170, height: 40))
         var left = namedCount
         for marker in named {
             guard marker.look.isChosen || left > 0 else {
@@ -390,8 +394,9 @@ final class PlacesMapController: NSObject, MKMapViewDelegate {
         return span
     }
 
-    /// Room for what's laid over the map: MapKit's scale, then the legend and notes, at the top left; Show All over
-    /// MapKit's zoom control at the bottom right; MapKit's logo and Legal link at the bottom left, clear of a bubble.
+    /// Room for what's laid over the map: MapKit's scale, then the legend and notes, at the top left; Show All, the
+    /// compass and the zoom buttons at the bottom right; MapKit's logo and Legal link at the bottom left, clear of a
+    /// bubble.
     private let padding = NSEdgeInsets(top: 84, left: 44, bottom: 56, right: 60)
 
     /// A point the map is fitted to, and how much it counts when not everything fits: its traffic.
@@ -506,6 +511,23 @@ final class PlacesMapController: NSObject, MKMapViewDelegate {
                                             width: rect.width / factor, height: rect.height / factor), animated: animated && animates)
     }
 
+    // MARK: Turning
+
+    /// Turns the map to face north again (the compass, clicked).
+    func turnNorth() {
+        turn(to: 0, animated: animates)
+    }
+
+    /// Turns the map so `heading` (degrees clockwise from north) is at the top, keeping its middle where it is.
+    func turn(to heading: Double, animated: Bool) {
+        let heading = (heading.truncatingRemainder(dividingBy: 360) + 360).truncatingRemainder(dividingBy: 360)
+        guard let camera = mapView.camera.copy() as? MKMapCamera, abs(camera.heading - heading) > 0.01 else { return }
+        // The person turned it, as with MapKit's own compass: the map isn't fitted to the places again by itself.
+        userMoved = true
+        camera.heading = heading
+        mapView.setCamera(camera, animated: animated)
+    }
+
     // MARK: Pointing and clicking
 
     /// What's under a point of the map view: the place (its marker or its name), bubble or home nearest it. A place or a
@@ -618,7 +640,7 @@ final class PlacesMapController: NSObject, MKMapViewDelegate {
     // MARK: VoiceOver
 
     /// The map for VoiceOver: what it shows, each place as a button, the busiest first (even those in a bubble), then
-    /// MapKit's own controls.
+    /// the map view itself, with MapKit's own parts (WorldMapView's compass and zoom buttons follow).
     func accessibilityElements(in container: MapContainerView) -> [Any] {
         summaryElement.setAccessibilityParent(container)
         summaryElement.setAccessibilityValue(content.summary)
@@ -739,7 +761,10 @@ final class PlacesMapController: NSObject, MKMapViewDelegate {
     }
 
     func mapViewDidChangeVisibleRegion(_ mapView: MKMapView) {
-        if !isMeasuring { layoutNames() }
+        guard !isMeasuring else { return }
+        layoutNames()
+        let heading = mapView.camera.heading
+        if abs(hover.heading - heading) > 0.1 { hover.heading = heading }
     }
 
     func mapView(_ mapView: MKMapView, regionDidChangeAnimated animated: Bool) {
@@ -781,7 +806,8 @@ final class PlacesMapController: NSObject, MKMapViewDelegate {
     #endif
 }
 
-/// What the pointer is over, apart from the map's controller so following the pointer doesn't work out the map again.
+/// What the pointer is over, and what the overlays follow as the map moves, apart from the map's controller so following
+/// them doesn't work out the map again.
 @MainActor @Observable
 final class MapHoverModel {
     var hit: MapHit?
@@ -789,14 +815,27 @@ final class MapHoverModel {
     var point = CGPoint.zero
     /// Whether MapKit's scale shows at the top left, where the notes go under it.
     var showsScale = false
+    /// Which way the map is turned, in degrees clockwise from north: the compass's needle turns the other way.
+    var heading: Double = 0
 }
 
 // MARK: - The views
 
-/// Holds the map view; flipped, so its points are the SwiftUI view's. For VoiceOver it's the map: what it shows, each
-/// place as a button, then MapKit's own controls.
+/// Holds the map view, with WorldMapView's rounded corners; flipped, so its points are the SwiftUI view's. For VoiceOver
+/// it's the map: what it shows, each place as a button, then the map view itself.
 final class MapContainerView: NSView {
     weak var controller: PlacesMapController?
+
+    override init(frame: NSRect) {
+        super.init(frame: frame)
+        // MapKit draws in layers of its own, so the map's corners are cut here, in AppKit, rather than left to SwiftUI.
+        wantsLayer = true
+        layer?.cornerRadius = WorldMapView.cornerRadius
+        layer?.cornerCurve = .continuous
+        layer?.masksToBounds = true
+    }
+
+    required init?(coder: NSCoder) { fatalError("init(coder:) is not supported") }
 
     override var isFlipped: Bool { true }
 
