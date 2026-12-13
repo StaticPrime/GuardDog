@@ -73,6 +73,8 @@ enum ModeChoiceSheet {
     }
 }
 
+/// The question, on the setup's deep backdrop as the rest of the setup is: the pug, the question in big rounded type,
+/// the three modes as cards to choose from, what to start with as tick boxes, and Start.
 private struct ModeChoiceView: View {
     let closer: SheetCloser
     let start: (SetupChoices) -> Void
@@ -80,74 +82,102 @@ private struct ModeChoiceView: View {
     @State private var choices = SetupChoices()
 
     var body: some View {
-        VStack(alignment: .leading, spacing: 14) {
-            Text("How should GuardDog start?")
-                .font(.gd(17, .bold))
-                .foregroundStyle(Theme.textPrimary)
-            Text("GuardDog’s network filter is running. Choose what it does with a connection none of your rules covers. You can change this at any time in the Filter menu.")
-                .font(.gd(12.5))
-                .foregroundStyle(Theme.textSecondary)
-                .fixedSize(horizontal: false, vertical: true)
+        VStack(alignment: .leading, spacing: 18) {
+            HStack(spacing: 20) {
+                PugDisc(size: 96)
+                VStack(alignment: .leading, spacing: 6) {
+                    Text("How should GuardDog start?")
+                        .font(.system(size: 28, weight: .bold, design: .rounded))
+                        .foregroundStyle(Theme.onBackdrop)
+                        .fixedSize(horizontal: false, vertical: true)
+                        .accessibilityAddTraits(.isHeader)
+                    Text("Choose what GuardDog does with a connection none of your rules covers.")
+                        .foregroundStyle(Theme.onBackdropSecondary)
+                        .fixedSize(horizontal: false, vertical: true)
+                }
+            }
             VStack(spacing: 8) {
                 ForEach(FilterMode.allCases, id: \.self) { option in
                     ModeOption(mode: option, recommended: option == .allowSilently, isChosen: choices.mode == option) { choices.mode = option }
                 }
             }
-            Text("Start with")
-                .font(.gd(13, .semibold))
-                .foregroundStyle(Theme.textPrimary)
-                .padding(.top, 4)
-            VStack(alignment: .leading, spacing: 8) {
-                StartOption(title: "macOS Services", detail: "macOS’s background services may connect, but not the general-purpose tools a script could use.",
-                            isOn: $choices.macOSServices)
-                StartOption(title: "iCloud Services", detail: "macOS’s background services may reach iCloud, so syncing goes on with the first group off.",
-                            isOn: $choices.iCloudServices)
-                StartOption(title: "Apple Apps", detail: "A rule for each of Apple’s apps on this Mac (Safari, Mail, Music…) lets it connect anywhere.",
-                            isOn: $choices.appleApps)
-                StartOption(title: "Third Party Apps", detail: "A rule for each app you have now lets it connect anywhere. Apps you install later still ask.",
-                            isOn: $choices.thirdPartyApps)
-                StartOption(title: "Block Ads and Trackers", detail: "Subscribes to a blocklist of advertising and tracking servers, downloaded now and kept up to date.",
-                            isOn: $choices.blocksAds)
+            VStack(alignment: .leading, spacing: 10) {
+                Text("Start with")
+                    .font(.headline)
+                    .foregroundStyle(Theme.onBackdrop)
+                    .accessibilityAddTraits(.isHeader)
+                // Two to a row, each saying what it does when the pointer rests on it.
+                Grid(alignment: .leading, horizontalSpacing: 24, verticalSpacing: 12) {
+                    GridRow {
+                        StartOption(title: "macOS Services", detail: "macOS’s background services may connect, but not the general-purpose tools a script could use.",
+                                    isOn: $choices.macOSServices)
+                        StartOption(title: "iCloud Services", detail: "macOS’s background services may reach iCloud, so syncing goes on with the first group off.",
+                                    isOn: $choices.iCloudServices)
+                    }
+                    GridRow {
+                        StartOption(title: "Apple Apps", detail: "A rule for each of Apple’s apps on this Mac (Safari, Mail, Music…) lets it connect anywhere.",
+                                    isOn: $choices.appleApps)
+                        StartOption(title: "Third Party Apps", detail: "A rule for each app you have now lets it connect anywhere. Apps you install later still ask.",
+                                    isOn: $choices.thirdPartyApps)
+                    }
+                    GridRow {
+                        StartOption(title: "Block Ads and Trackers", detail: "Subscribes to a blocklist of advertising and tracking servers, downloaded now and kept up to date.",
+                                    isOn: $choices.blocksAds)
+                    }
+                }
+                .frame(maxWidth: .infinity, alignment: .leading)
+                .padding(16)
+                .backdropCard(radius: 16)
             }
-            Text("Each is a group in Rules, to turn off or change at any time.")
-                .font(.gd(11.5))
-                .foregroundStyle(Theme.textSecondary)
             HStack {
                 Button("Import from Another Firewall…") {
                     closer.close()
                     importInstead()
                 }
+                .buttonStyle(PillButtonStyle(compact: true))
                 .help("Bring in the rules, blocklists and settings of a backup another firewall made, in place of these choices.")
                 Spacer()
-                Button("Start") {
+                PawButton("Start") {
                     start(choices)
                     closer.close()
                 }
                 .keyboardShortcut(.defaultAction)
             }
+            .padding(.top, 2)
         }
-        .padding(20)
-        .frame(width: 480)
+        .padding(24)
+        .frame(width: 540)
+        .background { SceneBackdrop(.monitor) }
+        .onBackdrop()
     }
 }
 
+/// Something to start with: an orange tick box and its name, which ticks it too, saying what it does when the pointer
+/// rests on it.
 private struct StartOption: View {
     let title: String
     let detail: String
     @Binding var isOn: Bool
 
     var body: some View {
-        Toggle(isOn: $isOn) {
-            VStack(alignment: .leading, spacing: 2) {
-                Text(title).font(.gd(12.5, .semibold)).foregroundStyle(Theme.textPrimary)
-                Text(detail).font(.gd(11.5)).foregroundStyle(Theme.textSecondary).fixedSize(horizontal: false, vertical: true)
-            }
+        HStack(spacing: 10) {
+            Toggle(title, isOn: $isOn)
+                .toggleStyle(TickBoxStyle())
+                .accessibilityHint(detail)
+            Text(title)
+                .font(.body.weight(.semibold))
+                .foregroundStyle(Theme.onBackdrop)
+                .fixedSize()
+                .contentShape(Rectangle())
+                .onTapGesture { isOn.toggle() }
+                // The tick box says it all to VoiceOver, with these words as its name.
+                .accessibilityHidden(true)
         }
-        .toggleStyle(.checkbox)
-        .accessibilityHint(detail)
+        .help(detail)
     }
 }
 
+/// A mode to choose, as a card: its tile, its name and what it does, ringed in white when it's the one chosen.
 private struct ModeOption: View {
     let mode: FilterMode
     let recommended: Bool
@@ -155,36 +185,57 @@ private struct ModeOption: View {
     let action: () -> Void
 
     var body: some View {
+        let shape = RoundedRectangle(cornerRadius: 14, style: .continuous)
         Button(action: action) {
-            HStack(alignment: .top, spacing: 10) {
-                Image(systemName: isChosen ? "largecircle.fill.circle" : "circle")
-                    .font(.system(size: 15))
-                    .foregroundStyle(isChosen ? Theme.accent : Theme.textTertiary)
+            HStack(alignment: .top, spacing: 12) {
+                IconTile(symbol: symbol, palette: palette, size: 30)
                 VStack(alignment: .leading, spacing: 3) {
-                    HStack(spacing: 6) {
-                        Text(mode.title).font(.gd(13, .semibold)).foregroundStyle(Theme.textPrimary)
+                    HStack(spacing: 8) {
+                        Text(mode.title).font(.body.weight(.semibold)).foregroundStyle(Theme.onBackdrop)
                         if recommended {
+                            // Dark words on a white capsule, as the sidebar's To Review badge: 17:1.
                             Text("Recommended for the first days")
-                                .font(.gd(10.5, .semibold))
-                                .foregroundStyle(Theme.accentText)
-                                .padding(.horizontal, 6)
-                                .padding(.vertical, 1)
-                                .background(Capsule().fill(Theme.accent.opacity(Theme.badgeTint)))
+                                .font(.caption.weight(.semibold))
+                                .foregroundStyle(Theme.pawInk)
+                                .padding(.horizontal, 7)
+                                .padding(.vertical, 2)
+                                .background(Capsule().fill(.white))
                         }
                     }
                     Text(mode.explanation)
-                        .font(.gd(11.5))
-                        .foregroundStyle(Theme.textSecondary)
+                        .font(.callout)
+                        .foregroundStyle(Theme.onBackdropSecondary)
                         .fixedSize(horizontal: false, vertical: true)
                 }
                 Spacer(minLength: 0)
+                Image(systemName: isChosen ? "checkmark.circle.fill" : "circle")
+                    .font(.system(size: 18, weight: .semibold))
+                    .foregroundStyle(isChosen ? Theme.onBackdrop : Theme.onBackdropSecondary)
+                    .accessibilityHidden(true)
             }
-            .padding(10)
-            .contentShape(Rectangle())
-            .background(RoundedRectangle(cornerRadius: 9, style: .continuous).fill(isChosen ? Theme.selection.opacity(0.5) : Theme.surface))
-            .overlay(RoundedRectangle(cornerRadius: 9, style: .continuous).strokeBorder(isChosen ? Theme.accent : Theme.divider))
+            .padding(12)
+            .contentShape(shape)
+            // The chosen card is a little lighter (white words at 0.88 still read at 4.6:1 or better on it) and ringed.
+            .background(shape.fill(.white.opacity(isChosen ? 0.12 : 0.06)))
+            .overlay(shape.strokeBorder(.white.opacity(isChosen ? 0.85 : 0.16), lineWidth: isChosen ? 1.5 : 1))
         }
         .buttonStyle(.plain)
         .accessibilityAddTraits(isChosen ? .isSelected : [])
+    }
+
+    private var symbol: String {
+        switch mode {
+        case .ask: "questionmark"
+        case .allowSilently: "checkmark"
+        case .denySilently: "xmark"
+        }
+    }
+
+    private var palette: TilePalette {
+        switch mode {
+        case .ask: .orange
+        case .allowSilently: .green
+        case .denySilently: .coral
+        }
     }
 }

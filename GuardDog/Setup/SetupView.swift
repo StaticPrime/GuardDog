@@ -1,7 +1,8 @@
 import SwiftUI
 
-/// What the window shows until GuardDog's network filter is running: where setting it up stands, what to do next, and
-/// the button that does it.
+/// What the window shows until GuardDog's network filter is running, on the page's backdrop as TidyPaws' and
+/// HealthyPaws' landing pages are: the pug on its disc, the step in big rounded type with a line under it, the three
+/// steps setting up takes, and the paw button that takes the next one.
 struct SetupView: View {
     let setup: FilterSetup
 
@@ -11,36 +12,57 @@ struct SetupView: View {
                 content
                     .frame(maxWidth: .infinity, minHeight: geometry.size.height)
             }
+            .scrollBounceBehavior(.basedOnSize)
         }
-        .background(Theme.canvasWash)
+        .onBackdrop()
     }
 
-    /// Centered in the window when it fits; scrolled when the window is too short for it.
+    /// The pug beside the words, as big as fits; over them in a narrow window. Centered in the window when it fits,
+    /// scrolled when the window is too short for it.
     private var content: some View {
-        VStack(spacing: 18) {
-            Image("AboutLogo")
-                .resizable()
-                .interpolation(.high)
-                .frame(width: 132, height: 132)
-                .accessibilityHidden(true)
-            VStack(spacing: 8) {
-                Text(heading)
-                    .font(.gd(20, .semibold))
-                    .foregroundStyle(Theme.textPrimary)
-                    .multilineTextAlignment(.center)
-                Text(message)
-                    .font(.gd(13))
-                    .foregroundStyle(Theme.textSecondary)
-                    .multilineTextAlignment(.center)
-                    .frame(maxWidth: 460)
-                    .fixedSize(horizontal: false, vertical: true)
+        ViewThatFits(in: .horizontal) {
+            HStack(spacing: 56) {
+                PugDisc(size: 270, busy: isBusy)
+                words
             }
-            if isBusy { ProgressView().controlSize(.small) }
-            buttons
-            steps
-                .padding(.top, 6)
+            HStack(spacing: 36) {
+                PugDisc(size: 200, busy: isBusy)
+                words
+            }
+            HStack(spacing: 28) {
+                PugDisc(size: 150, busy: isBusy)
+                words
+            }
+            VStack(alignment: .leading, spacing: 28) {
+                PugDisc(size: 160, busy: isBusy)
+                words
+            }
         }
-        .padding(36)
+        .padding(.horizontal, 36)
+        .padding(.vertical, 28)
+    }
+
+    private var words: some View {
+        VStack(alignment: .leading, spacing: 24) {
+            VStack(alignment: .leading, spacing: 10) {
+                Text(heading)
+                    .font(.system(size: 38, weight: .bold, design: .rounded))
+                    .foregroundStyle(Theme.onBackdrop)
+                    .fixedSize(horizontal: false, vertical: true)
+                    .accessibilityAddTraits(.isHeader)
+                if let message {
+                    Text(message)
+                        .font(.title3)
+                        .foregroundStyle(Theme.onBackdropSecondary)
+                        .fixedSize(horizontal: false, vertical: true)
+                        .textSelection(.enabled)
+                }
+            }
+            if showsSteps { steps }
+            buttons
+        }
+        .frame(maxWidth: 430, alignment: .leading)
+        .animation(.easeInOut(duration: 0.2), value: setup.state)
     }
 
     private var heading: String {
@@ -58,23 +80,24 @@ struct SetupView: View {
         }
     }
 
-    private var message: String {
+    /// The one line under the step: what to do, or what went wrong. None while GuardDog is busy: the step says it.
+    private var message: String? {
         switch setup.state {
         case .checking, .installing, .connecting, .running:
-            return "This takes a moment."
+            return nil
         case .notInApplications:
-            return "macOS runs GuardDog’s network filter only from the Applications folder. Quit GuardDog, move it to Applications, and open it again."
+            return "Quit GuardDog, move it to Applications, and open it again."
         case .notInstalled:
-            return "GuardDog sees every connection through a network filter that macOS runs apart from the app. Installing it takes a moment. macOS then asks you twice: to allow the filter in System Settings, and to let GuardDog filter network content."
+            return "GuardDog sees every connection through a network filter."
         case .awaitingApproval:
             if #available(macOS 15, *) {
-                return "In System Settings, open General ▸ Login Items & Extensions, click ⓘ next to Network Extensions, and turn on GuardDog. GuardDog carries on as soon as you do."
+                return "In System Settings, open General ▸ Login Items & Extensions, click ⓘ next to Network Extensions, and turn on GuardDog."
             }
-            return "In System Settings, open Privacy & Security and click Allow under the message about GuardDog. GuardDog carries on as soon as you do."
+            return "In System Settings, open Privacy & Security and click Allow under the message about GuardDog."
         case .needsRestart:
             return "macOS finishes installing the network filter when your Mac restarts."
         case .filterOff:
-            return "The network filter is installed but turned off, so GuardDog can’t see connections. Turning it on asks you to let GuardDog filter network content."
+            return "It’s installed but turned off, so GuardDog can’t see connections."
         case let .failed(reason):
             return reason
         }
@@ -87,46 +110,47 @@ struct SetupView: View {
         }
     }
 
+    /// The paw button for the next step, and a frosted one beside it for the other way out.
     @ViewBuilder private var buttons: some View {
-        HStack(spacing: 10) {
-            switch setup.state {
-            case .notInApplications:
-                Button("Show GuardDog in Finder") { NSWorkspace.shared.activateFileViewerSelecting([Bundle.main.bundleURL]) }
-                    .controlSize(.large)
-            case .notInstalled:
-                Button("Install Network Filter") { setup.install() }
-                    .controlSize(.large)
+        switch setup.state {
+        case .notInApplications:
+            PawButton("Show GuardDog in Finder") { NSWorkspace.shared.activateFileViewerSelecting([Bundle.main.bundleURL]) }
+        case .notInstalled:
+            PawButton("Install Network Filter") { setup.install() }
+                .keyboardShortcut(.defaultAction)
+        case .awaitingApproval:
+            PawButton("Open System Settings") { setup.openSystemSettings() }
+                .keyboardShortcut(.defaultAction)
+        case .filterOff:
+            PawButton("Turn On Filter") { setup.turnOnFilter() }
+                .keyboardShortcut(.defaultAction)
+        case .failed:
+            HStack(spacing: 12) {
+                PawButton("Try Again") { setup.retry() }
                     .keyboardShortcut(.defaultAction)
-            case .awaitingApproval:
-                Button("Open System Settings") { setup.openSystemSettings() }
-                    .controlSize(.large)
-                    .keyboardShortcut(.defaultAction)
-            case .filterOff:
-                Button("Turn On Filter") { setup.turnOnFilter() }
-                    .controlSize(.large)
-                    .keyboardShortcut(.defaultAction)
-            case .failed:
-                Button("Try Again") { setup.retry() }
-                    .controlSize(.large)
-                    .keyboardShortcut(.defaultAction)
-                Button("Reinstall Filter") { setup.reinstall() }
-                    .controlSize(.large)
-            default:
-                EmptyView()
+                PawButton("Reinstall Filter", symbol: "arrow.clockwise", look: .frosted) { setup.reinstall() }
             }
+        default:
+            EmptyView()
         }
     }
 
-    /// The three things setting up takes, ticked off as they're done.
+    /// The three things setting up takes: those done ticked off in green, the next in GuardDog's orange, the rest to
+    /// come.
     private var steps: some View {
-        VStack(alignment: .leading, spacing: 9) {
-            step(1, "Install the network filter", done: stepsDone >= 1)
-            step(2, "Allow it in System Settings", done: stepsDone >= 2)
-            step(3, "Let GuardDog filter network content", done: stepsDone >= 3)
+        VStack(alignment: .leading, spacing: 10) {
+            step(1, "Install the network filter", symbol: "arrow.down.to.line")
+            step(2, "Allow it in System Settings", symbol: "gearshape.fill")
+            step(3, "Let GuardDog filter network content", symbol: "shield.lefthalf.filled")
         }
-        .padding(16)
-        .frame(width: 360, alignment: .leading)
-        .glassCard(cornerRadius: 12)
+    }
+
+    /// The steps show while setting up goes ahead: not while GuardDog checks, nor when it's in the wrong folder or failed.
+    private var showsSteps: Bool {
+        switch setup.state {
+        case .notInstalled, .installing, .awaitingApproval, .needsRestart, .filterOff, .connecting: true
+        default: false
+        }
     }
 
     private var stepsDone: Int {
@@ -138,21 +162,14 @@ struct SetupView: View {
         }
     }
 
-    private func step(_ number: Int, _ title: String, done: Bool) -> some View {
-        HStack(spacing: 10) {
-            ZStack {
-                Circle().fill(done ? Theme.success : Theme.accentFill)
-                if done {
-                    Image(systemName: "checkmark").font(.system(size: 10, weight: .bold)).foregroundStyle(Theme.surface)
-                } else {
-                    Text("\(number)").font(.gd(11, .bold)).foregroundStyle(Theme.onAccent)
-                }
-            }
-            .frame(width: 20, height: 20)
-            .accessibilityHidden(true)
+    private func step(_ number: Int, _ title: String, symbol: String) -> some View {
+        let done = stepsDone >= number
+        let next = stepsDone + 1 == number
+        return HStack(spacing: 12) {
+            IconTile(symbol: done ? "checkmark" : symbol, palette: done ? .green : next ? .orange : .slate, size: 28)
             Text(title)
-                .font(.gd(12.5))
-                .foregroundStyle(done ? Theme.textSecondary : Theme.textPrimary)
+                .font(.headline)
+                .foregroundStyle(done ? Theme.onBackdropSecondary : Theme.onBackdrop)
         }
         .accessibilityElement(children: .combine)
         .accessibilityValue(done ? "Done" : "To do")

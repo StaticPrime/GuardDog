@@ -62,34 +62,49 @@ enum KeyboardShortcutsSheet {
     }
 }
 
+/// The shortcuts in the look of GuardDog's other sheets: the pug and the title in big rounded type, then each place's
+/// shortcuts on a panel of their own under its icon tile, each key on a key cap.
 private struct ShortcutsView: View {
     let closer: SheetCloser
 
     var body: some View {
         VStack(alignment: .leading, spacing: 0) {
-            Text("Keyboard Shortcuts").font(.gd(16, .bold)).padding(16)
-            Divider()
+            HStack(spacing: 12) {
+                Pug(size: 46)
+                Text("Keyboard Shortcuts")
+                    .font(.system(size: 22, weight: .bold, design: .rounded))
+                    .foregroundStyle(Theme.textPrimary)
+                    .accessibilityAddTraits(.isHeader)
+            }
+            .padding(.horizontal, 18)
+            .padding(.top, 14)
+            .padding(.bottom, 10)
             ScrollView {
-                VStack(alignment: .leading, spacing: 16) {
+                VStack(alignment: .leading, spacing: 18) {
                     ForEach(KeyboardShortcutsSheet.groups, id: \.0) { group in
-                        VStack(alignment: .leading, spacing: 5) {
-                            Text(group.0).font(.gd(12, .semibold)).foregroundStyle(Theme.textSecondary)
-                            ForEach(group.1, id: \.0) { item in
-                                HStack {
-                                    Text(item.0).font(.gd(12.5))
-                                    Spacer()
-                                    Text(item.1).font(.gd(12.5, .medium)).foregroundStyle(Theme.textSecondary)
+                        VStack(alignment: .leading, spacing: 8) {
+                            HStack(spacing: 8) {
+                                IconTile(symbol: Self.symbol(group.0), palette: Self.palette(group.0), size: 22)
+                                Text(group.0).font(.gd(13, .semibold)).foregroundStyle(Theme.textPrimary)
+                            }
+                            .accessibilityAddTraits(.isHeader)
+                            VStack(spacing: 0) {
+                                ForEach(Array(group.1.enumerated()), id: \.offset) { index, item in
+                                    if index > 0 { Rectangle().fill(Theme.divider).frame(height: 1).padding(.leading, 12) }
+                                    row(item.0, item.1)
                                 }
                             }
+                            .background(Theme.surface, in: RoundedRectangle(cornerRadius: 12, style: .continuous))
+                            .overlay(RoundedRectangle(cornerRadius: 12, style: .continuous).strokeBorder(Theme.divider))
                         }
                     }
                 }
-                .padding(16)
+                .padding(.horizontal, 18)
+                .padding(.bottom, 16)
             }
-            Divider()
             HStack {
                 Spacer()
-                Button("Done") { closer.close() }
+                PawButton("Done", look: .orange, compact: true) { closer.close() }
                     .keyboardShortcut(.defaultAction)
                     // Esc closes it too: a button can have only one key, so an unseen one has Esc.
                     .background {
@@ -99,8 +114,55 @@ private struct ShortcutsView: View {
                             .accessibilityHidden(true)
                     }
             }
-            .padding(12)
+            .padding(.horizontal, 18)
+            .padding(.vertical, 12)
+            .overlay(alignment: .top) { Rectangle().fill(Theme.divider).frame(height: 1) }
         }
-        .frame(width: 480, height: 460)
+        .frame(width: 520, height: 520)
+        .background(Theme.canvas)
+    }
+
+    /// What it does, and its keys on a key cap.
+    private func row(_ what: String, _ keys: String) -> some View {
+        HStack(spacing: 12) {
+            Text(what)
+                .font(.gd(12.5))
+                .foregroundStyle(Theme.textPrimary)
+                .fixedSize(horizontal: false, vertical: true)
+            Spacer(minLength: 8)
+            Text(keys)
+                .font(.gd(12, .medium))
+                .foregroundStyle(Theme.textPrimary)
+                .padding(.horizontal, 7)
+                .padding(.vertical, 2)
+                .background(Theme.bar, in: RoundedRectangle(cornerRadius: 5, style: .continuous))
+                .overlay(RoundedRectangle(cornerRadius: 5, style: .continuous).strokeBorder(Theme.divider))
+                .fixedSize()
+        }
+        .padding(.horizontal, 12)
+        .padding(.vertical, 7)
+        .accessibilityElement(children: .combine)
+    }
+
+    private static func symbol(_ group: String) -> String {
+        switch group {
+        case "Connections": "network"
+        case "Rules": "list.bullet"
+        case "Connection Alerts": "bell.fill"
+        case "Filter": "shield.lefthalf.filled"
+        case "Menu Bar Panel": "menubar.rectangle"
+        default: "macwindow"
+        }
+    }
+
+    private static func palette(_ group: String) -> TilePalette {
+        switch group {
+        case "Connections": .blue
+        case "Rules": .orange
+        case "Connection Alerts": .amber
+        case "Filter": .teal
+        case "Menu Bar Panel": .violet
+        default: .slate
+        }
     }
 }

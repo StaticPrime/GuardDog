@@ -28,9 +28,9 @@ final class UpdateWindowModel {
     var onCancel: () -> Void = {}
 }
 
-/// The splash screen: a borderless window with GuardDog's logo, in the middle of the screen while GuardDog opens. When GuardDog
-/// updates itself as it opens, the same window says so and shows the download's and then the installation's progress.
-/// Like the main window, it's light or dark as the Mac is.
+/// The splash screen: a borderless window with GuardDog's pug and name, in the middle of the screen while GuardDog opens.
+/// When GuardDog updates itself as it opens, the same window says so and shows the download's and then the installation's
+/// progress. It's always dark, on the setup's deep blue, as the menu bar panel and the alert are.
 final class UpdateWindowController: NSWindowController {
     let model = UpdateWindowModel()
     static let size = NSSize(width: 380, height: 380)
@@ -113,57 +113,61 @@ struct UpdateView: View {
     private var isSplash: Bool { model.stage == .splash }
 
     var body: some View {
+        let shape = RoundedRectangle(cornerRadius: UpdateWindowController.cornerRadius, style: .continuous)
         VStack(spacing: 0) {
-            Image("AboutLogo")
-                .resizable()
-                .interpolation(.high)
-                .frame(width: isSplash ? 240 : 170, height: isSplash ? 240 : 170)
-                .accessibilityLabel(appName)
+            PugDisc(size: isSplash ? 200 : 140, busy: !isSplash)
             if isSplash {
+                Text(appName)
+                    .font(.system(size: 34, weight: .bold, design: .rounded))
+                    .foregroundStyle(Theme.onBackdrop)
+                    .padding(.top, 10)
                 Text(AboutView.version)
-                    .font(.gd(11))
-                    .foregroundStyle(Theme.textSecondary)
-                    .padding(.top, 14)
+                    .font(.callout)
+                    .foregroundStyle(Theme.onBackdropSecondary)
+                    .padding(.top, 2)
             } else {
                 progress
+                    .padding(.top, 14)
             }
         }
-        .padding(.horizontal, 40)
+        .padding(.horizontal, 36)
         .frame(width: UpdateWindowController.size.width, height: UpdateWindowController.size.height)
-        .glassPane(in: RoundedRectangle(cornerRadius: UpdateWindowController.cornerRadius, style: .continuous))
-        // A hairline edge, so the window stands out from a dark desktop as well as a light one.
-        .overlay(RoundedRectangle(cornerRadius: UpdateWindowController.cornerRadius, style: .continuous).strokeBorder(Theme.divider))
+        .background { SceneBackdrop(.monitor) }
+        // A fine edge, so the window stands out from a dark desktop as well as a light one.
+        .overlay(shape.strokeBorder(.white.opacity(0.16)))
+        .clipShape(shape)
+        .onBackdrop()
         .animation(.easeInOut(duration: 0.25), value: model.stage)
     }
 
+    /// The download's or the installation's progress: an orange bar (3.5:1 or better on the backdrop) and white words.
     private var progress: some View {
         VStack(alignment: .leading, spacing: 0) {
             Text("\(appName) is Updating")
-                .font(.gd(17, .semibold))
-                .foregroundStyle(Theme.textPrimary)
+                .font(.system(size: 22, weight: .bold, design: .rounded))
+                .foregroundStyle(Theme.onBackdrop)
                 .frame(maxWidth: .infinity)
-                .padding(.bottom, 16)
+                .padding(.bottom, 14)
             ProgressView(value: fraction)
-                .progressViewStyle(.linear)
-                .tint(Theme.accent)
+                .progressViewStyle(UpdateBarStyle())
                 .accessibilityLabel(caption)
             HStack(alignment: .firstTextBaseline) {
                 Text(caption)
-                    .font(.gd(12))
-                    .foregroundStyle(Theme.textPrimary)
+                    .font(.gd(12, .medium))
+                    .foregroundStyle(Theme.onBackdrop)
                     .monospacedDigit()
                 Spacer(minLength: 8)
                 if model.canCancel {
                     Button("Cancel") { model.onCancel() }
-                        .controlSize(.small)
+                        .buttonStyle(PillButtonStyle(compact: true))
                         .keyboardShortcut(.cancelAction)
                 }
             }
-            .frame(height: 22)
+            .frame(height: 30)
             .padding(.top, 6)
             Text(detail)
                 .font(.gd(11))
-                .foregroundStyle(Theme.textSecondary)
+                .foregroundStyle(Theme.onBackdropSecondary)
                 .lineLimit(2, reservesSpace: true)
                 .padding(.top, 2)
         }
@@ -207,8 +211,23 @@ struct UpdateView: View {
     }
 }
 
-/// The banner across the top of the main window, under its top bar, when there's a newer version: Click Here installs
-/// it (or, for a copy from the App Store, opens its page there).
+/// The update's bar: GuardDog's orange on a frosted track, whether or not the window is the one in use.
+private struct UpdateBarStyle: ProgressViewStyle {
+    func makeBody(configuration: Configuration) -> some View {
+        GeometryReader { proxy in
+            ZStack(alignment: .leading) {
+                Capsule().fill(.white.opacity(0.16))
+                Capsule().fill(Theme.glow)
+                    .frame(width: proxy.size.width * min(max(configuration.fractionCompleted ?? 0, 0), 1))
+            }
+        }
+        .frame(height: 6)
+    }
+}
+
+/// The banner across the top of the main window's page when there's a newer version: Click Here installs it (or, for a
+/// copy from the App Store, opens its page there). Always dark, on the setup's deep blue, so it reads the same over a
+/// page's backdrop and over a light or dark panel.
 struct UpdateBannerView: View {
     let banner: UpdateBanner
 
@@ -218,37 +237,48 @@ struct UpdateBannerView: View {
 
     var body: some View {
         if let update = banner.visibleUpdate {
+            let shape = RoundedRectangle(cornerRadius: 12, style: .continuous)
+            let colors = Backdrop.monitor.colors
             HStack(spacing: 10) {
                 Image(systemName: "arrow.down.circle.fill")
-                    .font(.system(size: 15))
-                    .foregroundStyle(Theme.accent)
+                    .font(.system(size: 15, weight: .semibold))
+                    .foregroundStyle(Theme.onBackdrop)
+                    .accessibilityHidden(true)
                 HStack(alignment: .firstTextBaseline, spacing: 4) {
                     Text(update.isFromAppStore
                          ? "A new version of \(appName) (\(update.version.description)) is available on the App Store."
                          : "A new version of \(appName) (\(update.version.description)) is available.")
-                        .foregroundStyle(Theme.onSelection)
+                        .foregroundStyle(Theme.onBackdrop)
+                    // GuardDog's orange for words on the backdrop: 5.6:1 or better on the banner.
                     Button("Click Here") { UpdateController.shared.installFromBanner() }
                         .buttonStyle(.plain)
-                        .font(.gd(12.5, .semibold))
-                        .foregroundStyle(Theme.accentText)
+                        .font(.gd(12.5, .bold))
+                        .foregroundStyle(Theme.onBackdropAccent)
                         .pointingHand()
                         .help(update.isFromAppStore ? "Open \(appName) in the App Store" : "Download and install version \(update.version.description)")
                         // "Click Here" means nothing out of its sentence, which VoiceOver may read apart from it.
                         .accessibilityLabel(update.isFromAppStore ? "Update in the App Store" : "Update to version \(update.version.description)")
                     Text("to update.")
-                        .foregroundStyle(Theme.onSelection)
+                        .foregroundStyle(Theme.onBackdrop)
                 }
-                .font(.gd(12.5))
+                .font(.gd(12.5, .medium))
                 .lineLimit(1)
                 Spacer(minLength: 8)
                 IconButton(symbol: "xmark", help: "Dismiss", size: 24, iconSize: 10) { banner.isDismissed = true }
             }
             .padding(.leading, 14)
-            .padding(.trailing, 8)
+            .padding(.trailing, 6)
             .padding(.vertical, 6)
-            .background(RoundedRectangle(cornerRadius: 12, style: .continuous).fill(Theme.selection))
-            .padding(.horizontal, 16)
-            .padding(.bottom, 10)
+            .background {
+                // The deep blue, with a card's frosting and edge over it: white words read at 7:1 or better.
+                shape.fill(LinearGradient(colors: [colors.top, colors.bottom], startPoint: .leading, endPoint: .trailing))
+                shape.fill(Theme.cardFill)
+                shape.strokeBorder(.white.opacity(0.2))
+            }
+            .shadow(color: .black.opacity(0.18), radius: 6, y: 2)
+            .onBackdrop()
+            .padding(.horizontal, 12)
+            .padding(.vertical, 10)
             .accessibilityElement(children: .contain)
         }
     }
