@@ -44,8 +44,6 @@ public struct MapHome: Hashable, Sendable {
     public enum Source: Hashable, Sendable {
         /// Where Location Services says the Mac is (Settings ▸ Monitor ▸ Use Location Services), once it has said.
         case locationServices
-        /// A place chosen on the map, or a country chosen in Settings.
-        case chosen
         /// Where this Mac's public address puts it: its town or city, else its country's middle.
         case publicAddress
         /// The middle of the country set in macOS's Language & Region settings.
@@ -62,15 +60,11 @@ public struct MapHome: Hashable, Sendable {
         self.source = source
     }
 
-    /// Where the lines start: where Location Services says the Mac is (nil while it's off or hasn't said), else the
-    /// place chosen (`[longitude, latitude]`), else where the public address puts the Mac, else the middle of the
-    /// region's country. Nil when none of them is known.
-    public static func resolve(locationServices: CoarseLocation?, chosen: [Double]?, publicPlace: PublicPlace?,
-                               region: String?) -> MapHome? {
+    /// Where the lines start, always found by itself: where Location Services says the Mac is (nil while it's off or
+    /// hasn't said), else where the public address puts the Mac, else the middle of the region's country. Nil when none
+    /// of them is known.
+    public static func resolve(locationServices: CoarseLocation?, publicPlace: PublicPlace?, region: String?) -> MapHome? {
         if let place = locationServices { return MapHome(longitude: place.longitude, latitude: place.latitude, source: .locationServices) }
-        if let chosen, chosen.count == 2, chosen.allSatisfy(\.isFinite) {
-            return MapHome(longitude: chosen[0], latitude: chosen[1], source: .chosen)
-        }
         if let place = publicPlace { return MapHome(longitude: place.longitude, latitude: place.latitude, source: .publicAddress) }
         guard let region, let center = CountryCenters.center(region) else { return nil }
         return MapHome(longitude: center.longitude, latitude: center.latitude, source: .region)

@@ -60,20 +60,10 @@ final class AppSettings {
         set { preferences.rateUnit = newValue }
     }
 
-    /// Where the map's lines start: a place chosen on the map, or a country's middle chosen in Settings (longitude,
-    /// latitude); nil finds this Mac by its public address (Automatic). Choosing a place turns Use Location Services off.
-    var myLocation: [Double]? {
-        get { preferences.myLocation }
-        set {
-            preferences.myLocation = newValue.flatMap(AppPreferences.place)
-            if helper.usesLocationServices { helper.usesLocationServices = false }
-        }
-    }
-
     /// Where Location Services says the Mac is, as GuardDog Helper last heard (Use Location Services).
     private(set) var servicesLocation: ServicesLocation.Standing = .waiting
 
-    /// Where this Mac's public address puts it, for My location ▸ Automatic, as `MyPlace` last found. A place found is
+    /// Where this Mac's public address puts it, for the map's lines, as `MyPlace` last found. A place found is
     /// kept (its point and names, never the address), so the map starts there the next time GuardDog opens; an answer
     /// that places nothing forgets it.
     var publicPlace: MyPlace.Standing {
@@ -86,14 +76,13 @@ final class AppSettings {
         }
     }
 
-    /// Where the map's lines start, and what put them there: where Location Services says the Mac is while Use Location
-    /// Services is on and it has said, else the place chosen on the map or the country chosen in Settings, else where
-    /// this Mac's public address puts it, else the middle of the country set in macOS's Language & Region settings.
+    /// Where the map's lines start, and what put them there, always found by itself: where Location Services says the Mac
+    /// is while Use Location Services is on and it has said, else where this Mac's public address puts it, else the
+    /// middle of the country set in macOS's Language & Region settings.
     var mapHome: MapHome? {
         var services: CoarseLocation?
         if helper.usesLocationServices, case let .located(place) = servicesLocation { services = place }
-        return MapHome.resolve(locationServices: services, chosen: myLocation, publicPlace: publicPlace.place,
-                               region: Locale.current.region?.identifier)
+        return MapHome.resolve(locationServices: services, publicPlace: publicPlace.place, region: Locale.current.region?.identifier)
     }
 
     /// Where the map's lines start, as longitude and latitude (`mapHome`); nil for the country set in macOS.

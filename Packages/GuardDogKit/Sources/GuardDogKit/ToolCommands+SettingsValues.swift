@@ -137,8 +137,6 @@ struct SettingsValues: Sendable {
                 throw CommandLineError(.misuse, "\(item.key) is none or one of the sounds “guarddog settings get \(item.key)” lists, not “\(text)”.")
             }
             try put(item, .string(sound.name), typed: text)
-        case .location:
-            try put(item, try location(typed, item: item), typed: text)
         case .hotKey:
             if none { return try put(item, .null, typed: text) }
             try put(item, SettingsKeys.displayTree(try Self.hotKey(typed, item: item)), typed: text)
@@ -287,75 +285,6 @@ struct SettingsValues: Sendable {
         return (volume * 1_000).rounded() / 1_000
     }
 
-    /// "automatic", a country by its code or name, a place as [longitude, latitude], or "47.37°N, 8.54°E".
-    private func location(_ typed: String, item: SettingsItem) throws -> JSONValue {
-        let refusal = CommandLineError(.misuse, "\(item.key) is automatic, a country (CH or Switzerland), or a place such as 47.37°N, 8.54°E "
-                                       + "or [8.54, 47.37] (longitude first), not “\(typed)”.")
-        if ["automatic", "auto", "none", "null"].contains(typed.lowercased()) { return .null }
-        if typed.hasPrefix("[") {
-            guard case let .array(numbers)? = try? JSONValue.parse(typed) else { throw refusal }
-            let pair = numbers.compactMap { number -> Double? in if case let .number(value) = number { value } else { nil } }
-            guard pair.count == numbers.count, let place = AppPreferences.place(pair) else { throw refusal }
-            return .array(place.map(JSONValue.number))
-        }
-        if let place = Self.coordinates(typed) { return .array(place.map(JSONValue.number)) }
-        if let country = Self.country(named: typed), let middle = Self.middle(of: country) { return .array(middle.map(JSONValue.number)) }
-        throw refusal
-    }
-
-    /// "47.37°N, 8.54°E", "47.37N 8.54E", "33.9S 151.2E": [longitude, latitude].
-    static func coordinates(_ typed: String) -> [Double]? {
-        var numbers: [(value: Double, hemisphere: Character)] = []
-        var digits = ""
-        for character in typed.uppercased() + " " {
-            if character.isNumber || character == "." || (character == "-" && digits.isEmpty) {
-                digits.append(character)
-            } else if "NSEW".contains(character), let value = Double(digits) {
-                numbers.append((value, character))
-                digits = ""
-            } else if character == "°" || character == " " || character == "," {
-                continue
-            } else {
-                return nil
-            }
-        }
-        guard digits.isEmpty, numbers.count == 2 else { return nil }
-        var latitude: Double?
-        var longitude: Double?
-        for (value, hemisphere) in numbers {
-            switch hemisphere {
-            case "N": latitude = value
-            case "S": latitude = -value
-            case "E": longitude = value
-            default: longitude = -value
-            }
-        }
-        guard let longitude, let latitude else { return nil }
-        return AppPreferences.place([longitude, latitude])
-    }
-
-    /// The country a code or a name (in English, or as this Mac names it) is: "CH", "Switzerland", "Schweiz".
-    static func country(named typed: String) -> String? {
-        let trimmed = typed.trimmingCharacters(in: .whitespaces)
-        if trimmed.count == 2, CountryCenters.center(trimmed) != nil { return trimmed.uppercased() }
-        return CountryCenters.all.keys.sorted().first { code in
-            [english, Locale.current].contains { Countries.name(code, locale: $0).compare(trimmed, options: [.caseInsensitive, .diacriticInsensitive]) == .orderedSame }
-        }
-    }
-
-    /// Where a country's lines start, as [longitude, latitude], rounded as Settings ▸ Monitor rounds it, so the
-    /// Settings window shows the country chosen.
-    static func middle(of country: String) -> [Double]? {
-        CountryCenters.center(country).map { [($0.longitude * 100).rounded() / 100, ($0.latitude * 100).rounded() / 100] }
-    }
-
-    /// The country whose middle a place is, when it is one.
-    static func country(at place: [Double]) -> String? {
-        CountryCenters.all.keys.sorted().first { middle(of: $0) == place }
-    }
-
-    static let english = Locale(identifier: "en")
-
     /// A keyboard shortcut: "⌃⌥G", "control-option-g", "cmd+shift+F5", "F5", or as JSON.
     static func hotKey(_ typed: String, item: SettingsItem) throws -> HotKey {
         let refusal = CommandLineError(.misuse, "\(item.key) is a keyboard shortcut such as ⌃⌥G, control-option-g or F5, or none, not “\(typed)”.")
@@ -456,7 +385,6 @@ struct SettingsValues: Sendable {
         if value == .null {
             switch item.kind {
             case .autoAnswer: return "off"
-            case .location: return "automatic"
             default: return "none"
             }
         }
@@ -499,11 +427,6 @@ struct SettingsValues: Sendable {
         case .sound:
             guard case let .string(id) = value else { return "none" }
             return item.choices.first { $0.name == id }?.summary ?? id
-        case .location:
-            guard case let .array(numbers) = value, numbers.count == 2, case let .number(longitude) = numbers[0],
-                  case let .number(latitude) = numbers[1] else { return "automatic" }
-            if let country = Self.country(at: [longitude, latitude]) { return Countries.name(country, locale: Self.english) }
-            return Self.coordinates(longitude: longitude, latitude: latitude)
         case .hotKey:
             return Self.decoded(value, as: HotKey.self)?.title ?? "none"
         case .widgets:
@@ -536,11 +459,6 @@ struct SettingsValues: Sendable {
     func profileName(_ id: String) -> String {
         guard let uuid = UUID(uuidString: id) else { return id }
         return library.profile(uuid)?.name ?? ToolLookup.shortID(uuid)
-    }
-
-    /// "47.37°N, 8.54°E", as Settings ▸ Monitor writes a place.
-    static func coordinates(longitude: Double, latitude: Double) -> String {
-        String(format: "%.2f°%@, %.2f°%@", abs(latitude), latitude >= 0 ? "N" : "S", abs(longitude), longitude >= 0 ? "E" : "W")
     }
 
     /// A value read as the type it holds.

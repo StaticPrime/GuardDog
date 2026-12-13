@@ -125,7 +125,7 @@ final class AlertModel {
     var confirmingDenial = false
     /// Don't warn about this app's connections again (Settings ▸ Alerts can reset it).
     var silencesWarning = false
-    /// A click or key another program made up was ignored (Settings ▸ Security allows GUI scripting).
+    /// A click or key another program made up was ignored.
     var ignoredInput = false
     /// Shift answers Once and ⌥ answers Forever, while held.
     var modifiers: NSEvent.ModifierFlags = []
@@ -203,10 +203,10 @@ final class AlertModel {
         ignoredInput = true
     }
 
-    /// Whether made-up input may answer: Settings ▸ Security allows GUI scripting, or VoiceOver or Switch Control,
-    /// which answer through the same accessibility actions scripts use, is on.
+    /// Whether made-up input may answer: only while VoiceOver or Switch Control, which answer through the same
+    /// accessibility actions scripts use, is on. GUI scripting is never allowed otherwise.
     var takesScriptedInput: Bool {
-        state.settings.security.allowsGUIScripting || NSWorkspace.shared.isVoiceOverEnabled || NSWorkspace.shared.isSwitchControlEnabled
+        NSWorkspace.shared.isVoiceOverEnabled || NSWorkspace.shared.isSwitchControlEnabled
     }
 
     /// An accessibility action pressed Allow or Deny: VoiceOver's, or a script's.
@@ -291,8 +291,8 @@ final class AlertModel {
     }
 }
 
-/// The floating panel. It can take the keyboard without bringing its app forward, so Return and Esc answer it while
-/// another app stays in front.
+/// The floating panel. It can take the keyboard without bringing its app forward, so its keys work while another app
+/// stays in front. Return and Esc don't answer it: a key meant for another app mustn't.
 final class AlertPanelController: NSWindowController {
     let model: AlertModel
     let panel: KeyablePanel
@@ -383,26 +383,21 @@ final class AlertPanelController: NSWindowController {
         if panel.frame != frame { panel.setFrame(frame, display: true) }
     }
 
-    /// ⌘. to deny; Shift-Return and Shift-Esc for once, ⌥-Return and ⌥-Esc for ever; the keys that choose a lifetime,
-    /// a scope, a section or the profile, and the arrows (with or without ⌘), never while the notes are being written.
+    /// ⌘. to deny; the keys that choose a lifetime, a scope, a section or the profile, and the arrows (with or without ⌘),
+    /// never while the notes are being written. Return and Esc do nothing.
     private func startKeys() {
         keyMonitor = NSEvent.addLocalMonitorForEvents(matching: .keyDown) { [weak self] event in
             let handled = MainActor.assumeIsolated { () -> Bool in
                 guard let self, event.window === self.panel else { return false }
                 let flags = event.modifierFlags.intersection([.command, .control, .option, .shift])
-                // ⌘. denies, as Esc does, even while the notes are being written.
+                // ⌘. denies, even while the notes are being written.
                 if flags == .command, event.charactersIgnoringModifiers == ".", !self.model.isMinimized {
                     self.model.answer(.deny)
                     return true
                 }
-                // Return and Esc with Shift (once) or ⌥ (for ever): plain ones are the buttons' own.
-                if !self.model.isMinimized, flags == .shift || flags == .option,
-                   [36, 76, 53].contains(event.keyCode), self.model.preferences.confirmsWithReturnAndEscape {
-                    self.model.modifiers = flags
-                    self.model.answer(event.keyCode == 53 ? .deny : .allow)
-                    return true
-                }
                 guard !(self.panel.firstResponder is NSTextView) else { return false }
+                // Return, Enter and Esc, with or without Shift or ⌥, are swallowed rather than left to a button or the panel.
+                if [36, 76, 53].contains(event.keyCode) { return true }
                 if flags == .command, event.charactersIgnoringModifiers == "m" {
                     self.model.isMinimized.toggle()
                     return true
@@ -448,13 +443,13 @@ final class KeyablePanel: NSPanel {
     override var canBecomeKey: Bool { !Self.isAutomated }
     override var canBecomeMain: Bool { false }
 
-    /// Whether clicks and keys another program made up may answer (Settings ▸ Security's GUI scripting).
+    /// Whether clicks and keys another program made up may answer (only while VoiceOver or Switch Control is on).
     var acceptsSimulatedInput: () -> Bool = { false }
     /// Told when one was ignored.
     var onSimulatedInput: () -> Void = {}
 
-    /// Clicks and keys another program posted (GUI scripting, remote control) are dropped unless allowed: a program
-    /// mustn't answer an alert for the person. Events from the keyboard, mouse or trackpad carry no posting process.
+    /// Clicks and keys another program posted (GUI scripting, remote control) are dropped: a program mustn't answer an
+    /// alert for the person. Events from the keyboard, mouse or trackpad carry no posting process.
     override func sendEvent(_ event: NSEvent) {
         if Self.isAutomated, Self.answers(event) { return }
         if Self.answers(event), Self.isSimulated(event), !acceptsSimulatedInput() {
@@ -910,12 +905,11 @@ private struct AlertContent: View {
 
     /// Deny and Allow, the same size, saying "Once" while Shift is held and "Forever" while ⌥ is.
     private var answerButtons: some View {
-        let keys = model.preferences.confirmsWithReturnAndEscape
         let suffix = model.modifiers.contains(.shift) ? " Once" : (model.modifiers.contains(.option) ? " Forever" : "")
         return VStack(alignment: .leading, spacing: 10) {
             if model.ignoredInput {
                 AlertNote(symbol: "hand.raised.fill", tint: Theme.onBackdropCaution,
-                          text: "GuardDog ignored a click or key another program made. Settings ▸ Security can allow GUI scripting.")
+                          text: "GuardDog ignored a click or key another program made: only you can answer an alert.")
             }
             if let problem = model.problem {
                 AlertNote(symbol: "exclamationmark.triangle.fill", tint: Theme.onBackdropAlarm, text: problem)
@@ -925,20 +919,19 @@ private struct AlertContent: View {
             HStack(spacing: 10) {
                 Button("Deny" + suffix) { model.answer(.deny) }
                     .buttonStyle(PawButtonStyle(look: .red, compact: true, wide: true))
-                    .keyboardShortcut(keys ? .cancelAction : nil)
-                    .help(keys ? "Deny (Esc or ⌘.; with Shift, once; with ⌥, forever)" : "Deny (⌘.)")
+                    .help("Deny (⌘.; with Shift, once; with ⌥, forever)")
                     .accessibilityAction { model.accessibilityAnswer(.deny) }
                 Button("Allow" + suffix) { model.answer(.allow) }
                     .buttonStyle(PawButtonStyle(look: .green, compact: true, wide: true))
-                    .keyboardShortcut(keys ? .defaultAction : nil)
-                    .help(keys ? "Allow (Return; with Shift, once; with ⌥, forever)" : "Allow")
+                    .help("Allow (with Shift, once; with ⌥, forever)")
                     .accessibilityAction { model.accessibilityAnswer(.allow) }
             }
         }
         .disabled(!model.isArmed)
     }
 
-    /// Deny was chosen for a connection the developer says the app needs: what stops working, and Deny Anyway.
+    /// Deny was chosen for a connection the developer says the app needs: what stops working, and Deny Anyway. Neither
+    /// Return nor Esc answers it, as neither answers the alert.
     private func denialWarning(_ warning: String) -> some View {
         VStack(alignment: .leading, spacing: 12) {
             card {
@@ -961,10 +954,8 @@ private struct AlertContent: View {
             HStack(spacing: 10) {
                 Button("Cancel") { model.confirmingDenial = false }
                     .buttonStyle(PawButtonStyle(look: .frosted, compact: true, wide: true))
-                    .keyboardShortcut(.cancelAction)
                 Button("Deny Anyway") { model.answer(.deny) }
                     .buttonStyle(PawButtonStyle(look: .red, compact: true, wide: true))
-                    .keyboardShortcut(.defaultAction)
                     .accessibilityAction { model.accessibilityAnswer(.deny) }
             }
         }

@@ -11,27 +11,24 @@ public struct AppPreferences: Codable, Equatable, Sendable {
     public var meterStyle = MeterStyle.rate
     /// Rates in bytes or bits a second.
     public var rateUnit = RateUnit.bytes
-    /// Where the map's lines start: a place chosen on the map, or a country's middle chosen in Settings (longitude,
-    /// latitude); nil finds this Mac by its public address (Automatic).
-    public var myLocation: [Double]?
     /// How the map is drawn.
     public var mapStyle = MonitorMapStyle.standard
 
     public init() {}
 
     public enum CodingKeys: String, CodingKey, CaseIterable {
-        case showsLocalNetwork, meterStyle, rateUnit, myLocation, mapStyle
+        case showsLocalNetwork, meterStyle, rateUnit, mapStyle
     }
 
     /// Reads preferences kept by any version: what can't be read takes its default, and what's no longer a choice
-    /// (whether GuardDog Helper opened at login, before it always did) is left unread.
+    /// (whether GuardDog Helper opened at login, before it always did; where the map's lines start, before it was always
+    /// found by itself) is left unread.
     public init(from decoder: Decoder) throws {
         let values = try decoder.container(keyedBy: CodingKeys.self)
         let defaults = AppPreferences()
         showsLocalNetwork = (try? values.decodeIfPresent(Bool.self, forKey: .showsLocalNetwork)) ?? defaults.showsLocalNetwork
         meterStyle = (try? values.decodeIfPresent(MeterStyle.self, forKey: .meterStyle)) ?? defaults.meterStyle
         rateUnit = (try? values.decodeIfPresent(RateUnit.self, forKey: .rateUnit)) ?? defaults.rateUnit
-        myLocation = ((try? values.decodeIfPresent([Double].self, forKey: .myLocation)) ?? nil).flatMap(Self.place)
         mapStyle = (try? values.decodeIfPresent(MonitorMapStyle.self, forKey: .mapStyle)) ?? defaults.mapStyle
     }
 
@@ -40,15 +37,7 @@ public struct AppPreferences: Codable, Equatable, Sendable {
         try values.encode(showsLocalNetwork, forKey: .showsLocalNetwork)
         try values.encode(meterStyle, forKey: .meterStyle)
         try values.encode(rateUnit, forKey: .rateUnit)
-        // Automatic is kept as null, so it's never taken for a choice not made yet.
-        try values.encode(myLocation, forKey: .myLocation)
         try values.encode(mapStyle, forKey: .mapStyle)
-    }
-
-    /// A place as longitude and latitude, when it is one.
-    public static func place(_ pair: [Double]) -> [Double]? {
-        guard pair.count == 2, pair.allSatisfy(\.isFinite), (-180...180).contains(pair[0]), (-90...90).contains(pair[1]) else { return nil }
-        return pair
     }
 
     // MARK: Where they're kept
@@ -64,7 +53,7 @@ public struct AppPreferences: Codable, Equatable, Sendable {
     /// Where GuardDog kept each choice before, in its own defaults.
     public static let earlierKeys: [CodingKeys: String] = [
         .showsLocalNetwork: "MonitorShowsLocalNetwork", .meterStyle: "MonitorMeterStyle", .rateUnit: "MonitorRateUnit",
-        .myLocation: "MonitorMyLocation", .mapStyle: "MonitorMapStyle",
+        .mapStyle: "MonitorMapStyle",
     ]
 
     /// The preferences kept in `defaults`. A choice they don't hold yet (GuardDog kept it in its own defaults before, or
@@ -83,7 +72,6 @@ public struct AppPreferences: Codable, Equatable, Sendable {
             case .showsLocalNetwork: if let value = earlier.object(forKey: old) as? Bool { preferences.showsLocalNetwork = value }
             case .meterStyle: if let value = earlier.string(forKey: old).flatMap(MeterStyle.init) { preferences.meterStyle = value }
             case .rateUnit: if let value = earlier.string(forKey: old).flatMap(RateUnit.init) { preferences.rateUnit = value }
-            case .myLocation: if let value = (earlier.array(forKey: old) as? [Double]).flatMap(place) { preferences.myLocation = value }
             case .mapStyle: if let value = earlier.string(forKey: old).flatMap(MonitorMapStyle.init) { preferences.mapStyle = value }
             }
         }

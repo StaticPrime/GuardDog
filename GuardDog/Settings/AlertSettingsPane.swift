@@ -53,7 +53,6 @@ struct AlertSettings: View {
                     .foregroundStyle(.secondary)
             }
             Section {
-                Toggle("Return allows and Esc denies", isOn: $appSettings.helper.confirmsWithReturnAndEscape)
                 Toggle("Don’t interrupt full-screen apps", isOn: $appSettings.helper.skipsAlertsInFullScreen)
                 LabeledContent("Developers’ warnings") {
                     HStack(spacing: 8) {
@@ -67,7 +66,7 @@ struct AlertSettings: View {
             } header: {
                 Text("Answering")
             } footer: {
-                Text("Without Return and Esc, alerts are answered by clicking (⌘. still denies), so a key pressed in another app can’t answer one. While a full-screen app is in front, alerts don’t appear: the fallback in General decides, and the connection is listed under To Review. Some apps carry their developer’s explanation of each connection; denying one they say the app needs asks once more, unless you turned that off for the app.")
+                Text("Alerts are answered by clicking (⌘. denies), so a key pressed in another app can’t answer one. While a full-screen app is in front, alerts don’t appear: the fallback in General decides, and the connection is listed under To Review. Some apps carry their developer’s explanation of each connection; denying one they say the app needs asks once more, unless you turned that off for the app.")
                     .font(.gd(11.5))
                     .foregroundStyle(.secondary)
             }

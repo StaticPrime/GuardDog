@@ -103,23 +103,23 @@ struct MigrationTests {
         let migration = try Self.migration()
         #expect(migration.settings == [
             .mode(.denySilently), .marksNewRulesForReview(true), .locksRules(false), .locksGlobalRules(true), .locksSwitching(false),
-            .locksSettings(true), .allowsGUIScripting(true), .autoAnswerOff, .alertPreselectsActiveProfile(false),
-            .confirmsWithReturnAndEscape(false), .showsMenuBarIcon(true), .showsLocalNetwork(true),
+            .locksSettings(true), .autoAnswerOff, .alertPreselectsActiveProfile(false), .showsMenuBarIcon(true), .showsLocalNetwork(true),
         ])
-        #expect(migration.personalSettings.map(\.key) == ["alerts.confirmsWithReturnAndEscape", "menuBar.showsIcon", "monitor.showsLocalNetwork"])
+        #expect(migration.personalSettings.map(\.key) == ["menuBar.showsIcon", "monitor.showsLocalNetwork"])
         // Every key is a setting `guarddog settings` knows, kept where the setting says.
         for setting in migration.settings {
             let item = try #require(SettingsTable.item(setting.key), "\(setting.key)")
             #expect(item.storage == setting.storage)
         }
         var helper = HelperPreferences()
+        helper.showsIcon = false
         var app = AppPreferences()
         app.showsLocalNetwork = false
         for setting in migration.personalSettings {
             setting.apply(to: &helper)
             setting.apply(to: &app)
         }
-        #expect(!helper.confirmsWithReturnAndEscape && helper.showsIcon && app.showsLocalNetwork)
+        #expect(helper.showsIcon && app.showsLocalNetwork)
     }
 
     @Test("what's left out says why: rules that came with it, ended ones, kinds GuardDog lacks, unknown profiles, plain addresses, settings")
@@ -185,8 +185,8 @@ struct MigrationTests {
         #expect(plan.blocklistsAdded == ["Example Ads", "Moved List"] && plan.listsAlreadyThere == ["Example Light"] && plan.listsSwitched.isEmpty)
         #expect(plan.subscriptionsAdded == ["Team Rules"] && plan.disabledEntriesAdded == 4)
         #expect(plan.settingsChanged == [.mode(.denySilently), .marksNewRulesForReview(true), .locksGlobalRules(true), .locksSettings(true),
-                                         .allowsGUIScripting(true), .alertPreselectsActiveProfile(false)])
-        #expect(plan.personalSettings.count == 3 && plan.backup.settings.mode == .denySilently && plan.backup.settings.security.locksSettings)
+                                         .alertPreselectsActiveProfile(false)])
+        #expect(plan.personalSettings.count == 2 && plan.backup.settings.mode == .denySilently && plan.backup.settings.security.locksSettings)
         #expect(plan.backup.created == F.t0 + 60 && !plan.changesNothing)
         #expect(plan.lines.contains("Adds 8 rules (1 to review)") && plan.lines.contains("Turns macOS Services: off"))
         #expect(plan.lines.contains("Subscribes to the blocklists Example Ads and Moved List"))

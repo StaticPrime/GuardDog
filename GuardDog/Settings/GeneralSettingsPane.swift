@@ -9,15 +9,13 @@ struct GeneralSettings: View {
 
     var body: some View {
         Form {
+            BackdropColorSettings()
             Section {
                 LabeledContent("Status") {
                     FilterStatusBadge(setup: setup, state: app.state)
                 }
                 if case let .running(status) = setup.state {
-                    LabeledContent("Version", value: status.build.isEmpty ? status.version : "\(status.version) (\(status.build))")
                     LabeledContent("Running since", value: status.startedAt.formatted(date: .abbreviated, time: .shortened))
-                    LabeledContent("Connections seen", value: status.connectionsSeen.formatted())
-                    LabeledContent("Connections denied", value: status.connectionsDenied.formatted())
                     if case let .failing(reason) = status.identity {
                         Text("The filter can’t tell which apps make connections: \(reason)")
                             .font(.gd(11.5)).foregroundStyle(Theme.danger)
@@ -128,7 +126,7 @@ struct GeneralSettings: View {
     @ViewBuilder private var automaticToggle: some View {
         // Kept where the update check reads it, and `guarddog settings` too.
         Toggle("Automatic Updates", isOn: Binding(get: { app.settings.automaticUpdates }, set: { app.settings.automaticUpdates = $0 }))
-        Text("GuardDog checks for a new version when you log in, once a day, and as GuardDog opens. GuardDog Helper’s panel says when one is available, and once a day GuardDog Helper asks whether to install it. With Automatic Updates on, GuardDog also installs a new version as it opens, then opens again. With it off, a banner at the top of the window says when one is available.")
+        Text("Keep GuardDog up to date automatically.")
             .font(.gd(11.5)).foregroundStyle(.secondary)
     }
 }

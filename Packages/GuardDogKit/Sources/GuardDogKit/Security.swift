@@ -22,13 +22,9 @@ public struct SecuritySettings: Codable, Hashable, Sendable {
     /// Changing rules for everyone and for macOS (rather than for one person's programs), groups, blocklists and
     /// profiles: each person may still change the rules about their own programs.
     public var locksGlobalRules: Bool
-    /// Connection alerts take clicks and keys another program makes up (GUI scripting, remote control); otherwise only
-    /// the person's own keyboard, mouse or trackpad (and VoiceOver) can answer them.
-    public var allowsGUIScripting: Bool
 
     public init(locksRules: Bool = false, locksSwitching: Bool = false, locksSettings: Bool = false, allowsCommandLine: Bool = false,
-                verifiesServerNames: Bool = false, hidesOtherUsers: Bool = false, locksGlobalRules: Bool = false,
-                allowsGUIScripting: Bool = false) {
+                verifiesServerNames: Bool = false, hidesOtherUsers: Bool = false, locksGlobalRules: Bool = false) {
         self.locksRules = locksRules
         self.locksSwitching = locksSwitching
         self.locksSettings = locksSettings
@@ -36,15 +32,13 @@ public struct SecuritySettings: Codable, Hashable, Sendable {
         self.verifiesServerNames = verifiesServerNames
         self.hidesOtherUsers = hidesOtherUsers
         self.locksGlobalRules = locksGlobalRules
-        self.allowsGUIScripting = allowsGUIScripting
     }
 
     /// Whether anything needs an administrator.
     public var isLocking: Bool { locksRules || locksSwitching || locksSettings || locksGlobalRules }
 
     private enum CodingKeys: String, CodingKey {
-        case locksRules, locksSwitching, locksSettings, allowsCommandLine, verifiesServerNames, hidesOtherUsers, locksGlobalRules,
-             allowsGUIScripting
+        case locksRules, locksSwitching, locksSettings, allowsCommandLine, verifiesServerNames, hidesOtherUsers, locksGlobalRules
     }
 
     public init(from decoder: Decoder) throws {
@@ -52,8 +46,7 @@ public struct SecuritySettings: Codable, Hashable, Sendable {
         let flag = { (key: CodingKeys) in (try? values.decodeIfPresent(Bool.self, forKey: key)) ?? false }
         self.init(locksRules: flag(.locksRules), locksSwitching: flag(.locksSwitching), locksSettings: flag(.locksSettings),
                   allowsCommandLine: flag(.allowsCommandLine), verifiesServerNames: flag(.verifiesServerNames),
-                  hidesOtherUsers: flag(.hidesOtherUsers), locksGlobalRules: flag(.locksGlobalRules),
-                  allowsGUIScripting: flag(.allowsGUIScripting))
+                  hidesOtherUsers: flag(.hidesOtherUsers), locksGlobalRules: flag(.locksGlobalRules))
     }
 }
 

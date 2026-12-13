@@ -106,7 +106,6 @@ public struct Migration: Sendable, Equatable {
     public enum Setting: Hashable, Sendable {
         case mode(FilterMode)
         case marksNewRulesForReview(Bool)
-        case allowsGUIScripting(Bool)
         case locksRules(Bool)
         case locksGlobalRules(Bool)
         case locksSwitching(Bool)
@@ -114,7 +113,6 @@ public struct Migration: Sendable, Equatable {
         /// Alerts wait for an answer.
         case autoAnswerOff
         case alertPreselectsActiveProfile(Bool)
-        case confirmsWithReturnAndEscape(Bool)
         case showsMenuBarIcon(Bool)
         case showsLocalNetwork(Bool)
 
@@ -123,14 +121,12 @@ public struct Migration: Sendable, Equatable {
             switch self {
             case .mode: "mode"
             case .marksNewRulesForReview: "advanced.marksNewRulesForReview"
-            case .allowsGUIScripting: "security.allowsGUIScripting"
             case .locksRules: "security.locksRules"
             case .locksGlobalRules: "security.locksGlobalRules"
             case .locksSwitching: "security.locksSwitching"
             case .locksSettings: "security.locksSettings"
             case .autoAnswerOff: "autoAnswer"
             case .alertPreselectsActiveProfile: "alertPreselectsActiveProfile"
-            case .confirmsWithReturnAndEscape: "alerts.confirmsWithReturnAndEscape"
             case .showsMenuBarIcon: "menuBar.showsIcon"
             case .showsLocalNetwork: "monitor.showsLocalNetwork"
             }
@@ -139,7 +135,7 @@ public struct Migration: Sendable, Equatable {
         /// Where it's kept: the filter's settings, or the person's own preferences (GuardDog Helper's or GuardDog's).
         public var storage: SettingsStorage {
             switch self {
-            case .confirmsWithReturnAndEscape, .showsMenuBarIcon: .helper
+            case .showsMenuBarIcon: .helper
             case .showsLocalNetwork: .app
             default: .filter
             }
@@ -150,14 +146,12 @@ public struct Migration: Sendable, Equatable {
             switch self {
             case .mode: "Mode"
             case .marksNewRulesForReview: "List rules made by answering alerts under To Review"
-            case .allowsGUIScripting: "Allow GUI scripting of alerts"
             case .locksRules: "Changing rules needs an administrator"
             case .locksGlobalRules: "Changing rules for everyone needs an administrator"
             case .locksSwitching: "Switching the mode, the filter or the profile needs an administrator"
             case .locksSettings: "Changing other settings needs an administrator"
             case .autoAnswerOff: "Answer alerts by themselves"
             case .alertPreselectsActiveProfile: "Alerts’ rules go in the profile that’s on"
-            case .confirmsWithReturnAndEscape: "Return allows and Esc denies in alerts"
             case .showsMenuBarIcon: "Show GuardDog in the menu bar"
             case .showsLocalNetwork: "Show connections to the local network"
             }
@@ -168,8 +162,8 @@ public struct Migration: Sendable, Equatable {
             switch self {
             case let .mode(mode): mode.title
             case .autoAnswerOff: "Off"
-            case let .marksNewRulesForReview(on), let .allowsGUIScripting(on), let .locksRules(on), let .locksGlobalRules(on),
-                 let .locksSwitching(on), let .locksSettings(on), let .alertPreselectsActiveProfile(on), let .confirmsWithReturnAndEscape(on),
+            case let .marksNewRulesForReview(on), let .locksRules(on), let .locksGlobalRules(on),
+                 let .locksSwitching(on), let .locksSettings(on), let .alertPreselectsActiveProfile(on),
                  let .showsMenuBarIcon(on), let .showsLocalNetwork(on):
                 on ? "On" : "Off"
             }
@@ -183,8 +177,8 @@ public struct Migration: Sendable, Equatable {
             switch self {
             case let .mode(mode): .string(mode.rawValue)
             case .autoAnswerOff: .null
-            case let .marksNewRulesForReview(on), let .allowsGUIScripting(on), let .locksRules(on), let .locksGlobalRules(on),
-                 let .locksSwitching(on), let .locksSettings(on), let .alertPreselectsActiveProfile(on), let .confirmsWithReturnAndEscape(on),
+            case let .marksNewRulesForReview(on), let .locksRules(on), let .locksGlobalRules(on),
+                 let .locksSwitching(on), let .locksSettings(on), let .alertPreselectsActiveProfile(on),
                  let .showsMenuBarIcon(on), let .showsLocalNetwork(on):
                 .bool(on)
             }
@@ -211,20 +205,18 @@ public struct Migration: Sendable, Equatable {
             switch self {
             case let .mode(mode): settings.mode = mode
             case let .marksNewRulesForReview(on): settings.advanced.marksNewRulesForReview = on
-            case let .allowsGUIScripting(on): settings.security.allowsGUIScripting = on
             case let .locksRules(on): settings.security.locksRules = on
             case let .locksGlobalRules(on): settings.security.locksGlobalRules = on
             case let .locksSwitching(on): settings.security.locksSwitching = on
             case let .locksSettings(on): settings.security.locksSettings = on
             case .autoAnswerOff: settings.autoAnswer = nil
             case let .alertPreselectsActiveProfile(on): settings.alertPreselectsActiveProfile = on
-            case .confirmsWithReturnAndEscape, .showsMenuBarIcon, .showsLocalNetwork: break
+            case .showsMenuBarIcon, .showsLocalNetwork: break
             }
         }
 
         public func apply(to helper: inout HelperPreferences) {
             switch self {
-            case let .confirmsWithReturnAndEscape(on): helper.confirmsWithReturnAndEscape = on
             case let .showsMenuBarIcon(on): helper.showsIcon = on
             default: break
             }
@@ -925,7 +917,6 @@ private struct Reader {
         if let on = Self.flag(defaults["allowGlobalEditing"]) { migration.settings.append(.locksGlobalRules(!on)) }
         if let on = Self.flag(defaults["allowProfileSwitching"]) { migration.settings.append(.locksSwitching(!on)) }
         if let on = Self.flag(defaults["allowSettingsEditing"]) { migration.settings.append(.locksSettings(!on)) }
-        if let on = Self.flag(defaults["allowGUIScripting"]) { migration.settings.append(.allowsGUIScripting(on)) }
         switch Self.flag(defaults["confirmAutomatically"]) {
         case false?: migration.settings.append(.autoAnswerOff)
         case true?:
@@ -934,7 +925,6 @@ private struct Reader {
         case nil: break
         }
         if let on = Self.flag(defaults["useActiveProfileWhenCreatingRulesInAlert"]) { migration.settings.append(.alertPreselectsActiveProfile(on)) }
-        if let on = Self.flag(defaults["confirmWithReturnKey"]) { migration.settings.append(.confirmsWithReturnAndEscape(on)) }
         if let on = Self.flag(defaults["menuBarExtraIsShown"]) { migration.settings.append(.showsMenuBarIcon(on)) }
         if let on = Self.flag(defaults["monitorAndAgentShowLocalnetTraffic"]) { migration.settings.append(.showsLocalNetwork(on)) }
     }

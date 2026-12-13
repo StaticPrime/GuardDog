@@ -5,8 +5,8 @@ import GuardDogKit
 import MapKit
 
 /// The map, on Apple Maps: the sample's places with their states and lines, a place known only by its country, choosing
-/// places and what that lists, the chosen place's card, this Mac's place (Set My Location Here, the region's country,
-/// Settings' picker), the map's style, zooming and what VoiceOver finds. A map of made-up places checks what the sample
+/// places and what that lists, the chosen place's card, this Mac's place (found by itself, else the region's country),
+/// the map's style, zooming and what VoiceOver finds. A map of made-up places checks what the sample
 /// can't: the line limit, updates that keep markers and lines, and the first fit. Everything changed is put back.
 extension SelfTest {
     static func checkMap(_ app: AppModel, _ controller: MainWindowController) async {
@@ -28,7 +28,6 @@ extension SelfTest {
             await checkChoosingPlaces(monitor, map)
             await checkPlaceCard(monitor, map)
             await checkHomePlace(settings, map)
-            checkLocationPicker()
             await checkMapStyle(settings, map)
             await checkMapZoom(monitor, map)
             await checkMapVoiceOver(monitor, map)
@@ -252,49 +251,23 @@ extension SelfTest {
     // MARK: This Mac's place
 
     private static func checkHomePlace(_ settings: AppSettings, _ map: PlacesMapController) async {
-        let saved = settings.myLocation, services = settings.helper.usesLocationServices
         let region = Locale.current.region?.identifier
         let fromRegion = GeoLookup.home(chosen: nil)
         let center = region.flatMap(CountryCenters.center)
-        check("with no place chosen, this Mac is at the middle of the country in macOS’s region setting",
+        check("with nothing else to go by, this Mac is at the middle of the country in macOS’s region setting",
               fromRegion?.latitude == center?.latitude && fromRegion?.longitude == center?.longitude, region ?? "no region")
         let swiss = GeoLookup.home(chosen: nil, region: "CH")
-        check("…Switzerland’s middle for Switzerland, nothing for a region with no country, and a place chosen first",
+        check("…Switzerland’s middle for Switzerland, nothing for a region with no country, and a place found first",
               swiss?.latitude == 46.72 && swiss?.longitude == 7.46 && GeoLookup.home(chosen: nil, region: "ZZ") == nil
                   && GeoLookup.home(chosen: [8.54, 47.38], region: "CH").map { $0.longitude == 8.54 && $0.latitude == 47.38 } == true)
-
-        let zurich = CLLocationCoordinate2D(latitude: 47.37691, longitude: 8.54169)
-        map.mapView.setRegion(MKCoordinateRegion(center: zurich, latitudinalMeters: 50_000, longitudinalMeters: 50_000), animated: false)
-        let point = map.mapView.convert(zurich, toPointTo: map.mapView)
-        let menu = map.menu(at: point)
-        check("right-clicking the map offers Set My Location Here, Find My Location Automatically and Map Style",
-              menu.items.map(\.title) == ["Set My Location Here", "Find My Location Automatically", "", "Map Style"], menu.items.map(\.title).joined(separator: " | "))
-        menu.performActionForItem(at: 0)
-        check("Set My Location Here keeps the place to a hundredth of a degree", settings.myLocation == [8.54, 47.38], String(describing: settings.myLocation))
-        check("…and the lines start there",
-              await waitFor { map.homeCoordinate.map { abs($0.latitude - 47.38) < 1e-9 && abs($0.longitude - 8.54) < 1e-9 } ?? false })
-        check("…then Find My Location Automatically can be chosen", await waitFor { map.menu(at: point).items.dropFirst().first?.isEnabled == true })
-        map.menu(at: point).performActionForItem(at: 1)
-        // The sample looks for no public address, so Automatic falls back to the region's country.
-        check("…and puts this Mac back at the region’s country",
-              await waitFor { settings.myLocation == nil && map.homeCoordinate?.latitude == fromRegion?.latitude && map.homeCoordinate?.longitude == fromRegion?.longitude })
-        check("…which then can’t be chosen again", await waitFor { map.menu(at: point).items.dropFirst().first?.isEnabled == false })
-        WorldMapView.setLocation(CLLocationCoordinate2D(latitude: -33.86882, longitude: 151.20929), in: settings)
-        check("a place chosen is kept as longitude and latitude", settings.myLocation == [151.21, -33.87], String(describing: settings.myLocation))
-        settings.myLocation = saved
-        if services { settings.helper.usesLocationServices = true }
-        map.showAll(animated: false)
-    }
-
-    private static func checkLocationPicker() {
-        let countries = MonitorSettings.countries
-        let sorted = zip(countries, countries.dropFirst()).allSatisfy { Countries.name($0).localizedStandardCompare(Countries.name($1)) != .orderedDescending }
-        check("Settings ▸ Monitor lists every country the map knows the middle of, by name",
-              countries.count == CountryCenters.all.count && Set(countries) == Set(CountryCenters.all.keys) && sorted, "\(countries.count) countries")
-        check("…choosing one puts this Mac at its middle, and shows it chosen",
-              MonitorSettings.middle(of: "CH") == [7.46, 46.72] && MonitorSettings.choice(for: [7.46, 46.72]) == "CH")
-        check("…a place chosen on the map shows as that, and nothing chosen as Automatic",
-              MonitorSettings.choice(for: [8.54, 47.38]) == MonitorSettings.placeChoice && MonitorSettings.choice(for: nil) == MonitorSettings.automaticChoice)
+        let menu = map.menu(at: CGPoint(x: map.mapView.bounds.midX, y: map.mapView.bounds.midY))
+        check("right-clicking the map offers only Map Style: where this Mac is is always found by itself",
+              menu.items.map(\.title) == ["Map Style"], menu.items.map(\.title).joined(separator: " | "))
+        // The sample looks for no public address, so without Location Services the lines start at the region's country.
+        if !settings.helper.usesLocationServices {
+            check("…and the lines start at the region’s country",
+                  await waitFor { map.homeCoordinate?.latitude == fromRegion?.latitude && map.homeCoordinate?.longitude == fromRegion?.longitude })
+        }
     }
 
     // MARK: Style and zoom

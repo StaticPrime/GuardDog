@@ -40,9 +40,6 @@ struct ProfileSettings: View {
                 }
             } header: {
                 Text("Networks")
-            } footer: {
-                Text("GuardDog’s network filter tells networks apart by their router’s hardware address, which needs no permission. A network can turn a profile on, or profiles off, as the Mac joins it. “Ask” shows an alert the first time the Mac joins a network. Wi-Fi names come from GuardDog Helper, which needs Location Services for them: macOS asks the first time.")
-                    .font(.gd(11.5)).foregroundStyle(.secondary)
             }
         }
         .formStyle(.grouped)

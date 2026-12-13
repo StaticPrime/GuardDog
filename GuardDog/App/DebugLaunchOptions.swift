@@ -24,7 +24,7 @@ enum DebugLaunchOptions {
     static var reinstallsFilter: Bool { defaults.bool(forKey: "GDReinstallFilter") }
 
     /// `-GDPublicAddress <address>`: GuardDog takes it for this Mac's public address, which places the Mac on the map
-    /// (My location ▸ Automatic), instead of looking for one. Sample runs never look for one without it.
+    /// (where the map's lines start), instead of looking for one. Sample runs never look for one without it.
     static var publicAddress: String? { defaults.string(forKey: "GDPublicAddress") }
 
     /// A fresh folder for what sample runs keep (downloaded updates), so the real ones are never touched.

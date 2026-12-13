@@ -91,20 +91,12 @@ struct WorldMapView: View {
         let monitor = monitor, settings = settings
         return PlacesMapController.Actions(
             choose: { key, extending in monitor.clickMapPlace(key, extending: extending) },
-            setLocation: { coordinate in WorldMapView.setLocation(coordinate, in: settings) },
-            useRegion: settings.myLocation != nil || settings.helper.usesLocationServices ? { settings.myLocation = nil } : nil,
             setStyle: { settings.mapStyle = $0 })
-    }
-
-    /// Set My Location Here: kept to a hundredth of a degree (about a kilometre), as longitude and latitude.
-    static func setLocation(_ coordinate: CLLocationCoordinate2D, in settings: AppSettings) {
-        settings.myLocation = [(coordinate.longitude * 100).rounded() / 100, (coordinate.latitude * 100).rounded() / 100]
     }
 
     /// Where this Mac's place comes from, for the pointer's label.
     private var homeText: String {
         if settings.helper.usesLocationServices, case .located = settings.servicesLocation { return "Where Location Services says this Mac is" }
-        if settings.myLocation != nil { return "The place you chose" }
         if let place = settings.publicPlace.place { return "In \(place.title) (from its public address)" }
         return Locale.current.region.map { "Your region’s country, \(Countries.name($0.identifier))" } ?? "Your region’s country"
     }

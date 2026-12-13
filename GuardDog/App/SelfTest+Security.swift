@@ -108,7 +108,7 @@ extension SelfTest {
         let shown = await waitFor(3) {
             let texts = heardTexts(in: pane)
             let says = { (text: String) in texts.contains { $0.contains(text) } }
-            return says(SecuritySettingsPane.commandLineToggle) && says(SecuritySettingsPane.commandLineFooter) && !says("Allow the guarddog command")
+            return says(SecuritySettingsPane.commandLineToggle) && !says("Allow the guarddog command")
                 && says(SecuritySettingsPane.installIntro) == !SecuritySettingsPane.isInstalled
         }
         check("Settings ▸ Security lets the guarddog command make changes without asking, says it asks otherwise, and offers the install line "

@@ -128,10 +128,9 @@ extension ToolCommands {
             discussion: "Give each setting’s key and its value, as “guarddog settings” shows it: on or off, a number, one of the words "
                 + "the setting takes, or JSON for a list or a structure. Several settings can be changed at once. A value a setting "
                 + "can’t take is refused, saying what it takes, and nothing changes.\n\n"
-                + "Some take more: a profile by its name; a time for filterSwitch (15m, or off until 2026-12-09 18:00); a country or "
-                + "a place for monitor.myLocation; a keyboard shortcut such as ⌃⌥G or control-option-g; the panel’s widgets as a "
-                + "list (denied, blocked, trafficRing wide); none to empty a list or a choice. Choosing monitor.myLocation turns "
-                + "Location Services off for the map, as the Settings window does.",
+                + "Some take more: a profile by its name; a time for filterSwitch (15m, or off until 2026-12-09 18:00); a keyboard "
+                + "shortcut such as ⌃⌥G or control-option-g; the panel’s widgets as a list (denied, blocked, trafficRing wide); "
+                + "none to empty a list or a choice.",
             usage: "<key> <value> [<key> <value>…]",
             arguments: [.required("key", "The setting’s key: mode, dns.isOn, menuBar.iconStyle"),
                         .variadic("value", "Its value; then more keys and values, to change several")],
@@ -139,7 +138,6 @@ extension ToolCommands {
                        CommandExample("guarddog settings set menuBar.iconStyle glyphAndChart menuBar.iconInColor on",
                                       "The shield with a chart of the traffic, in color"),
                        CommandExample("guarddog settings set menuBar.panelHotKey control-option-g", "Open the panel with ⌃⌥G in every app"),
-                       CommandExample("guarddog settings set monitor.myLocation Switzerland", "Start the map’s lines in Switzerland"),
                        CommandExample("guarddog settings set autoAnswer \"deny after 2m\" --dry-run",
                                       "See what answering alerts by themselves would change")],
             changes: true,
@@ -336,15 +334,10 @@ struct SettingsChange {
         if alone { namedAlone.insert(item.key) }
     }
 
-    /// Does what GuardDog's own windows do with a change: choosing the mode marks it chosen, and choosing where the map's
-    /// lines start turns Location Services off for the map.
+    /// Does what GuardDog's own windows do with a change: choosing the mode marks it chosen.
     private mutating func finish() {
         if after.filter.mode != before.filter.mode, !named.contains(where: { $0.key == "hasChosenMode" }) {
             after.filter.hasChosenMode = true
-        }
-        let choosesPlace = after.app.myLocation != before.app.myLocation || (verb == .set && named.contains { $0.key == "monitor.myLocation" })
-        if choosesPlace, after.personalProblem == nil, !named.contains(where: { $0.key == "monitor.usesLocationServices" }) {
-            after.helper.usesLocationServices = false
         }
     }
 
@@ -480,10 +473,6 @@ struct SettingsChange {
         }
         if before.filter.security.allowsCommandLine, !after.filter.security.allowsCommandLine {
             notes.append("guarddog asks for an administrator before each change again, as it starts.")
-        }
-        if changed.contains(where: { $0.key == "monitor.usesLocationServices" }), before.helper.usesLocationServices,
-           !after.helper.usesLocationServices, !named.contains(where: { $0.key == "monitor.usesLocationServices" }) {
-            notes.append("Location Services no longer places this Mac on the map, so the lines start at the place chosen.")
         }
         return notes
     }

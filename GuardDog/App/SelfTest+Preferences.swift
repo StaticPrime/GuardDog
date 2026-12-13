@@ -45,11 +45,10 @@ extension SelfTest {
         withDefaults { shared, own in
             own.set("bits", forKey: "MonitorRateUnit")
             own.set(false, forKey: "MonitorShowsLocalNetwork")
-            own.set([8.54, 47.37], forKey: "MonitorMyLocation")
             own.set(false, forKey: AppPreferences.automaticUpdatesKey)
             let settings = AppSettings(defaults: own, sharedDefaults: shared)
             check("the choices an earlier GuardDog kept in its own defaults are read over",
-                  settings.rateUnit == .bits && !settings.showsLocalNetwork && settings.myLocation == [8.54, 47.37] && !settings.automaticUpdates)
+                  settings.rateUnit == .bits && !settings.showsLocalNetwork && !settings.automaticUpdates)
             own.set("bytes", forKey: "MonitorRateUnit")
             own.set(true, forKey: AppPreferences.automaticUpdatesKey)
             let next = AppSettings(defaults: own, sharedDefaults: shared)

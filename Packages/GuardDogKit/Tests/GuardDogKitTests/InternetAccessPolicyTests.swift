@@ -113,15 +113,15 @@ struct InternetAccessPolicyTests {
         #expect(!ProcessNotes.isMacOSUpdater(F.safari))
     }
 
-    @Test("alert choices and the GUI-scripting setting keep their defaults when read from an older version")
+    @Test("alert choices and the security settings keep their defaults when read from an older version")
     func settingsDefaults() throws {
         let decoded = try JSONDecoder().decode(FilterSettings.self, from: Data("{}".utf8))
         #expect(!decoded.alertPreselectsPort && decoded.alertPreselectsActiveProfile)
-        #expect(!decoded.security.allowsGUIScripting && !decoded.security.locksGlobalRules)
+        #expect(!decoded.security.verifiesServerNames && !decoded.security.locksGlobalRules)
         #expect(decoded.advanced == AdvancedSettings())
         var changed = FilterSettings()
         changed.alertPreselectsPort = true
-        changed.security.allowsGUIScripting = true
+        changed.security.verifiesServerNames = true
         changed.advanced.extraLocalNetworks = ["10.200.0.0/16"]
         #expect(try JSONDecoder().decode(FilterSettings.self, from: JSONEncoder().encode(changed)) == changed)
         #expect(AlertLifetime.oneMinute.duration == 60 && AlertLifetime.oneMinute.title(appName: "Safari") == "For 1 Minute")

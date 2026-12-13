@@ -24,10 +24,6 @@ final class PlacesMapController: NSObject, MKMapViewDelegate {
     struct Actions {
         /// A place clicked (nil: the empty map), and whether ⌘ or ⇧ was held.
         var choose: (String?, Bool) -> Void = { _, _ in }
-        /// Set My Location Here.
-        var setLocation: (CLLocationCoordinate2D) -> Void = { _ in }
-        /// Find My Location Automatically (by this Mac's public address), when there's something else to go back from.
-        var useRegion: (() -> Void)?
         /// A map style chosen.
         var setStyle: (MonitorMapStyle) -> Void = { _ in }
     }
@@ -611,20 +607,10 @@ final class PlacesMapController: NSObject, MKMapViewDelegate {
         }
     }
 
-    /// The right-click menu at a point of the map view: Set My Location Here (rounded to a hundredth of a degree, about
-    /// a kilometre), Find My Location Automatically, and the map's style.
+    /// The right-click menu at a point of the map view: the map's style. Where this Mac is is always found by itself.
     func menu(at point: CGPoint) -> NSMenu {
-        let coordinate = mapView.convert(point, toCoordinateFrom: mapView)
         let menu = NSMenu()
         menu.autoenablesItems = false
-        menu.addItem(closureMenuItem("Set My Location Here") { [weak self] in
-            guard CLLocationCoordinate2DIsValid(coordinate) else { return }
-            self?.actions.setLocation(coordinate)
-        })
-        let region = closureMenuItem("Find My Location Automatically") { [weak self] in self?.actions.useRegion?() }
-        region.isEnabled = actions.useRegion != nil
-        menu.addItem(region)
-        menu.addItem(.separator())
         let styles = NSMenuItem(title: "Map Style", action: nil, keyEquivalent: "")
         let submenu = NSMenu(title: "Map Style")
         for style in MonitorMapStyle.allCases {

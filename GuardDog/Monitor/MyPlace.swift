@@ -76,9 +76,8 @@ final class MyPlace {
         update()
     }
 
-    /// Wanted while no place is chosen and Location Services doesn't place the Mac.
+    /// Wanted while Location Services doesn't place the Mac.
     private var isWanted: Bool {
-        guard settings.myLocation == nil else { return false }
         if settings.helper.usesLocationServices, case .located = settings.servicesLocation { return false }
         return true
     }

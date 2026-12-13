@@ -29,8 +29,8 @@ enum KeyboardShortcutsSheet {
             ("Import rules", "⇧⌘I"), ("Export rules", "⇧⌘E"),
         ]),
         ("Connection Alerts", [
-            ("Allow", "Return"), ("Deny", "Esc or ⌘."), ("Allow or deny once", "⇧Return or ⇧Esc"),
-            ("Allow or deny for ever", "⌥Return or ⌥Esc"), ("Widen or narrow the connections it covers", "↑ / ↓"),
+            ("Deny", "⌘."), ("Allow or deny once", "⇧-click"),
+            ("Allow or deny for ever", "⌥-click"), ("Widen or narrow the connections it covers", "↑ / ↓"),
             ("Any server, the domain, the narrowest choice", "A, N, S"), ("A shorter or a longer time", "← / →"),
             ("Once, until quit, until logout, until restart", "O, Q, L, R"), ("1 minute, 5 minutes, an hour, 24 hours", "0, 5, H, T"),
             ("Forever", "1 or F"), ("In the profile that’s on, or in every profile", "P"),

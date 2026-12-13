@@ -15,7 +15,7 @@ struct ToolSettingsTableTests {
         helper.panelHotKey = HotKey(keyCode: 0x05, modifiers: [.control, .option], key: "G")
         helper.monitorHotKey = HotKey(keyCode: 0x60, modifiers: [], key: "F5")
         var app = AppPreferences()
-        app.myLocation = [8.54, 47.37]
+        app.mapStyle = .satellite
         let filterKeys = SettingsKeys.entries(of: FilterSettings()) + SettingsKeys.entries(of: filter)
         let helperKeys = SettingsKeys.entries(of: HelperPreferences(), whole: SettingsTable.whole(.helper))
             + SettingsKeys.entries(of: helper, whole: SettingsTable.whole(.helper))
@@ -83,7 +83,7 @@ struct ToolSettingsTableTests {
         guard case let .item(mode) = try SettingsLookup.target("MODE") else { Issue.record("mode"); return }
         #expect(mode.key == "mode")
         guard case let .group(_, alerts) = try SettingsLookup.target("alerts") else { Issue.record("alerts"); return }
-        #expect(alerts.map(\.key).contains("defaultLifetime") && alerts.map(\.key).contains("alerts.confirmsWithReturnAndEscape"))
+        #expect(alerts.map(\.key).contains("defaultLifetime") && alerts.map(\.key).contains("alerts.skipsAlertsInFullScreen"))
         guard case let .group(_, dns) = try SettingsLookup.target("dns") else { Issue.record("dns"); return }
         #expect(dns.allSatisfy { $0.key.hasPrefix("dns.") })
         guard case let .group(_, menuBar) = try SettingsLookup.target("menuBar") else { Issue.record("menuBar"); return }
@@ -139,7 +139,7 @@ struct ToolSettingsCommandTests {
         #expect(!lines.contains { $0.hasPrefix("  autoAnswer.after") })
         #expect(lines.contains { $0.hasPrefix("  menuBar.iconStyle ") && $0.contains(" glyph ") })
         #expect(lines.contains { $0.hasPrefix("  general.automaticUpdates ") && $0.contains(" on ") })
-        #expect(lines.contains { $0.hasPrefix("  monitor.myLocation ") && $0.contains(" automatic ") })
+        #expect(!lines.contains { $0.hasPrefix("  monitor.myLocation ") })
         let headings = lines.filter { !$0.isEmpty && !$0.hasPrefix(" ") }
         #expect(headings == SettingsPane.allCases.map(\.title))
 
@@ -414,29 +414,17 @@ struct ToolSettingsCommandTests {
         #expect((json.first?["value"] as? [String: Any])?["keyCode"] as? Int == 0x61)
     }
 
-    @Test("where the map's lines start: a country or a place, which turns Location Services off as the Settings window does")
-    func myLocation() async throws {
+    @Test("where the map's lines start is always found by itself: there's no place to choose, and Location Services turned off forgets its place")
+    func mapLocation() async throws {
         let sample = SampleChannel(now: ToolHarness.now)
         let preferences = MemoryPreferences()
+        #expect(await ToolHarness.run("settings set monitor.myLocation Switzerland", sample: sample, preferences: preferences).status == 2)
         _ = await ToolHarness.run("settings set monitor.usesLocationServices on", sample: sample, preferences: preferences)
         preferences.set(try JSONEncoder().encode([8.5, 47.4]), forKey: LocationServicesPlace.key)
-        let run = await ToolHarness.run("settings set monitor.myLocation Switzerland", sample: sample, preferences: preferences)
-        #expect(run.status == 0)
-        #expect(run.output.contains("monitor.myLocation") && run.output.contains("automatic → Switzerland"))
-        #expect(run.output.contains("monitor.usesLocationServices") && run.output.contains("on → off"))
-        #expect(run.error.contains("Location Services no longer places this Mac on the map"))
-        #expect(Self.storedApp(preferences)["myLocation"] as? [Double] == [7.46, 46.72])
-        #expect(!Self.helper(preferences).usesLocationServices)
+        let off = await ToolHarness.run("settings set monitor.usesLocationServices off", sample: sample, preferences: preferences)
+        #expect(off.status == 0 && !Self.helper(preferences).usesLocationServices)
         #expect(preferences.data(forKey: LocationServicesPlace.key) == nil)
         #expect(preferences.announcements.contains(LocationServicesPlace.changedNotification.rawValue))
-
-        _ = await ToolHarness.run("settings set monitor.myLocation \"47.37°N, 122.5°W\"", sample: sample, preferences: preferences)
-        #expect(Self.storedApp(preferences)["myLocation"] as? [Double] == [-122.5, 47.37])
-        #expect(await ToolHarness.run("settings get monitor.myLocation", sample: sample, preferences: preferences).output
-            .hasPrefix("monitor.myLocation = 47.37°N, 122.50°W\n"))
-        _ = await ToolHarness.run("settings set monitor.myLocation automatic", sample: sample, preferences: preferences)
-        #expect(Self.storedApp(preferences)["myLocation"] is NSNull)
-        #expect(await ToolHarness.run("settings set monitor.myLocation Atlantis", sample: sample, preferences: preferences).status == 2)
     }
 
     @Test("reset puts settings back, a pane's or every one (asking first), leaving the few that would lock people out")
@@ -467,7 +455,7 @@ struct ToolSettingsCommandTests {
         #expect(sample.settings.hasChosenMode)
         #expect(Self.helper(preferences) == HelperPreferences())
         // Written as they start, so what an earlier GuardDog kept elsewhere doesn't come back.
-        #expect(Self.storedApp(preferences).keys.sorted() == ["mapStyle", "meterStyle", "myLocation", "rateUnit", "showsLocalNetwork"])
+        #expect(Self.storedApp(preferences).keys.sorted() == ["mapStyle", "meterStyle", "rateUnit", "showsLocalNetwork"])
         #expect(preferences.bool(forKey: AppPreferences.automaticUpdatesKey) == true)
         let changed = await ToolHarness.run("settings --changed --json", sample: sample, preferences: preferences)
         let json = try #require(try changed.json() as? [[String: Any]])
@@ -547,7 +535,7 @@ struct ToolSettingsPreferencesTests {
             // guarddog set the map style before GuardDog opened again.
             shared.set(Data(#"{"mapStyle":"satellite"}"#.utf8), forKey: AppPreferences.key)
             let read = AppPreferences.load(from: shared, earlier: own)
-            #expect(read.meterStyle == .total && !read.showsLocalNetwork && read.myLocation == [8.54, 47.37])
+            #expect(read.meterStyle == .total && !read.showsLocalNetwork)
             #expect(read.mapStyle == .satellite && read.rateUnit == .bytes)
             // Kept whole: read once, never again.
             own.set("bits", forKey: "MonitorRateUnit")
@@ -559,13 +547,11 @@ struct ToolSettingsPreferencesTests {
         }
     }
 
-    @Test("Automatic is kept as null, so it's never taken for a choice not made yet; a place that isn't one is left out")
+    @Test("what can't be read takes its default; a place an earlier version had chosen for the map is left unread")
     func coding() throws {
-        let data = try JSONEncoder().encode(AppPreferences())
-        let json = try #require(try JSONSerialization.jsonObject(with: data) as? [String: Any])
-        #expect(json["myLocation"] is NSNull)
-        let odd = try JSONDecoder().decode(AppPreferences.self, from: Data(#"{"myLocation":[400,10],"meterStyle":"sideways","rateUnit":"bits"}"#.utf8))
-        #expect(odd.myLocation == nil && odd.meterStyle == .rate && odd.rateUnit == .bits)
+        let odd = try JSONDecoder().decode(AppPreferences.self, from: Data(#"{"myLocation":[8.54,47.37],"meterStyle":"sideways","rateUnit":"bits"}"#.utf8))
+        let json = try #require(try JSONSerialization.jsonObject(with: JSONEncoder().encode(odd)) as? [String: Any])
+        #expect(json["myLocation"] == nil && odd.meterStyle == .rate && odd.rateUnit == .bits)
         // Whether GuardDog Helper opened at login, kept by an earlier version, is left unread, and isn't written again.
         let earlier = try JSONDecoder().decode(AppPreferences.self, from: Data(#"{"helperAtLogin":false,"rateUnit":"bits"}"#.utf8))
         let rewritten = try #require(try JSONSerialization.jsonObject(with: JSONEncoder().encode(earlier)) as? [String: Any])

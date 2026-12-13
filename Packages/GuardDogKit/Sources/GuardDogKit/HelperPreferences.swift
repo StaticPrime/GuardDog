@@ -76,8 +76,6 @@ public struct HelperPreferences: Codable, Equatable, Sendable {
     public var soundVolume = 0.7
     /// The sound a connection alert plays as it appears (`RuleSound.id`); nil for none.
     public var alertSound: String?
-    /// Return allows and Esc denies; otherwise alerts are answered only by clicking (or ⌘.).
-    public var confirmsWithReturnAndEscape = true
     /// While an app is full screen (a film, a presentation, a game), alerts don't appear: the fallback decides, and the
     /// connection is listed for review.
     public var skipsAlertsInFullScreen = false
@@ -115,8 +113,6 @@ public struct HelperPreferences: Codable, Equatable, Sendable {
         showsRuleNotifications = (try? values.decodeIfPresent(Bool.self, forKey: .showsRuleNotifications)) ?? defaults.showsRuleNotifications
         soundVolume = (try? values.decodeIfPresent(Double.self, forKey: .soundVolume)) ?? defaults.soundVolume
         alertSound = (try? values.decodeIfPresent(String.self, forKey: .alertSound)) ?? defaults.alertSound
-        confirmsWithReturnAndEscape = (try? values.decodeIfPresent(Bool.self, forKey: .confirmsWithReturnAndEscape))
-            ?? defaults.confirmsWithReturnAndEscape
         skipsAlertsInFullScreen = (try? values.decodeIfPresent(Bool.self, forKey: .skipsAlertsInFullScreen)) ?? defaults.skipsAlertsInFullScreen
         silencedDenyWarnings = (try? values.decodeIfPresent([String].self, forKey: .silencedDenyWarnings)) ?? defaults.silencedDenyWarnings
         iconInColor = (try? values.decodeIfPresent(Bool.self, forKey: .iconInColor)) ?? defaults.iconInColor

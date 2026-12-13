@@ -68,10 +68,6 @@ struct NotificationSettings: View {
                 Toggle("Blocklists and groups updated", isOn: $settings.helper.notifiesUpdates)
             } header: {
                 Text("Notifications")
-            } footer: {
-                Text("GuardDog tells you at most once a minute about each app. A “Show Notification” rule tells you about the connections it covers; “Decided silently” are the connections a silent mode allowed or denied without asking, which wait for you under To Review. Profile switches are the ones a network makes as the Mac joins it. The first time, macOS asks whether GuardDog may send notifications.")
-                    .font(.gd(11.5))
-                    .foregroundStyle(.secondary)
             }
             if !app.helper.isRunning {
                 Section {

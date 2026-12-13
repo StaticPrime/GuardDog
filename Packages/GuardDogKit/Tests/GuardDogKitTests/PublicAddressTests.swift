@@ -125,23 +125,17 @@ struct PublicAddressTests {
         #expect(try JSONDecoder().decode(PublicPlace.self, from: data) == found)
     }
 
-    @Test("the lines start at Location Services' place, else the place chosen, else the public address's, else the region's country: catches the public address overriding a place chosen")
+    @Test("the lines start at Location Services' place, else the public address's, else the region's country")
     func homePrecedence() throws {
         let services = CoarseLocation(longitude: 2.35, latitude: 48.86)
         let publicPlace = PublicPlace(latitude: 47.3769, longitude: 8.5417, city: "Zurich", country: "CH")
-        let chosen = [151.21, -33.87]
-        #expect(MapHome.resolve(locationServices: services, chosen: chosen, publicPlace: publicPlace, region: "US")
+        #expect(MapHome.resolve(locationServices: services, publicPlace: publicPlace, region: "US")
             == MapHome(longitude: 2.4, latitude: 48.9, source: .locationServices))
-        #expect(MapHome.resolve(locationServices: nil, chosen: chosen, publicPlace: publicPlace, region: "US")
-            == MapHome(longitude: 151.21, latitude: -33.87, source: .chosen))
-        #expect(MapHome.resolve(locationServices: nil, chosen: nil, publicPlace: publicPlace, region: "US")
+        #expect(MapHome.resolve(locationServices: nil, publicPlace: publicPlace, region: "US")
             == MapHome(longitude: 8.5417, latitude: 47.3769, source: .publicAddress))
-        #expect(MapHome.resolve(locationServices: nil, chosen: nil, publicPlace: nil, region: "us")
+        #expect(MapHome.resolve(locationServices: nil, publicPlace: nil, region: "us")
             == MapHome(longitude: -97.48, latitude: 39.54, source: .region))
-        #expect(MapHome.resolve(locationServices: nil, chosen: [1, 2, 3], publicPlace: publicPlace, region: nil)?.source == .publicAddress,
-                "a damaged place chosen is passed over")
-        #expect(MapHome.resolve(locationServices: nil, chosen: [.nan, 2], publicPlace: nil, region: "CH")?.source == .region)
-        #expect(MapHome.resolve(locationServices: nil, chosen: nil, publicPlace: nil, region: "ZZ") == nil)
-        #expect(MapHome.resolve(locationServices: nil, chosen: nil, publicPlace: nil, region: nil) == nil)
+        #expect(MapHome.resolve(locationServices: nil, publicPlace: nil, region: "ZZ") == nil)
+        #expect(MapHome.resolve(locationServices: nil, publicPlace: nil, region: nil) == nil)
     }
 }

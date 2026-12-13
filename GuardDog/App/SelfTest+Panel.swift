@@ -70,24 +70,16 @@ extension SelfTest {
 
     private static func checkServicesLocation(_ app: AppModel) async {
         let settings = app.settings
-        let chosen = settings.myLocation
-        settings.myLocation = nil
         settings.helper.usesLocationServices = true
         guard let zurich = CoarseLocation(longitude: 8.54, latitude: 47.37) else { return }
         ServicesLocation.save(.located(zurich))
         check("where GuardDog Helper says Location Services puts the Mac reaches the app", await waitFor { settings.servicesLocation == .located(zurich) })
         check("…and starts the map’s lines, rounded to a tenth of a degree", settings.mapLocation == [8.5, 47.4], "\(String(describing: settings.mapLocation))")
-        settings.myLocation = [2.35, 48.86]
-        check("choosing a place on the map turns Use Location Services off", !settings.helper.usesLocationServices && settings.mapLocation == [2.35, 48.86])
-        check("…and forgets the place Location Services gave", await waitFor { ServicesLocation.load() == .waiting && settings.servicesLocation == .waiting })
-        settings.helper.usesLocationServices = true
         ServicesLocation.save(.notAllowed)
-        check("while Location Services isn’t allowed, the place chosen still starts the lines",
-              await waitFor { settings.servicesLocation == .notAllowed } && settings.mapLocation == [2.35, 48.86])
+        check("while Location Services isn’t allowed, it doesn’t start the lines",
+              await waitFor { settings.servicesLocation == .notAllowed } && settings.mapHome?.source != .locationServices)
         settings.helper.usesLocationServices = false
         check("turning Use Location Services off forgets what it said", await waitFor { ServicesLocation.load() == .waiting })
-        settings.myLocation = chosen
-        settings.helper.usesLocationServices = false
     }
 
     // MARK: Preferences

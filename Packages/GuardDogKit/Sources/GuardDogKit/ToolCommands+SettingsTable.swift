@@ -79,8 +79,6 @@ public struct SettingsItem: Sendable {
         case volume
         /// One of the sounds, by its name, or none.
         case sound
-        /// automatic, a country, or a place.
-        case location
         /// A keyboard shortcut ("⌃⌥G", "control-option-g", "F5"), or none.
         case hotKey
         /// The panel's widgets in order, each small or wide, or standard.
@@ -172,7 +170,6 @@ public enum SettingsTable {
                 kind: .seconds),
         .filter("autoAnswer.action", .alerts, "How an alert no one answers is answered",
                 choices: [OptionSpec.Choice("allow", "Allow"), OptionSpec.Choice("deny", "Deny")]),
-        .helper("confirmsWithReturnAndEscape", .alerts, "Return allows and Esc denies; off, alerts are answered by clicking (⌘. still denies)"),
         .helper("skipsAlertsInFullScreen", .alerts, "Don’t interrupt full-screen apps: the fallback decides, and lists the connection to review"),
         .helper("silencedDenyWarnings", .alerts, "Apps whose developers’ warnings about denying them are off: none shows them all again",
                 kind: .apps),
@@ -195,8 +192,6 @@ public enum SettingsTable {
         .filter("historyRetention", .monitor, "How long the history of traffic is kept, hour by hour",
                 choices: words(HistoryRetention.self, \.title)),
         .helper("usesLocationServices", .monitor, "The map’s lines start where Location Services says this Mac is, to about a town"),
-        .app("myLocation", .monitor, "Where the map’s lines start: automatic, a country (CH or Switzerland), or a place (47.37°N, 8.54°E)",
-             kind: .location),
         .app("mapStyle", .monitor, "How the map is drawn", choices: words(MonitorMapStyle.self, \.title)),
 
         // Profiles & Networks
@@ -234,7 +229,6 @@ public enum SettingsTable {
         .filter("security.locksSwitching", .security, "Switching the mode, the filter or the profile needs an administrator"),
         .filter("security.locksSettings", .security, "Changing other settings needs an administrator"),
         .filter("security.verifiesServerNames", .security, "A name only a connection’s first bytes give can deny it, never allow it, unless DNS agrees"),
-        .filter("security.allowsGUIScripting", .security, "Alerts take clicks and keys other programs make up (scripts, remote control)"),
         .filter("security.hidesOtherUsers", .security, "Each person sees only their own programs’ connections, and macOS’s"),
         .filter("security.allowsCommandLine", .security, "The guarddog command makes changes without asking; off, each change asks for an "
                 + "administrator (or sudo)"),

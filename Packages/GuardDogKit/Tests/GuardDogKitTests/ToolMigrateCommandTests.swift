@@ -52,12 +52,14 @@ import Testing
     func dryRun() async throws {
         let sample = ToolSystem.sample()
         let rules = ToolSystem.ownRules(sample)
-        let run = await ToolHarness.run("migrate '\(Self.path)' --dry-run", sample: sample, preferences: MemoryPreferences())
+        let preferences = MemoryPreferences()
+        preferences.set(Data(#"{"showsIcon": false}"#.utf8), forKey: HelperPreferences.key)
+        let run = await ToolHarness.run("migrate '\(Self.path)' --dry-run", sample: sample, preferences: preferences)
         #expect(run.status == 0, "\(run.error)")
         #expect(run.output.hasPrefix("\(Self.path), as GuardDog would take it:\n  Adds 9 rules (1 to review)\n"))
         // The sample subscribes to the same rule group already.
         #expect(run.output.contains("\n  Keeps Example Team Rules, which GuardDog has already\n"))
-        #expect(run.output.contains("\n  Sets your own “Return allows and Esc denies in alerts” to Off\n"))
+        #expect(run.output.contains("\n  Sets your own “Show GuardDog in the menu bar” to On\n"))
         #expect(run.output.contains("\nLeft out:\n  Plain Text List: ") && run.output.contains("\n  1 rule that came with the other firewall: "))
         #expect(run.output.hasSuffix("Would bring this in. Nothing changed: this was a dry run.\n"))
         #expect(sample.administratorAsked == 0 && ToolSystem.restores(sample.requests).isEmpty && ToolSystem.ownRules(sample) == rules)
@@ -76,6 +78,7 @@ import Testing
         let preferences = MemoryPreferences()
         // GuardDog's own preferences, with one an earlier GuardDog kept that this one doesn't read: it stays.
         preferences.set(Data(#"{"showsLocalNetwork": false, "keptEarlier": 1}"#.utf8), forKey: AppPreferences.key)
+        preferences.set(Data(#"{"showsIcon": false}"#.utf8), forKey: HelperPreferences.key)
         let run = await ToolHarness.run("migrate '\(Self.path)' --yes", sample: sample, preferences: preferences)
         #expect(run.status == 0, "\(run.error)")
         #expect(run.output.hasPrefix("Imported from \(Self.path):\n  Adds 9 rules (1 to review)\n"))
@@ -86,7 +89,7 @@ import Testing
         #expect(backup.rules.contains { $0.remote == .hosts(["api.example.net"]) && $0.direction == .both && $0.origin == .imported })
         #expect(backup.library.blocklists.contains { $0.name == "Example Ads" } && backup.library.profiles.contains { $0.name == "Travel" })
         let helper = try JSONDecoder().decode(HelperPreferences.self, from: try #require(preferences.data(forKey: HelperPreferences.key)))
-        #expect(!helper.confirmsWithReturnAndEscape)
+        #expect(helper.showsIcon)
         let app = try JSONDecoder().decode([String: JSONValue].self, from: try #require(preferences.data(forKey: AppPreferences.key)))
         #expect(app == ["showsLocalNetwork": .bool(true), "keptEarlier": .number(1)])
         #expect(Set(preferences.announcements) == [HelperPreferences.changedNotification.rawValue, AppPreferences.changedNotification.rawValue])

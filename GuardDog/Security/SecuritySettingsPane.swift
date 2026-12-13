@@ -54,15 +54,6 @@ struct SecuritySettingsPane: View {
                     .foregroundStyle(.secondary)
             }
             Section {
-                Toggle("Allow GUI scripting of alerts", isOn: settings[\.security.allowsGUIScripting])
-            } header: {
-                Text("Connection Alerts")
-            } footer: {
-                Text("Alerts take only your own keyboard, mouse and trackpad, and VoiceOver and Switch Control, so a program can’t click Allow for you. Turn this on if you answer alerts with a script, Voice Control or remote control.")
-                    .font(.gd(11.5))
-                    .foregroundStyle(.secondary)
-            }
-            Section {
                 Toggle("Hide other users’ connections", isOn: settings[\.security.hidesOtherUsers])
             } header: {
                 Text("Other Users")
@@ -97,10 +88,6 @@ struct SecuritySettingsPane: View {
                 }
             } header: {
                 Text("Command Line")
-            } footer: {
-                Text(Self.commandLineFooter)
-                    .font(.gd(11.5))
-                    .foregroundStyle(.secondary)
             }
         }
         .formStyle(.grouped)
@@ -119,7 +106,6 @@ struct SecuritySettingsPane: View {
     /// The Command Line section's switch, its footer, and what's said over the install line (which the self-test looks
     /// for).
     static let commandLineToggle = "Let the guarddog command make changes without asking"
-    static let commandLineFooter = "The guarddog command is installed with GuardDog at /usr/local/bin/guarddog. Anyone can use it to look, and it asks for an administrator’s password before it changes anything, unless this is on. guarddog help lists its commands."
     static let installIntro = "/usr/local/bin/guarddog doesn’t lead to this copy of GuardDog. To put it in place, run this once in Terminal:"
 
     /// Where the command is, inside GuardDog.
