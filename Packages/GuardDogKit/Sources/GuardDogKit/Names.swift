@@ -83,21 +83,6 @@ public struct DNSMessage: Sendable, Equatable {
         }
     }
 
-    /// The messages in DNS over TCP, each after its two-byte length; the last one may be cut short and is left out.
-    public static func messages(inStream data: Data) -> [DNSMessage] {
-        let bytes = [UInt8](data)
-        var offset = 0
-        var found: [DNSMessage] = []
-        while offset + 2 <= bytes.count {
-            let length = Int(bytes[offset]) << 8 | Int(bytes[offset + 1])
-            offset += 2
-            guard length > 0, offset + length <= bytes.count else { break }
-            if let message = DNSMessage(Data(bytes[offset..<offset + length])) { found.append(message) }
-            offset += length
-        }
-        return found
-    }
-
     /// Reads names (with their compression pointers) and numbers from a message.
     private struct Reader {
         let bytes: [UInt8]
@@ -235,6 +220,85 @@ public enum FirstBytes {
             return FlowFacts.cleanHostname(host)
         }
         return nil
+    }
+}
+
+/// One of macOS's resolver's lookups, as the filter sees it go by: the queries the resolver sends, and what comes back.
+/// An answer counts only when it answers a query sent on the same connection, by its ID and question, and only the
+/// first time, as the resolver itself takes it. Over TCP each message is read whole, in order, from where the last one
+/// ended, however the bytes are handed over. So no one can name an address by sending an answer nobody asked for, or by
+/// hiding one inside another answer's record data.
+public struct ResolverLookup: Sendable {
+    /// The most queries waiting for an answer on one connection: the oldest are forgotten beyond it.
+    public static let waitingLimit = 256
+
+    private struct Query: Hashable, Sendable {
+        var id: UInt16
+        var questions: [String]
+    }
+
+    /// One way of a TCP connection: what's been read of it so far, and the message being put together.
+    private struct Stream: Sendable {
+        var read = 0
+        var unframer = DNSFraming.Unframer()
+    }
+
+    private let isStream: Bool
+    private var outbound = Stream()
+    private var inbound = Stream()
+    private var waiting: Set<Query> = []
+    private var waitingOrder: [Query] = []
+    /// Whether what goes by can still be read as DNS: once it can't (a gap in a stream, or bytes that aren't DNS),
+    /// nothing more is learned from it.
+    public private(set) var isReadable = true
+
+    /// `isStream`: DNS over TCP, each message after its length in two bytes; otherwise each datagram is one message.
+    public init(isStream: Bool) {
+        self.isStream = isStream
+    }
+
+    /// The resolver sent these bytes, which start `offset` bytes into what it sent.
+    public mutating func sent(_ data: Data, at offset: Int) {
+        guard isReadable, let messages = isStream ? Self.messages(in: data, at: offset, stream: &outbound) : Self.datagram(data) else {
+            isReadable = false
+            return
+        }
+        for message in messages where !message.isResponse {
+            let query = Query(id: message.id, questions: message.questions)
+            guard waiting.insert(query).inserted else { continue }
+            waitingOrder.append(query)
+            if waitingOrder.count > Self.waitingLimit { waiting.remove(waitingOrder.removeFirst()) }
+        }
+    }
+
+    /// The resolver received these bytes, which start `offset` bytes into what it received: the answers among them to
+    /// queries it sent and hasn't had answered.
+    public mutating func received(_ data: Data, at offset: Int) -> [DNSMessage] {
+        guard isReadable, let messages = isStream ? Self.messages(in: data, at: offset, stream: &inbound) : Self.datagram(data) else {
+            isReadable = false
+            return []
+        }
+        return messages.filter { message in
+            guard message.isResponse, waiting.remove(Query(id: message.id, questions: message.questions)) != nil else { return false }
+            waitingOrder.removeAll { $0.id == message.id && $0.questions == message.questions }
+            return true
+        }
+    }
+
+    /// The message a datagram is, if it is one.
+    private static func datagram(_ data: Data) -> [DNSMessage]? {
+        DNSMessage(data).map { [$0] } ?? []
+    }
+
+    /// The messages a stream's bytes complete; nil when they can't be DNS. Bytes already read are skipped, and bytes
+    /// that start past what was read leave a gap that can't be followed.
+    private static func messages(in data: Data, at offset: Int, stream: inout Stream) -> [DNSMessage]? {
+        let end = offset + data.count
+        guard offset >= 0, offset <= stream.read else { return nil }
+        guard end > stream.read else { return [] }
+        let fresh = Data(data.suffix(end - stream.read))
+        stream.read = end
+        return stream.unframer.take(fresh)?.compactMap { DNSMessage($0) }
     }
 }
 

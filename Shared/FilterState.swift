@@ -259,8 +259,13 @@ final class FilterState {
     /// Sends a request. When Settings ▸ Security locks what it changes, asks an administrator, then sends it again.
     private func send(_ request: FilterRequest) async throws -> FilterResponse {
         guard let link else { throw FilterLinkError.notConnected }
-        let byID = settings.security.locksGlobalRules ? Dictionary(rules.map { ($0.id, $0) }, uniquingKeysWith: { first, _ in first }) : [:]
-        let kinds = AdminLock.kinds(of: request, current: settings, by: getuid()) { byID[$0] }
+        // As the filter tells what it changes (`FilterClientSession.admit`).
+        let global = settings.security.locksGlobalRules
+        let rulesByID = global ? Self.byID(rules) : [:], alertsByID = global ? Self.byID(alerts) : [:]
+        let endedByID = global ? Self.byID(ended) : [:]
+        let networksByID = settings.security.locksSwitching ? Self.byID(library.networks) : [:]
+        let kinds = AdminLock.kinds(of: request, current: settings, by: getuid(), rule: { rulesByID[$0] }, network: { networksByID[$0] },
+                                    alert: { alertsByID[$0] }, ended: { endedByID[$0] })
         var response = try await link.send(request)
         if case let .locked(prompt) = response {
             try await unlock(prompt: prompt)
@@ -272,6 +277,10 @@ final class FilterState {
             unlockedUntil = max(until, Date().addingTimeInterval(AdminLock.unlockedFor))
         }
         return response
+    }
+
+    private static func byID<Value: Identifiable>(_ values: [Value]) -> [Value.ID: Value] {
+        Dictionary(values.map { ($0.id, $0) }, uniquingKeysWith: { first, _ in first })
     }
 
     /// Asks an administrator and tells the filter: for a few minutes, locked changes from here go through without

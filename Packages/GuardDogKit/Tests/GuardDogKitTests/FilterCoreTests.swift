@@ -422,6 +422,40 @@ struct FilterCoreTests {
         let core = core(reviewRules, mode: .allowSilently)
         #expect(core.decide(F.flow(), presenter: .helper) == .allow(FlowVerdict(.allowed, .silentMode)))
         #expect(core.currentRules.count == FilterCore.reviewRuleLimit)
+
+        // Alerts decided without an answer (here by the auto-answer) stop at it too.
+        let asking = self.core(reviewRules, mode: .ask)
+        var settings = asking.currentSettings
+        settings.autoAnswer = AutoAnswer(after: 30, action: .deny)
+        asking.setSettings(settings)
+        _ = asking.decide(F.flow(host: "flood.example"), presenter: .helper)
+        clock.advance(30)
+        asking.tick()
+        #expect(asking.currentAlerts.isEmpty)
+        #expect(asking.currentRules.count == FilterCore.reviewRuleLimit)
+        #expect(asking.drain().resolutions.first?.verdict == FlowVerdict(.denied, .autoAnswered))
+    }
+
+    @Test("alerts waiting stop at a limit, so a flood of connections can't grow them forever; beyond it, the fallback decides")
+    func alertLimit() {
+        let core = core(fallback: .deny)
+        for port in 1...UInt16(FilterCore.alertLimit) {
+            guard case .pause = core.decide(F.flow(port: port), presenter: .helper) else {
+                Issue.record("connection \(port) wasn't held")
+                return
+            }
+        }
+        #expect(core.currentAlerts.count == FilterCore.alertLimit)
+        guard case let .deny(verdict) = core.decide(F.flow(port: 9_999), presenter: .helper) else {
+            Issue.record("a connection past the limit was held")
+            return
+        }
+        #expect(verdict.reason == .fallback)
+        guard case .pause(_, isNew: false) = core.decide(F.flow(address: "192.0.2.11", port: 1), presenter: .helper) else {
+            Issue.record("a connection like one waiting didn't join its alert")
+            return
+        }
+        #expect(core.currentAlerts.count == FilterCore.alertLimit)
     }
 
     @Test("the filter stopping lets every held connection go by the fallback")

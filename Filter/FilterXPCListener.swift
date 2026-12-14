@@ -162,9 +162,10 @@ final class FilterClientSession: NSObject, FilterServiceXPC, @unchecked Sendable
             log.info("History deleted for \(scope.isEverything ? "everything" : "\(scope.apps.count) apps and \(scope.hosts.count) hosts", privacy: .public)")
             reply(XPCCodec.encode(FilterService.shared.forgetHistory(scope)))
         case let .answer(answer):
-            // An alert for someone else's connection, hidden from this client, is answered as one that isn't there.
+            // An alert for someone else's connection, hidden from this client, is answered as one that isn't there. A
+            // rule until logout lasts for the login session of the user macOS says the client runs as.
             change(reply, "An alert was answered: \(answer.action.rawValue), \(answer.lifetime.rawValue)") {
-                try core.answer(answer, userID: hello.userID, hidingOthersFrom: viewer)
+                try core.answer(answer, userID: userID, hidingOthersFrom: viewer)
             }
         case let .passAlert(id):
             change(reply, "An alert was passed to the fallback") { core.passAlert(id, hidingOthersFrom: viewer) }
@@ -276,11 +277,17 @@ final class FilterClientSession: NSObject, FilterServiceXPC, @unchecked Sendable
             reply(XPCCodec.encode(FilterResponse.failure(WidgetAccess.refusal)))
             return false
         }
-        // Whose rules a change is about matters only while rules for everyone are locked.
-        let rules = settings.security.locksGlobalRules
-            ? Dictionary(core.currentRules.map { ($0.id, $0) }, uniquingKeysWith: { first, _ in first }) : [:]
-        let kinds = AdminLock.kinds(of: request, current: settings, by: userID) { rules[$0] }
-        guard AdminLock.needsAdministrator(request, kinds: kinds, role: hello.role, userID: userID, security: settings.security) else { return true }
+        // Whose rules a change is about (rules, alerts answered, ended rules brought back) matters only while rules for
+        // everyone are locked; what a network's change does, only while switching is.
+        let global = settings.security.locksGlobalRules
+        let rules = global ? Dictionary(core.currentRules.map { ($0.id, $0) }, uniquingKeysWith: { first, _ in first }) : [:]
+        let alerts = global ? Dictionary(core.currentAlerts.map { ($0.id, $0) }, uniquingKeysWith: { first, _ in first }) : [:]
+        let ended = global ? Dictionary(core.currentEnded.map { ($0.id, $0) }, uniquingKeysWith: { first, _ in first }) : [:]
+        let networks = settings.security.locksSwitching
+            ? Dictionary(core.currentLibrary.networks.map { ($0.id, $0) }, uniquingKeysWith: { first, _ in first }) : [:]
+        let kinds = AdminLock.kinds(of: request, current: settings, by: userID, rule: { rules[$0] }, network: { networks[$0] },
+                                    alert: { alerts[$0] }, ended: { ended[$0] })
+        guard AdminLock.needsAdministrator(request, kinds: kinds, role: hello.role, userID: userID, settings: settings) else { return true }
         guard isAdministrator else {
             let what = kinds.isEmpty ? "a change" : kinds.map(\.rawValue).sorted().joined(separator: ", ")
             log.info("A change from the \(hello.role.rawValue, privacy: .public) (\(what, privacy: .public)) waits for an administrator")

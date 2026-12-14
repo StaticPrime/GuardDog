@@ -62,8 +62,8 @@ final class FilterService: @unchecked Sendable {
     private var heldFromData: Set<UUID> = []
     /// Connections waiting for their first bytes, to be named by them before they're decided.
     private var peeking: [UUID: FlowFacts] = [:]
-    /// The resolver's lookups, whose answers are read for names.
-    private var lookups: Set<UUID> = []
+    /// The resolver's lookups, whose answers to the queries they sent are read for names.
+    private var lookups: [UUID: ResolverLookup] = [:]
     /// The connections let through (or waiting for an answer) that are still open: looked at again whenever the rules
     /// change, and cut off when they now deny them.
     private var letThrough: [UUID: OpenFlow] = [:]
@@ -276,6 +276,21 @@ final class FilterService: @unchecked Sendable {
     /// Puts a backup in place, when an administrator allowed it.
     func restore(_ backup: FilterBackup, authorization: Data) -> FilterResponse {
         guard AdminCheck.verify(authorization) else { return .failure(BackupError.needsAdministrator.localizedDescription) }
+        return put(backup)
+    }
+
+    /// Puts one of the filter's own backups in place, when an administrator allowed it: asked before the file is read.
+    func restoreAutomatic(_ name: String, authorization: Data) -> FilterResponse {
+        guard AdminCheck.verify(authorization) else { return .failure(BackupError.needsAdministrator.localizedDescription) }
+        do {
+            return put(try backups.read(name))
+        } catch {
+            return .failure(error.localizedDescription)
+        }
+    }
+
+    /// Puts a backup an administrator allowed in place, keeping what was there first.
+    private func put(_ backup: FilterBackup) -> FilterResponse {
         if !lock.withLock({ isErased }) {
             do {
                 try backups.writeBeforeRestore(self.backup())
@@ -287,14 +302,6 @@ final class FilterService: @unchecked Sendable {
         rulesLog.info("A backup from \(backup.created, privacy: .public) was restored")
         decisionsChanged()
         return .ok
-    }
-
-    func restoreAutomatic(_ name: String, authorization: Data) -> FilterResponse {
-        do {
-            return restore(try backups.read(name), authorization: authorization)
-        } catch {
-            return .failure(error.localizedDescription)
-        }
     }
 
     /// Once a day, a backup of its own; the last seven are kept.
@@ -455,7 +462,7 @@ final class FilterService: @unchecked Sendable {
         lock.withLock {
             recorder.traffic(id, received: received, sent: sent, at: now, closed: closed)
             if closed {
-                lookups.remove(id)
+                lookups.removeValue(forKey: id)
                 peeking.removeValue(forKey: id)
                 letThrough.removeValue(forKey: id)
             }
@@ -520,7 +527,8 @@ final class FilterService: @unchecked Sendable {
         lock.withLock {
             let console = consoleUser
             if let console, let user = facts.userID, user >= 500, user != console { return nil }
-            let candidates = clients.values.compactMap(\.greeting).filter { console == nil || $0.userID == console }
+            // Each client's user as macOS says, not as its hello does.
+            let candidates = clients.values.filter { console == nil || $0.userID == console }.compactMap(\.greeting)
             if candidates.contains(where: { $0.role == .helper }) { return .helper }
             if candidates.contains(where: { $0.role == .app }) { return .app }
             return nil
@@ -592,13 +600,40 @@ final class FilterService: @unchecked Sendable {
         lock.withLock { peeking[id] }
     }
 
-    /// Notes one of the resolver's lookups, so its answers are read.
-    func watchLookup(_ id: UUID) {
-        lock.withLock { _ = lookups.insert(id) }
+    /// Notes one of the resolver's lookups (`isStream`: over TCP), so its queries and their answers are read.
+    func watchLookup(_ id: UUID, isStream: Bool) {
+        lock.withLock { lookups[id] = ResolverLookup(isStream: isStream) }
     }
 
-    func isLookup(_ id: UUID) -> Bool {
-        lock.withLock { lookups.contains(id) }
+    /// The resolver sent bytes on a lookup, `offset` bytes in: nil if it isn't one being read; else whether its bytes
+    /// are still worth reading.
+    func lookupSent(_ id: UUID, _ data: Data, at offset: Int) -> Bool? {
+        lock.withLock {
+            guard lookups[id] != nil else { return nil }
+            lookups[id]?.sent(data, at: offset)
+            return keepReading(id)
+        }
+    }
+
+    /// The resolver received bytes on a lookup, `offset` bytes in: the names its answers to the queries it sent give
+    /// are learned. Nil if it isn't one being read; else whether its bytes are still worth reading.
+    func lookupReceived(_ id: UUID, _ data: Data, at offset: Int) -> Bool? {
+        let read = lock.withLock { () -> (answers: [DNSMessage], keepReading: Bool)? in
+            guard lookups[id] != nil else { return nil }
+            let answers = lookups[id]?.received(data, at: offset) ?? []
+            return (answers, keepReading(id))
+        }
+        guard let read else { return nil }
+        let now = Date()
+        for answer in read.answers { names.learn(answer, at: now) }
+        return read.keepReading
+    }
+
+    /// Whether a lookup can still be read; one that can't is let go of. Called with the lock held.
+    private func keepReading(_ id: UUID) -> Bool {
+        guard lookups[id]?.isReadable == false else { return true }
+        lookups.removeValue(forKey: id)
+        return false
     }
 
     /// Something changed the decisions (an answer, a rule, a setting): act on it now rather than at the next tick.

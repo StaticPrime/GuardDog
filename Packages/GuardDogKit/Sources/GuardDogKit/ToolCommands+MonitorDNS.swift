@@ -540,7 +540,8 @@ extension ToolCommands {
             discussion: "GuardDog’s network filter looks the name up through the server, as it would for an app, and says what came "
                 + "back and how long it took: example.com unless --name or --made-up say otherwise. A made-up name can’t be in any "
                 + "cache, so the server has to look it all the way up (and should say it doesn’t exist). Without a server, each server "
-                + "GuardDog uses is tested. It fails (exit status 1) when a server doesn’t answer as it should.",
+                + "GuardDog uses is tested. A server GuardDog doesn’t use is tested only once an administrator says so, as a change is "
+                + "(see guarddog security). It fails (exit status 1) when a server doesn’t answer as it should.",
             arguments: [.optional("server", "A server GuardDog uses (by its name, or 1 or 2), a well-known one’s ID, or one of your own by its address")],
             options: [.value("name", "<name>", "Look this name up"),
                       .flag("made-up", "Look up a name made up now, which no cache can answer"),

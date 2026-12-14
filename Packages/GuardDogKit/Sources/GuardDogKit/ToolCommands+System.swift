@@ -93,7 +93,7 @@ extension ToolCommands {
             "security", topic: .security, summary: "The administrator lock: which changes need an administrator’s name and password",
             discussion: "Settings ▸ Security chooses what needs an administrator: changing rules (or only the rules for everyone), "
                 + "switching the mode, the filter or the profile, and changing other settings. From guarddog, every change needs "
-                + "one too, unless Settings ▸ Security lets the command make changes without asking (security.allowsCommandLine). "
+                + "one too, and so does testing a DNS server Settings ▸ DNS doesn’t use, unless Settings ▸ Security lets the command make changes without asking (security.allowsCommandLine). "
                 + "Its switches are settings like the others, under “security.” in “guarddog settings” (security.locksRules and "
                 + "the rest). A change that needs an administrator asks for one with macOS’s dialog, as GuardDog does; with sudo, "
                 + "guarddog makes it as one.",

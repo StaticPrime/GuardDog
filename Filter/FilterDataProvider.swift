@@ -8,11 +8,11 @@ import os
 /// answers its alert, then resumed.
 ///
 /// A connection is named, for the rules and the Monitor, by what the app gave macOS; else by a DNS answer seen for its
-/// address (the resolver's lookups are let through untouched, and their answers read); else, for TCP, by its first
-/// bytes — the server name of a TLS greeting or the Host of an HTTP request — so those connections are decided once
-/// their first bytes arrive. After that, the filter sees no more of a connection's data, unless someone captures its
-/// program (`CaptureService`): then every byte of the connections the rules let through is looked at both ways, passed
-/// on, and sent to the one who asked. It does keep hold of each connection it let through while it's open, and drops
+/// address (the resolver's lookups are let through untouched, and their answers to the queries they sent are read);
+/// else, for TCP, by its first bytes — the server name of a TLS greeting or the Host of an HTTP request — so those
+/// connections are decided once their first bytes arrive. After that, the filter sees no more of a connection's data,
+/// unless someone captures its program (`CaptureService`): then every byte of the connections the rules let through is
+/// looked at both ways, passed on, and sent to the one who asked. It does keep hold of each connection it let through while it's open, and drops
 /// it as soon as a rule comes to deny it (`FilterService`).
 ///
 /// macOS calls the filter on one queue at a time, so the work here stays small: the program's identity is cached by
@@ -67,11 +67,13 @@ final class FilterDataProvider: NEFilterDataProvider {
             facts.hostnameSource = .dns
         }
         if FilterCore.isResolverLookup(facts) {
-            // Never held or dropped; its answers are read, as they come, for the names they give addresses.
+            // Never held or dropped. Unencrypted (port 53), its queries and its answers are read as they come: an answer
+            // to a query it sent gives names to addresses.
             _ = service.decide(facts, flow: flow)
-            service.watchLookup(facts.id)
-            return reporting(.filterDataVerdict(withFilterInbound: true, peekInboundBytes: Self.answerPeek, filterOutbound: false,
-                                                peekOutboundBytes: 0))
+            guard facts.servicePort == 53 else { return reporting(.allow()) }
+            service.watchLookup(facts.id, isStream: socket.socketType == SOCK_STREAM)
+            return reporting(.filterDataVerdict(withFilterInbound: true, peekInboundBytes: Self.answerPeek, filterOutbound: true,
+                                                peekOutboundBytes: Self.answerPeek))
         }
         if facts.remoteHostname == nil, facts.direction == .outgoing, facts.transport == .tcp, facts.remote != nil {
             // Decided once its first bytes name it (a TLS greeting or an HTTP request), or the server speaks first.
@@ -98,8 +100,13 @@ final class FilterDataProvider: NEFilterDataProvider {
         super.resumeFlow(flow, with: captures.resuming(flow, with: verdict))
     }
 
-    /// The most of a DNS answer read at a time.
+    /// The most of a lookup's bytes read at a time.
     private static let answerPeek = 4_096
+
+    /// A lookup's bytes passed on, and the next looked at; once they can't be read as DNS, the rest of them let through.
+    private func lookupVerdict(_ keepReading: Bool, passing count: Int) -> NEFilterDataVerdict {
+        keepReading ? NEFilterDataVerdict(passBytes: count, peekBytes: Self.answerPeek) : FilterService.allowData(fast: service.reportRate == .medium)
+    }
 
     private func reporting(_ verdict: NEFilterNewFlowVerdict) -> NEFilterNewFlowVerdict {
         verdict.shouldReport = true
@@ -108,6 +115,9 @@ final class FilterDataProvider: NEFilterDataProvider {
     }
 
     override func handleOutboundData(from flow: NEFilterFlow, readBytesStartOffset offset: Int, readBytes: Data) -> NEFilterDataVerdict {
+        if let keepReading = service.lookupSent(flow.identifier, readBytes, at: offset) {
+            return lookupVerdict(keepReading, passing: readBytes.count)
+        }
         guard var facts = service.peeking(flow.identifier) else { return captured(flow, .sent, offset, readBytes) }
         // A TLS greeting can be longer than the first look: wait for the rest of it.
         if offset == 0, let needed = FirstBytes.lengthNeeded(readBytes) { return NEFilterDataVerdict(passBytes: 0, peekBytes: needed) }
@@ -121,12 +131,8 @@ final class FilterDataProvider: NEFilterDataProvider {
     }
 
     override func handleInboundData(from flow: NEFilterFlow, readBytesStartOffset offset: Int, readBytes: Data) -> NEFilterDataVerdict {
-        if service.isLookup(flow.identifier) {
-            let messages = (flow as? NEFilterSocketFlow)?.socketType == SOCK_STREAM
-                ? DNSMessage.messages(inStream: readBytes) : DNSMessage(readBytes).map { [$0] } ?? []
-            let now = Date()
-            for message in messages { service.names.learn(message, at: now) }
-            return NEFilterDataVerdict(passBytes: readBytes.count, peekBytes: Self.answerPeek)
+        if let keepReading = service.lookupReceived(flow.identifier, readBytes, at: offset) {
+            return lookupVerdict(keepReading, passing: readBytes.count)
         }
         // The server spoke first: there's no name to read.
         guard let facts = service.peeking(flow.identifier) else { return captured(flow, .received, offset, readBytes) }

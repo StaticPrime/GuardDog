@@ -40,7 +40,7 @@ struct SecuritySettingsPane: View {
             } header: {
                 Text("Require an Administrator For")
             } footer: {
-                Text("What’s checked asks for an administrator’s name and password, in GuardDog, GuardDog Helper and the guarddog command alike. Once given, changes go through until five minutes after the last one. “Rules for everyone” are the ones not about one person’s own programs: with only those locked, each person can still make and change rules for themselves. Changing this page always needs an administrator, so no one can turn the lock off without one.")
+                Text("What’s checked asks for an administrator’s name and password, in GuardDog, GuardDog Helper and the guarddog command alike. Once given, changes go through until five minutes after the last one. “Rules for everyone” are the ones not about one person’s own programs: with only those locked, each person can still make and change rules for themselves, and answer alerts about their own programs. Changing this page always needs an administrator, so no one can turn the lock off without one.")
                     .font(.gd(11.5))
                     .foregroundStyle(.secondary)
             }

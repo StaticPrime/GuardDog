@@ -56,7 +56,8 @@ struct SecurityTests {
         #expect(AdminLock.kinds(of: .deleteRules([rule.id]), current: current) == [.rules, .globalRules])
         #expect(AdminLock.kinds(of: .saveProfile(Profile(name: "Work")), current: current) == [.rules, .globalRules])
         #expect(AdminLock.kinds(of: .answer(AlertAnswer(alertID: UUID(), action: .allow, remote: .any, lifetime: .once)), current: current).isEmpty)
-        #expect(AdminLock.kinds(of: .answer(AlertAnswer(alertID: UUID(), action: .allow, remote: .any)), current: current) == [.rules])
+        #expect(AdminLock.kinds(of: .answer(AlertAnswer(alertID: UUID(), action: .allow, remote: .any)), current: current) == [.rules, .globalRules],
+                "an alert the lock can't find makes a rule for everyone, as far as it knows")
         #expect(AdminLock.kinds(of: .activateProfile(nil), current: current) == [.switching])
         #expect(AdminLock.kinds(of: .forgetHistory(.everything), current: current) == [.settings])
         #expect(AdminLock.kinds(of: .erase, current: current) == [.erasing])
@@ -107,6 +108,76 @@ struct SecurityTests {
         #expect(AdminLock.prompt(for: [.rules, .globalRules]) == ChangeKind.rules.prompt)
     }
 
+    @Test("rules for everyone: answering an alert, or bringing an ended rule back, changes whoever's rule it makes; a changed program's answer, everyone's: catches a person making rules for macOS's programs while they're locked")
+    func globalAnswersAndRestores() {
+        let security = SecuritySettings(locksGlobalRules: true)
+        let current = FilterSettings(mode: .ask, hasChosenMode: true, security: security)
+        let mine = PendingAlert(facts: F.flow(user: 501), firstSeen: F.t0)
+        let macOS = PendingAlert(facts: F.flow(app: F.softwareUpdate, user: 0), firstSeen: F.t0)
+        let theirs = PendingAlert(facts: F.flow(user: 502), firstSeen: F.t0)
+        let alerts = [mine.id: mine, macOS.id: macOS, theirs.id: theirs]
+        var ownRule = F.rule()
+        ownRule.owner = .user(501)
+        var systemRule = F.rule()
+        systemRule.owner = .system
+        let ownEnded = EndedRule(rule: ownRule, ended: F.t0), systemEnded = EndedRule(rule: systemRule, ended: F.t0)
+        let ended = [ownEnded.id: ownEnded, systemEnded.id: systemEnded]
+        let kinds = { (request: FilterRequest) in
+            AdminLock.kinds(of: request, current: current, by: 501, alert: { alerts[$0] }, ended: { ended[$0] })
+        }
+        let answer = { (alert: PendingAlert, lifetime: AlertLifetime) in
+            FilterRequest.answer(AlertAnswer(alertID: alert.id, action: .allow, remote: .any, lifetime: lifetime))
+        }
+
+        #expect(kinds(answer(mine, .forever)) == [.rules])
+        #expect(kinds(answer(macOS, .forever)) == [.rules, .globalRules])
+        #expect(kinds(answer(theirs, .oneHour)) == [.rules, .globalRules])
+        #expect(kinds(answer(macOS, .once)).isEmpty, "Once makes no rule")
+        #expect(AdminLock.needsAdministrator(kinds(answer(macOS, .forever)), security: security))
+        #expect(!AdminLock.needsAdministrator(kinds(answer(mine, .forever)), security: security))
+        for choice in [IdentityChoice.acceptChange, .turnOffCheck, .denyAny] {
+            var changed = AlertAnswer(alertID: mine.id, action: .allow, remote: .any, lifetime: .once)
+            changed.identity = choice
+            #expect(kinds(.answer(changed)) == [.rules, .globalRules], "\(choice)")
+        }
+        #expect(kinds(.restoreEnded([ownEnded.id])) == [.rules])
+        #expect(kinds(.restoreEnded([ownEnded.id, systemEnded.id])) == [.rules, .globalRules])
+        #expect(kinds(.restoreEnded([UUID()])) == [.rules, .globalRules], "an ended rule the lock can't find counts as everyone's")
+    }
+
+    @Test("what joining a network turns on is switching the profile: catches a person switching it through Networks while switching is locked")
+    func networkActionsSwitch() throws {
+        let security = SecuritySettings(locksSwitching: true)
+        let current = FilterSettings(mode: .ask, hasChosenMode: true, security: security)
+        let home = KnownNetwork(id: "a4:2b:b0:12:34:56", name: "Home")
+        let kinds = { (request: FilterRequest) in AdminLock.kinds(of: request, current: current, network: { $0 == home.id ? home : nil }) }
+        var renamed = home
+        renamed.name = "House"
+        #expect(kinds(.saveNetwork(renamed)) == [.settings])
+        #expect(!AdminLock.needsAdministrator(kinds(.saveNetwork(renamed)), security: security))
+        var switching = home
+        switching.action = .activate(nil)
+        #expect(kinds(.saveNetwork(switching)) == [.settings, .switching])
+        #expect(AdminLock.needsAdministrator(kinds(.saveNetwork(switching)), security: security))
+        var unknown = current
+        unknown.unknownNetwork = .activate(nil)
+        #expect(AdminLock.kinds(of: .setSettings(unknown), current: current) == [.settings, .switching])
+
+        // The sample filter, as the filter does: the Mac on Home, a person not an administrator.
+        let filter = SampleFilter(now: F.t0)
+        filter.core.noteNetwork(NetworkSighting(routerMAC: home.id))
+        var settings = filter.core.currentSettings
+        settings.security = security
+        filter.core.setSettings(settings)
+        let known = try #require(filter.core.currentLibrary.networks.first { $0.id == home.id })
+        var switched = known
+        switched.action = known.action == .nothing ? .activate(nil) : .nothing
+        #expect(filter.answer(.saveNetwork(switched), userID: 501, now: F.t0) == .locked(ChangeKind.switching.prompt))
+        var named = known
+        named.name = "Home again"
+        #expect(filter.answer(.saveNetwork(named), userID: 501, now: F.t0) == .ok)
+    }
+
     @Test("only what's locked needs an administrator, except Security itself and deleting everything, which always do")
     func whatNeedsAnAdministrator() {
         let open = SecuritySettings()
@@ -130,8 +201,10 @@ struct SecurityTests {
         var letting = asking
         letting.allowsCommandLine = true
         let needs = { (request: FilterRequest, role: ClientRole, user: UInt32, security: SecuritySettings) in
-            AdminLock.needsAdministrator(request, kinds: AdminLock.kinds(of: request, current: current, by: user), role: role, userID: user,
-                                         security: security)
+            var settings = current
+            settings.security = security
+            return AdminLock.needsAdministrator(request, kinds: AdminLock.kinds(of: request, current: current, by: user), role: role,
+                                                userID: user, settings: settings)
         }
         let hour = DateInterval(start: F.t0, duration: 3_600)
         let reads: [FilterRequest] = [
@@ -176,6 +249,39 @@ struct SecurityTests {
         #expect(AdminLock.prompt(for: .noteWiFiName(nil), kinds: [], security: asking) == ChangeKind.settings.prompt)
     }
 
+    @Test("from guarddog, testing a DNS server Settings ▸ DNS doesn't use needs an administrator, unless it may make changes without asking: catches any program having the filter reach a server of its choosing")
+    func commandLineDNSTests() {
+        let chosen = DNSServer(name: "Quad9", transport: .tls, host: "dns.quad9.net", addresses: ["9.9.9.9"])
+        var current = FilterSettings(mode: .ask, hasChosenMode: true)
+        current.dns.servers = [chosen]
+        current.dns.exceptions = [DNSException(domain: "fritz.box", server: "192.168.178.1")]
+        let needs = { (request: FilterRequest, role: ClientRole, user: UInt32, allows: Bool) in
+            var settings = current
+            settings.security.allowsCommandLine = allows
+            return AdminLock.needsAdministrator(request, kinds: AdminLock.kinds(of: request, current: settings), role: role, userID: user,
+                                                settings: settings)
+        }
+        let elsewhere = DNSServer(name: "Mine", transport: .tls, host: "dns.attacker.example")
+        let plain = DNSServer(name: "Mine", transport: .plain, addresses: ["198.51.100.53"])
+        var renamed = chosen
+        renamed.name = "The one in Settings"
+        renamed.catalogID = "quad9"
+        let exception = DNSServer(name: "Router", transport: .plain, addresses: ["192.168.178.1"])
+        for request in [FilterRequest.testDNS(elsewhere), .testDNSName(plain, name: "data.example")] {
+            #expect(needs(request, .commandLine, 501, false), "\(request)")
+            #expect(!needs(request, .commandLine, 501, true), "let make changes: \(request)")
+            #expect(!needs(request, .commandLine, 0, false), "root: \(request)")
+            #expect(!needs(request, .app, 501, false), "the app: \(request)")
+            #expect(AdminLock.prompt(for: request, kinds: [], security: current.security) == "GuardDog wants to test a DNS server it doesn’t use.")
+        }
+        for request in [FilterRequest.testDNS(chosen), .testDNSName(renamed, name: "data.example"), .testDNS(exception)] {
+            #expect(!needs(request, .commandLine, 501, false), "a server Settings uses: \(request)")
+        }
+        var otherPort = chosen
+        otherPort.port = 8_853
+        #expect(needs(.testDNS(otherPort), .commandLine, 501, false), "the same server on another port is another")
+    }
+
     // MARK: Verify server names
 
     @Test("with Verify server names, a name from the first bytes can't allow: other rules decide as if it had none")
@@ -205,6 +311,22 @@ struct SecurityTests {
         let core = core([deny, byAddress], mode: .denySilently, security: SecuritySettings(verifiesServerNames: true))
         #expect(core.decide(named("tracker.example.net"), presenter: .helper) == .deny(FlowVerdict(.denied, .rule, rule: deny.id)))
         #expect(core.decide(named("www.example.com"), presenter: .helper) == .allow(FlowVerdict(.allowed, .rule, rule: byAddress.id)))
+    }
+
+    @Test("with Verify server names, an alert held for a name from the first bytes isn't let through by an Allow rule for that name later: catches the check skipped when alerts are looked at again")
+    func unverifiedHeldAlerts() throws {
+        let allow = F.rule(.any, .hosts(["www.example.com"]), action: .allow)
+        let verifying = core(security: SecuritySettings(verifiesServerNames: true))
+        _ = verifying.decide(named(), presenter: .helper)
+        try verifying.addRules([allow])
+        #expect(verifying.currentAlerts.count == 1, "still waiting for an answer")
+        #expect(verifying.drain().resolutions.isEmpty)
+
+        let plain = core()
+        _ = plain.decide(named(), presenter: .helper)
+        try plain.addRules([allow])
+        #expect(plain.currentAlerts.isEmpty, "off: the name's rule decides it")
+        #expect(plain.drain().resolutions.first?.verdict == FlowVerdict(.allowed, .rule, rule: allow.id))
     }
 
     @Test("an alert for an unverified name says so, only while names are verified")

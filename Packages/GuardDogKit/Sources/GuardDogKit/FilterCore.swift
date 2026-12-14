@@ -88,6 +88,9 @@ public final class FilterCore: @unchecked Sendable {
     /// The most rules made silently while nothing has been reviewed, so a flood of connections can't grow the rules
     /// forever: beyond it, connections are decided without a rule.
     public static let reviewRuleLimit = 5_000
+    /// The most alerts waiting at once, so a flood of connections can't grow them forever: beyond it, a connection
+    /// that would be asked about is decided as when no one can answer.
+    public static let alertLimit = 1_000
 
     let lock = NSLock()
     let environment: FilterEnvironment
@@ -376,7 +379,8 @@ public final class FilterCore: @unchecked Sendable {
         if askRule == nil, changed == nil, mode != .ask {
             return silently(facts, action: mode == .allowSilently ? .allow : .deny, reason: .silentMode, at: now)
         }
-        guard let presenter else {
+        // No one to ask, or too many alerts waiting already (a connection joins one that's waiting, though).
+        guard let presenter, alerts.count < Self.alertLimit || alertKeys[Self.alertKey(facts)] != nil else {
             if askRule != nil {
                 // An Ask rule with no one to ask: the fallback, without a rule (the Ask rule stays in charge).
                 let verdict = FlowVerdict(settings.fallback == .allow ? .allowed : .denied, .fallback, rule: nil)
@@ -479,20 +483,24 @@ public final class FilterCore: @unchecked Sendable {
 
     /// Decides a connection without asking, and makes a rule for it to be reviewed.
     private func silently(_ facts: FlowFacts, action: RuleAction, reason: FlowVerdict.Reason, at now: Date) -> CoreDecision {
-        var ruleID: UUID?
-        if rules.count(where: { $0.needsReview }) < Self.reviewRuleLimit {
-            let origin: RuleOrigin = switch reason {
-            case .fallback: .fallback
-            case .autoAnswered: .autoAnswer
-            default: .silentMode
-            }
-            let rule = reviewRule(for: facts, action: action, origin: origin, at: now)
-            insert([rule])
-            noteUse(rule.id, at: now)
-            ruleID = rule.id
-        }
+        let ruleID = makeReviewRule(for: facts, action: action, reason: reason, at: now)
+        if let ruleID { noteUse(ruleID, at: now) }
         let verdict = FlowVerdict(action == .allow ? .allowed : .denied, reason, rule: ruleID)
         return action == .allow ? .allow(verdict) : .deny(verdict)
+    }
+
+    /// Makes the rule for a connection decided without asking, for review, unless `reviewRuleLimit` rules already wait
+    /// for one: then it's decided without a rule.
+    private func makeReviewRule(for facts: FlowFacts, action: RuleAction, reason: FlowVerdict.Reason, at now: Date) -> UUID? {
+        guard rules.count(where: { $0.needsReview }) < Self.reviewRuleLimit else { return nil }
+        let origin: RuleOrigin = switch reason {
+        case .fallback: .fallback
+        case .autoAnswered: .autoAnswer
+        default: .silentMode
+        }
+        let rule = reviewRule(for: facts, action: action, origin: origin, at: now)
+        insert([rule])
+        return rule.id
     }
 
     /// The rule made for a connection decided without asking: the app, to the server's domain (or the server, as the
@@ -655,20 +663,21 @@ public final class FilterCore: @unchecked Sendable {
         events.append(.alerts(sortedAlerts()))
     }
 
-    /// The alerts the rules (or the blocklists) decide now, after a rule was added or changed, say, are decided.
+    /// The alerts the rules (or the blocklists) decide now, after a rule was added or changed, say, are decided: as a
+    /// connection is first decided (`ruling`), so with "Verify server names" a name the connection wrote itself still
+    /// can't allow it.
     func reconsiderAlerts(at now: Date) {
         if !settings.filterSwitch.isOn(at: now) {
             for id in Array(alerts.keys) { resolve(id, .filterOff) }
             return
         }
         for (id, state) in alerts {
-            let facts = state.alert.facts
-            let match = compiled.decide(facts, isActive: { self.lasts($0, for: facts, at: now) })
-            if let listed = blocklist.match(facts, disabled: library.disabledEntries), match.map({ $0.rank < listed.rank }) ?? true {
+            let ruling = ruling(state.alert.facts, at: now)
+            if let listed = ruling.listed {
                 resolve(id, FlowVerdict(.denied, .blocklist, entry: listed.entry))
                 continue
             }
-            guard let match, match.rule.action != .ask else { continue }
+            guard let match = ruling.match, match.rule.action != .ask else { continue }
             resolve(id, FlowVerdict(match.rule.action == .allow ? .allowed : .denied, .rule, rule: match.rule.id))
         }
     }
@@ -713,13 +722,11 @@ public final class FilterCore: @unchecked Sendable {
         }
     }
 
-    /// Decides an alert no one answered, with a rule made for review.
+    /// Decides an alert no one answered, with a rule made for review (as many as `reviewRuleLimit` allows).
     func decideWithoutAnswer(_ id: UUID, action: RuleAction, reason: FlowVerdict.Reason, at now: Date) {
         guard let state = alerts[id] else { return }
-        let origin: RuleOrigin = reason == .fallback ? .fallback : (reason == .autoAnswered ? .autoAnswer : .silentMode)
-        let rule = reviewRule(for: state.alert.facts, action: action, origin: origin, at: now)
-        insert([rule])
-        resolve(id, FlowVerdict(action == .allow ? .allowed : .denied, reason, rule: rule.id))
+        let ruleID = makeReviewRule(for: state.alert.facts, action: action, reason: reason, at: now)
+        resolve(id, FlowVerdict(action == .allow ? .allowed : .denied, reason, rule: ruleID))
     }
 
     /// The filter is stopping: every held connection is decided by the fallback, without rules.

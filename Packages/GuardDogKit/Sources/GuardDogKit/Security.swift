@@ -5,14 +5,15 @@ import Foundation
 public struct SecuritySettings: Codable, Hashable, Sendable {
     /// Changing rules, groups, blocklists and profiles (and answering an alert with a rule).
     public var locksRules: Bool
-    /// The mode, the filter switch and which profile is on.
+    /// The mode, the filter switch and which profile is on, and what joining a network turns on.
     public var locksSwitching: Bool
     /// Every other setting.
     public var locksSettings: Bool
     /// Whether the `guarddog` command may make changes without an administrator, as GuardDog's app does; off, every change
-    /// from it asks for one (`AdminLock.needsAdministrator(_:kinds:role:userID:security:)`). Anyone may use it to look
-    /// either way. Its key is the one it had when it said whether the command might be used at all, so a stored value
-    /// keeps its meaning: on, changes go through without asking.
+    /// from it asks for one (`AdminLock.needsAdministrator(_:kinds:role:userID:settings:)`), and so does testing a DNS
+    /// server Settings ▸ DNS doesn't use. Anyone may use it to look either way. Its key is the one it had when it said
+    /// whether the command might be used at all, so a stored value keeps its meaning: on, changes go through without
+    /// asking.
     public var allowsCommandLine: Bool
     /// A name read from a connection's first bytes (which the app writes itself) that no DNS answer gave the address
     /// can deny a connection, but never allow it.
@@ -20,7 +21,9 @@ public struct SecuritySettings: Codable, Hashable, Sendable {
     /// Each person sees only their own connections (and macOS's), not other people's logged in at the same time.
     public var hidesOtherUsers: Bool
     /// Changing rules for everyone and for macOS (rather than for one person's programs), groups, blocklists and
-    /// profiles: each person may still change the rules about their own programs.
+    /// profiles: each person may still change the rules about their own programs. Answering an alert with a rule that
+    /// lasts, or bringing an ended rule back, is a change to whoever's rule it makes; answering an alert about a program
+    /// whose code changed, to everyone's.
     public var locksGlobalRules: Bool
 
     public init(locksRules: Bool = false, locksSwitching: Bool = false, locksSettings: Bool = false, allowsCommandLine: Bool = false,
@@ -56,7 +59,7 @@ public enum ChangeKind: String, Codable, Sendable, CaseIterable {
     case rules
     /// Rules for everyone or for macOS, groups, blocklists, profiles: what isn't about one person's programs.
     case globalRules
-    /// The mode, the filter switch, the profile that's on.
+    /// The mode, the filter switch, the profile that's on, what joining a network turns on.
     case switching
     /// Other settings, networks, the history.
     case settings
@@ -87,41 +90,46 @@ public enum AdminLock {
 
     /// What a request changes, given the settings as they are now; empty for one that only reads, or only tells the
     /// filter what the client saw (a Wi-Fi name), or is checked otherwise (a restore needs an administrator always).
-    /// `userID`: who asks, when known; `rule` finds a rule as it is now, by its id. Together they tell whether a rule
-    /// changed is the asker's own (about their programs) or global: everyone's, macOS's, or another person's.
+    /// `userID`: who asks, when known. The rest find what the filter holds now, by id: `rule` a rule, `network` a network
+    /// it knows, `alert` an alert waiting, `ended` an ended rule it keeps. Together they tell whether a rule changed or
+    /// made is the asker's own (about their programs) or global: everyone's, macOS's, or another person's; and whether
+    /// a network's change switches the profile. What isn't found counts as global, and as switching.
     public static func kinds(of request: FilterRequest, current: FilterSettings, by userID: UInt32? = nil,
-                             rule: (UUID) -> Rule? = { _ in nil }) -> Set<ChangeKind> {
+                             rule: (UUID) -> Rule? = { _ in nil }, network: (String) -> KnownNetwork? = { _ in nil },
+                             alert: (UUID) -> PendingAlert? = { _ in nil }, ended: (UUID) -> EndedRule? = { _ in nil }) -> Set<ChangeKind> {
         let notOwn = { (owner: RuleOwner) -> Bool in
             guard case let .user(owner) = owner else { return true }
             return userID.map { $0 != owner } ?? false
         }
-        return withoutActuallyEscaping(rule) { rule in
-            let global = { (rules: [Rule]) in rules.contains { notOwn($0.owner) || rule($0.id).map { notOwn($0.owner) } == true } }
-            let globalIDs = { (ids: [UUID]) in ids.contains { rule($0).map { notOwn($0.owner) } ?? true } }
-            return kinds(of: request, current: current, global: global, globalIDs: globalIDs)
-        }
-    }
-
-    private static func kinds(of request: FilterRequest, current: FilterSettings, global: ([Rule]) -> Bool,
-                              globalIDs: ([UUID]) -> Bool) -> Set<ChangeKind> {
+        let rulesOf = { (global: Bool) -> Set<ChangeKind> in global ? [.rules, .globalRules] : [.rules] }
         switch request {
         case let .addRules(rules), let .updateRules(rules):
-            return global(rules) ? [.rules, .globalRules] : [.rules]
+            return rulesOf(rules.contains { notOwn($0.owner) || rule($0.id).map { notOwn($0.owner) } == true })
         case let .deleteRules(ids):
-            return globalIDs(ids) ? [.rules, .globalRules] : [.rules]
+            return rulesOf(ids.contains { rule($0).map { notOwn($0.owner) } ?? true })
         case let .changeRules(changes):
-            let isGlobal = !changes.groups.isEmpty || global(changes.add + changes.update) || globalIDs(changes.delete)
-            return isGlobal ? [.rules, .globalRules] : [.rules]
-        case .restoreEnded, .forgetEnded:
+            let changed = (changes.add + changes.update).contains { notOwn($0.owner) || rule($0.id).map { notOwn($0.owner) } == true }
+            return rulesOf(!changes.groups.isEmpty || changed || changes.delete.contains { rule($0).map { notOwn($0.owner) } ?? true })
+        case let .restoreEnded(ids):
+            // Each comes back as the rule it was, whoever's that is.
+            return rulesOf(ids.contains { ended($0).map { notOwn($0.rule.owner) } ?? true })
+        case .forgetEnded:
             return [.rules]
         case .saveGroup, .deleteGroup, .saveBlocklist, .saveBlocklistFile, .deleteBlocklist, .setEntriesEnabled, .saveProfile, .deleteProfile:
             return [.rules, .globalRules]
         case let .answer(answer):
-            // Once makes no rule; any other answer does.
-            return answer.lifetime == .once ? [] : [.rules]
+            // About a program whose code changed: a Deny rule for everyone, or every rule for it changed, whoever's.
+            if answer.identity != nil { return [.rules, .globalRules] }
+            // Once makes no rule; any other answer makes one for whoever's connection it is.
+            guard answer.lifetime != .once else { return [] }
+            return rulesOf(alert(answer.alertID).map { notOwn(RuleOwner(userID: $0.facts.userID)) } ?? true)
         case .activateProfile:
             return [.switching]
-        case .saveNetwork, .forgetNetworks, .forgetHistory:
+        case let .saveNetwork(saved):
+            // What joining it does switches the profile, at once when the Mac is on it.
+            let sameAction = network(saved.id).map { $0.action == saved.action } ?? false
+            return sameAction ? [.settings] : [.settings, .switching]
+        case .forgetNetworks, .forgetHistory:
             return [.settings]
         case let .setSettings(new):
             return changes(from: current, to: new)
@@ -136,7 +144,9 @@ public enum AdminLock {
     public static func changes(from old: FilterSettings, to new: FilterSettings) -> Set<ChangeKind> {
         var kinds = Set<ChangeKind>()
         if old.security != new.security { kinds.insert(.security) }
-        if old.mode != new.mode || old.filterSwitch != new.filterSwitch || old.activeProfileID != new.activeProfileID {
+        // What joining a network GuardDog hasn't seen does switches the profile too; it stays a setting as well.
+        if old.mode != new.mode || old.filterSwitch != new.filterSwitch || old.activeProfileID != new.activeProfileID
+            || old.unknownNetwork != new.unknownNetwork {
             kinds.insert(.switching)
         }
         var oldRest = old
@@ -178,24 +188,45 @@ public enum AdminLock {
         }
     }
 
-    /// Whether a request needs an administrator's say-so, from a client in `role` run as `userID`. Root is an
-    /// administrator, so it never does. For everyone else, what Settings ▸ Security locks does; and from the `guarddog`
-    /// command, so no other program the person runs can change GuardDog through it quietly, every change does, unless
-    /// Settings ▸ Security lets the command make changes without asking. Reading never does.
+    /// Whether a request needs an administrator's say-so, from a client in `role` run as `userID`, with the filter's
+    /// `settings` as they are now. Root is an administrator, so it never does. For everyone else, what Settings ▸
+    /// Security locks does; and from the `guarddog` command, so no other program the person runs can change GuardDog
+    /// through it quietly, or have the filter reach a server of its choosing, every change does, and every test of a
+    /// DNS server Settings ▸ DNS doesn't use, unless Settings ▸ Security lets the command make changes without asking.
+    /// Reading never does.
     public static func needsAdministrator(_ request: FilterRequest, kinds: Set<ChangeKind>, role: ClientRole?, userID: UInt32?,
-                                          security: SecuritySettings) -> Bool {
+                                          settings: FilterSettings) -> Bool {
         guard userID != 0 else { return false }
-        if needsAdministrator(kinds, security: security) { return true }
-        return role == .commandLine && !security.allowsCommandLine && changesSomething(request, kinds: kinds)
+        if needsAdministrator(kinds, security: settings.security) { return true }
+        guard role == .commandLine, !settings.security.allowsCommandLine else { return false }
+        return changesSomething(request, kinds: kinds) || testsUnusedServer(request, dns: settings.dns)
+    }
+
+    /// Whether a request tests a DNS server that Settings ▸ DNS doesn't use: neither a chosen server nor the one an
+    /// exception sends its names to. The filter's own connections are never held or denied, so a test reaches the
+    /// server it names whatever the rules say.
+    public static func testsUnusedServer(_ request: FilterRequest, dns: DNSSettings) -> Bool {
+        let server: DNSServer
+        switch request {
+        case let .testDNS(tested), let .testDNSName(tested, _): server = tested
+        default: return false
+        }
+        if dns.servers.contains(where: { $0.isReached(like: server) }) { return false }
+        let exceptionServers = Set(dns.exceptions.compactMap { $0.server.flatMap { IPAddress($0) }?.description })
+        let plain = server.transport == .plain && server.effectivePort == 53 && server.pins.isEmpty && server.username == nil
+            && server.password == nil && server.addresses.count == 1
+        if plain, let address = IPAddress(server.addresses[0])?.description, exceptionServers.contains(address) { return false }
+        return true
     }
 
     /// What the administrator dialog says for a request that needs one: the locked change that most needs saying, or,
-    /// for a change only the `guarddog` command asks about, what it does.
+    /// for a request only the `guarddog` command asks about, what it does.
     public static func prompt(for request: FilterRequest, kinds: Set<ChangeKind>, security: SecuritySettings) -> String {
         guard kinds.isEmpty else { return prompt(for: kinds, security: security) }
         switch request {
         case .answer, .passAlert: return "GuardDog wants to answer a connection alert."
         case .updateSubscriptions: return "GuardDog wants to update its blocklists and subscribed groups."
+        case .testDNS, .testDNSName: return "GuardDog wants to test a DNS server it doesn’t use."
         default: return prompt(for: kinds, security: security)
         }
     }

@@ -175,6 +175,14 @@ public struct DNSServer: Codable, Hashable, Sendable {
         return nil
     }
 
+    /// Whether a test of `other` reaches this server, as GuardDog uses it: the same transport, place, port, pins and
+    /// sign-in, whatever either is called.
+    public func isReached(like other: DNSServer) -> Bool {
+        transport == other.transport && url == other.url && host == other.host && addresses == other.addresses
+            && effectivePort == other.effectivePort && Set(pins) == Set(other.pins)
+            && (username ?? "") == (other.username ?? "") && password == other.password
+    }
+
     // MARK: Keeping the password in the filter
 
     /// The server as the filter tells its clients about it: its password left out, and said to be there.

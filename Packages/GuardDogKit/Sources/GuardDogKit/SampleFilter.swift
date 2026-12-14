@@ -218,8 +218,12 @@ public final class SampleFilter {
         // Settings ▸ Security, as the filter applies it.
         let current = core.currentSettings
         let rules = Dictionary(core.currentRules.map { ($0.id, $0) }, uniquingKeysWith: { first, _ in first })
-        let kinds = AdminLock.kinds(of: request, current: current, by: userID) { rules[$0] }
-        if AdminLock.needsAdministrator(request, kinds: kinds, role: role, userID: userID, security: current.security) {
+        let alerts = Dictionary(core.currentAlerts.map { ($0.id, $0) }, uniquingKeysWith: { first, _ in first })
+        let ended = Dictionary(core.currentEnded.map { ($0.id, $0) }, uniquingKeysWith: { first, _ in first })
+        let networks = Dictionary(core.currentLibrary.networks.map { ($0.id, $0) }, uniquingKeysWith: { first, _ in first })
+        let kinds = AdminLock.kinds(of: request, current: current, by: userID, rule: { rules[$0] }, network: { networks[$0] },
+                                    alert: { alerts[$0] }, ended: { ended[$0] })
+        if AdminLock.needsAdministrator(request, kinds: kinds, role: role, userID: userID, settings: current) {
             guard let until = unlockedUntil, until > now else {
                 return .locked(AdminLock.prompt(for: request, kinds: kinds, security: current.security))
             }
