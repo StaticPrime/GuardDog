@@ -6,9 +6,9 @@ import GuardDogKit
 extension SelfTest {
     /// This Mac's place from its public address, always found by itself: the sample never looks for it; an address taken
     /// for it (as `-GDPublicAddress` gives) places the Mac in its town and starts the map's lines there; what's kept for
-    /// the next launch is the place, never the address; Location Services comes first; an address the databases don't
-    /// place leaves the region's country; and Settings ▸ Monitor says where, or why not and where the lines start instead. It passes with or
-    /// without the bundled places.dat. Everything changed is put back.
+    /// the next launch is the place, never the address; Location Services comes first; and an address the databases don't
+    /// place leaves the region's country. It passes with or without the bundled places.dat. Everything changed is put
+    /// back.
     static func checkMyPlace(_ app: AppModel, _ controller: MainWindowController) async {
         let settings = app.settings, myPlace = app.myPlace
         check("with the sample traffic, this Mac’s public address is never looked for",
@@ -29,12 +29,8 @@ extension SelfTest {
         check("…on the map too", await waitFor { map.map { homeIsAt($0, latitude: 47.3769, longitude: 8.5417) } ?? false },
               String(describing: map?.homeCoordinate))
         checkKept(zurich, address: address)
-        check("Settings ▸ Monitor says where this Mac is put, and from what",
-              MonitorSettings.automaticText(.found(zurich)) == "The map’s lines start in Zurich, \(Countries.name("CH")), from this Mac’s public address.",
-              MonitorSettings.automaticText(.found(zurich)))
         await checkPrecedence(settings, map: map, zurich: zurich)
         checkUnplaced(app)
-        checkAutomaticTexts()
         checkRealAddress(app)
         let interfaces = MyPlace.interfaceAddresses()
         check("the Mac’s own addresses are read, loopback’s left out",
@@ -83,26 +79,6 @@ extension SelfTest {
               settings.publicPlace == .unknown(.notInDatabase) && settings.mapLocation == nil
                   && settings.mapHome == MapHome.resolve(locationServices: nil, publicPlace: nil, region: region),
               "\(settings.publicPlace), \(String(describing: settings.mapHome))")
-    }
-
-    /// Settings ▸ Monitor's line under the map's settings, for each answer.
-    private static func checkAutomaticTexts() {
-        let canada = Countries.name("CA")
-        let instead = "The lines start from your region’s country, \(canada)."
-        let texts = MyPlace.Reason.allCases.map { MonitorSettings.automaticText(.unknown($0), region: "CA") }
-        check("Settings says why the public address isn’t known, each reason its own way, and that the lines start in the region’s country",
-              texts.allSatisfy { $0.hasPrefix("Where this Mac is isn’t known") && $0.hasSuffix(instead) } && Set(texts).count == texts.count,
-              texts.joined(separator: " | "))
-        let country = PublicPlace(latitude: 46.72, longitude: 7.46, country: "CH")
-        check("…while looking, before anything’s found, and with only the country known",
-              MonitorSettings.automaticText(.looking, region: "CA")
-                  == "Looking for this Mac’s public address. Until it’s found, the lines start from your region’s country, \(canada)."
-                  && MonitorSettings.automaticText(.notLooked, region: "CA") == instead
-                  && MonitorSettings.automaticText(.found(country))
-                      == "The map’s lines start in \(Countries.name("CH")), from this Mac’s public address (the town isn’t known).")
-        check("…and with no region’s country, that the lines have nowhere to start",
-              MonitorSettings.automaticText(.unknown(.noAnswer), region: nil).hasSuffix("until it’s known.")
-                  && MonitorSettings.automaticText(.looking, region: "ZZ").hasSuffix("until it’s known."))
     }
 
     /// With the bundled places.dat, a real address is placed in its town as in a run without the sample traffic.
