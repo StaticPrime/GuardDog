@@ -453,7 +453,8 @@ final class MapPanelController: NSObject, NSOutlineViewDataSource, NSOutlineView
                 let identity = monitor.identity(host.app)
                 let help = entries.count == 1 ? "Denied by the blocklist entry “\(entries[0])”. Click for what to do about it."
                     : "Denied by the blocklist entries \(entries.map { "“\($0)”" }.joined(separator: ", ")). Click for what to do about them."
-                badges.append(MapPanelCell.Badge(symbol: SidebarSymbols.blocklist, tint: Theme.deniedNS, help: help, spoken: "Denied by a blocklist") {
+                badges.append(MapPanelCell.Badge(symbol: SidebarSymbols.blocklist, tint: Theme.deniedNS, help: help, spoken: "Denied by a blocklist",
+                                                 word: "Blocklist") {
                     [weak self] in
                     guard let self else { return nil }
                     let menu = NSMenu()

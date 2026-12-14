@@ -93,8 +93,13 @@ final class RowBadge: NSButton {
     }
 
     override var intrinsicContentSize: NSSize {
-        let width = (text as NSString).size(withAttributes: [.font: Self.font]).width
-        return NSSize(width: ceil(width) + (symbol == nil ? 0 : 12) + 11, height: 16)
+        NSSize(width: Self.width(text, symbol: symbol), height: 16)
+    }
+
+    /// How wide a badge with these words and this symbol is.
+    static func width(_ text: String, symbol: String?) -> CGFloat {
+        let width = text.isEmpty ? 0 : (text as NSString).size(withAttributes: [.font: font]).width
+        return ceil(width) + (symbol == nil ? 0 : 12) + 11
     }
 
     override func draw(_ dirtyRect: NSRect) {

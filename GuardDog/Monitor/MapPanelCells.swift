@@ -6,13 +6,16 @@ import GuardDogKit
 final class MapPanelCell: NSTableCellView {
     static let identifier = NSUserInterfaceItemIdentifier("MapPanelCell")
 
-    /// A small mark beside the name, an icon alone (the panel is narrow): an extension, a blocklist, the developer's
-    /// explanation. One with a menu opens it when clicked.
+    /// A small mark beside the name, an icon (the panel is narrow): an extension, a blocklist, the developer's
+    /// explanation. One with a word says it beside its icon too, while the row's whole name fits with it. One with a menu
+    /// opens it when clicked.
     struct Badge {
         var symbol: String
         var tint: NSColor
         var help: String
         var spoken: String
+        /// What it is in a word ("Blocklist"), shown when there's room.
+        var word: String? = nil
         var menu: (() -> NSMenu?)?
     }
 
@@ -46,6 +49,7 @@ final class MapPanelCell: NSTableCellView {
     private let title = NSTextField(labelWithString: "")
     private let badgeStack = NSStackView()
     private var badgeViews: [RowBadge] = []
+    private var badges: [Badge] = []
     let meter = TrafficSparkView()
     private let figures = NSTextField(labelWithString: "")
     let toggle = RuleToggle()
@@ -57,6 +61,19 @@ final class MapPanelCell: NSTableCellView {
 
     /// Wide enough for the figures beside the meter (the panel can be widened).
     static let figuresWidth: CGFloat = 290
+
+    /// The row's gaps and widths, left to right: the constraints lay it out with them, and the badges' words are fitted
+    /// with them.
+    private enum Metrics {
+        static let lead: CGFloat = 1
+        static let afterIcon: CGFloat = 5
+        static let beforeBadges: CGFloat = 3
+        static let beforeMeter: CGFloat = 5
+        static let beforeFigures: CGFloat = 4
+        static let figures: CGFloat = 52
+        static let beforeToggle: CGFloat = 6
+        static let trail: CGFloat = 3
+    }
 
     init() {
         super.init(frame: .zero)
@@ -86,27 +103,27 @@ final class MapPanelCell: NSTableCellView {
         }
         let iconSize = icon.widthAnchor.constraint(equalToConstant: 18)
         self.iconSize = iconSize
-        meterToFigures = meter.trailingAnchor.constraint(equalTo: figures.leadingAnchor, constant: -4)
-        let meterToToggle = meter.trailingAnchor.constraint(equalTo: toggle.leadingAnchor, constant: -6)
+        meterToFigures = meter.trailingAnchor.constraint(equalTo: figures.leadingAnchor, constant: -Metrics.beforeFigures)
+        let meterToToggle = meter.trailingAnchor.constraint(equalTo: toggle.leadingAnchor, constant: -Metrics.beforeToggle)
         self.meterToToggle = meterToToggle
         NSLayoutConstraint.activate([
-            icon.leadingAnchor.constraint(equalTo: leadingAnchor, constant: 1),
+            icon.leadingAnchor.constraint(equalTo: leadingAnchor, constant: Metrics.lead),
             icon.centerYAnchor.constraint(equalTo: centerYAnchor),
             iconSize,
             icon.heightAnchor.constraint(equalTo: icon.widthAnchor),
-            title.leadingAnchor.constraint(equalTo: icon.trailingAnchor, constant: 5),
+            title.leadingAnchor.constraint(equalTo: icon.trailingAnchor, constant: Metrics.afterIcon),
             title.centerYAnchor.constraint(equalTo: centerYAnchor),
-            badgeStack.leadingAnchor.constraint(equalTo: title.trailingAnchor, constant: 3),
+            badgeStack.leadingAnchor.constraint(equalTo: title.trailingAnchor, constant: Metrics.beforeBadges),
             badgeStack.centerYAnchor.constraint(equalTo: centerYAnchor),
-            badgeStack.trailingAnchor.constraint(lessThanOrEqualTo: meter.leadingAnchor, constant: -5),
+            badgeStack.trailingAnchor.constraint(lessThanOrEqualTo: meter.leadingAnchor, constant: -Metrics.beforeMeter),
             meter.centerYAnchor.constraint(equalTo: centerYAnchor),
             meter.widthAnchor.constraint(equalToConstant: TrafficSparkView.width),
             meter.heightAnchor.constraint(equalToConstant: 16),
             meterToToggle,
-            figures.widthAnchor.constraint(equalToConstant: 52),
+            figures.widthAnchor.constraint(equalToConstant: Metrics.figures),
             figures.centerYAnchor.constraint(equalTo: centerYAnchor),
-            figures.trailingAnchor.constraint(equalTo: toggle.leadingAnchor, constant: -6),
-            toggle.trailingAnchor.constraint(equalTo: trailingAnchor, constant: -3),
+            figures.trailingAnchor.constraint(equalTo: toggle.leadingAnchor, constant: -Metrics.beforeToggle),
+            toggle.trailingAnchor.constraint(equalTo: trailingAnchor, constant: -Metrics.trail),
             toggle.centerYAnchor.constraint(equalTo: centerYAnchor),
             toggle.widthAnchor.constraint(equalToConstant: RuleToggle.size.width),
             toggle.heightAnchor.constraint(equalToConstant: RuleToggle.size.height),
@@ -159,7 +176,8 @@ final class MapPanelCell: NSTableCellView {
             icon.contentTintColor = content.image?.isTemplate == true ? .secondaryLabelColor : nil
         }
         iconSize?.constant = content.isHost ? 14 : 18
-        show(content.badges)
+        badges = content.badges
+        showBadges()
         meter.show(samples: content.samples, totals: content.totals)
         if meter.toolTip != content.traffic {
             meter.toolTip = content.traffic
@@ -185,7 +203,7 @@ final class MapPanelCell: NSTableCellView {
         }
     }
 
-    /// The figures show while the panel is wide enough.
+    /// The figures show while the panel is wide enough, and the badges' words while the name fits beside them.
     override func resizeSubviews(withOldSize oldSize: NSSize) {
         let wide = bounds.width >= Self.figuresWidth
         if wide != showsFigures {
@@ -194,15 +212,30 @@ final class MapPanelCell: NSTableCellView {
             meterToToggle?.isActive = !wide
             meterToFigures?.isActive = wide
         }
+        if bounds.width != oldSize.width { showBadges() }
         super.resizeSubviews(withOldSize: oldSize)
     }
 
-    private func show(_ badges: [Badge]) {
+    /// Whether the badges' words fit: the whole name, then every badge with its word, between the icon and the meter.
+    /// Worked out from the row's width rather than while it's laid out, which a badge changing size would upset.
+    private var badgeWordsFit: Bool {
+        guard badges.contains(where: { $0.word != nil }), bounds.width > 0 else { return false }
+        let toggleStart = bounds.width - Metrics.trail - RuleToggle.size.width
+        let meterEnd = bounds.width >= Self.figuresWidth ? toggleStart - Metrics.beforeToggle - Metrics.figures - Metrics.beforeFigures
+            : toggleStart - Metrics.beforeToggle
+        let titleStart = Metrics.lead + (iconSize?.constant ?? 18) + Metrics.afterIcon
+        let room = meterEnd - TrafficSparkView.width - Metrics.beforeMeter - Metrics.beforeBadges - titleStart
+        let badgesWidth = badges.reduce(0) { $0 + RowBadge.width($1.word ?? "", symbol: $1.symbol) } + CGFloat(badges.count - 1) * badgeStack.spacing
+        return ceil(title.intrinsicContentSize.width) + badgesWidth <= room
+    }
+
+    private func showBadges() {
         while badgeViews.count < badges.count {
             let view = RowBadge()
             badgeViews.append(view)
             badgeStack.addArrangedSubview(view)
         }
+        let words = badgeWordsFit
         for (index, view) in badgeViews.enumerated() {
             guard index < badges.count else {
                 view.isHidden = true
@@ -211,7 +244,7 @@ final class MapPanelCell: NSTableCellView {
             }
             let badge = badges[index]
             view.isHidden = false
-            view.configure("", symbol: badge.symbol, tint: badge.tint, help: badge.help, spoken: badge.spoken)
+            view.configure(words ? badge.word ?? "" : "", symbol: badge.symbol, tint: badge.tint, help: badge.help, spoken: badge.spoken)
             view.menuProvider = badge.menu
             view.isEmphasized = backgroundStyle == .emphasized
         }
