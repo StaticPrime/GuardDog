@@ -458,6 +458,8 @@ struct ProfileEditorView: View {
 struct MultiEditView: View {
     let actions: RuleActions
     let ids: [UUID]
+    /// The apps the rules can be given (`RuleActions.programsForRules`).
+    let programs: [ProcessIdentity]
     let closer: SheetCloser
 
     /// Which of the rules' groups or profiles: as each has it, none, or one.
@@ -467,6 +469,7 @@ struct MultiEditView: View {
     }
 
     @State private var action: RuleAction?
+    @State private var process: RuleDraft.ProcessChoice?
     @State private var priority: RulePriority?
     @State private var enabled: Bool?
     @State private var approve = false
@@ -485,6 +488,19 @@ struct MultiEditView: View {
                         Text("Leave as it is").tag(RuleAction?.none)
                         Divider()
                         ForEach(RuleAction.allCases, id: \.self) { Text($0.title).tag(RuleAction?.some($0)) }
+                    }
+                    Picker("Process", selection: $process) {
+                        Text("Leave as it is").tag(RuleDraft.ProcessChoice?.none)
+                        Divider()
+                        Text("Any process").tag(RuleDraft.ProcessChoice?.some(.any))
+                        Text("Any validly signed process").tag(RuleDraft.ProcessChoice?.some(.anySigned))
+                        Text("Any macOS process").tag(RuleDraft.ProcessChoice?.some(.macOS))
+                        Text("macOS services").tag(RuleDraft.ProcessChoice?.some(.macOSServices))
+                        Text("Any Simulator process").tag(RuleDraft.ProcessChoice?.some(.simulator))
+                        if !programs.isEmpty {
+                            Divider()
+                            ForEach(programs, id: \.key) { Text($0.displayName).tag(RuleDraft.ProcessChoice?.some(.program($0.key))) }
+                        }
                     }
                     Picker("Priority", selection: $priority) {
                         Text("Leave as it is").tag(RulePriority?.none)
@@ -514,20 +530,35 @@ struct MultiEditView: View {
                         ForEach(state.library.profiles) { Text("In \($0.name)").tag(Choice.some($0.id)) }
                     }
                 } footer: {
-                    Text("Rules from subscribed groups aren’t changed, and rules that come with GuardDog stay in their group.").sheetNote()
+                    Text("Rules from subscribed groups aren’t changed, and rules that come with GuardDog stay in their group. A rule given "
+                         + "another app is about it and any process connecting for it.").sheetNote()
                 }
             }
             .sheetForm()
-            .frame(height: 318)
+            .frame(height: 364)
         } foot: {
             SheetFooter(problem: nil, failure: failure, saveTitle: "Change \(ids.count) Rules", isBusy: isBusy, closer: closer, save: save)
         }
         .frame(width: 460)
     }
 
+    /// The process chosen, as a rule names it; nil to leave each rule's as it is.
+    private var processMatch: ProcessMatch? {
+        switch process {
+        case nil: nil
+        case .any?: .any
+        case .anySigned?: .anySigned
+        case .macOS?: .macOS
+        case .macOSServices?: .macOSServices
+        case .simulator?: .simulator
+        case let .program(key)?: programs.first { $0.key == key }.map { .program(ProgramMatch(identity: $0)) }
+        }
+    }
+
     private func save() {
+        let processMatch = processMatch
         let rules = actions.changeable(ids).map { rule -> Rule in
-            var rule = rule
+            var rule = processMatch.map(rule.giving) ?? rule
             if let action { rule.action = action }
             if let priority, rule.priority != .override { rule.priority = priority }
             if let enabled { rule.isEnabled = enabled }

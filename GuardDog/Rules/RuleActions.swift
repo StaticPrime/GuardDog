@@ -69,6 +69,15 @@ final class RuleActions {
         return RuleDraft(rule: rule, programs: known.programs, vias: known.vias, library: state.library)
     }
 
+    /// The apps several rules can be given at once, by name: those the Monitor has seen, and those any rule is about.
+    var programsForRules: [ProcessIdentity] {
+        var keys = Set<String>()
+        let programs = (app.monitor.allApps.map(\.identity) + state.rules.compactMap(\.process.program?.identity)).filter { identity in
+            !identity.isUnknown && keys.insert(identity.key).inserted
+        }
+        return programs.sorted { $0.displayName.localizedStandardCompare($1.displayName) == .orderedAscending }
+    }
+
     /// File ▸ New Rule (⌘N).
     func newRule() {
         RuleEditorSheet.show(newDraft(), over: window, actions: self)

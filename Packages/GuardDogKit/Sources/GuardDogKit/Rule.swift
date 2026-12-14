@@ -199,6 +199,23 @@ public struct ProgramMatch: Codable, Hashable, Sendable {
     public var checksViaIdentity: Bool { viaChecksIdentity ?? checksIdentity }
 }
 
+extension Rule {
+    /// The rule about another process, as editing several rules at once gives it one. Given the app it's about already,
+    /// it stays as it is, with the process it connects through. Given another app, it's about that app and any process
+    /// connecting for it, and checks its code signature as the rule did (as a new rule does, for one about no app). Any
+    /// other process takes the place of the rule's.
+    public func giving(_ process: ProcessMatch) -> Rule {
+        var rule = self
+        if case let .program(new) = process {
+            if let old = self.process.program, old.identity.key == new.identity.key { return self }
+            rule.process = .program(ProgramMatch(identity: new.identity, checksIdentity: self.process.program?.checksIdentity ?? new.checksIdentity))
+        } else {
+            rule.process = process
+        }
+        return rule
+    }
+}
+
 /// Which programs a rule is about.
 public enum ProcessMatch: Codable, Hashable, Sendable {
     /// Every program.

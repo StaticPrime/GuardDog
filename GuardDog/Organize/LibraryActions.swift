@@ -138,7 +138,7 @@ extension RuleActions {
             return
         }
         SheetPresenter.show("Edit \(rules.count) Rules", id: "GuardDogMultiEdit", over: window) { closer in
-            MultiEditView(actions: self, ids: rules.map(\.id), closer: closer)
+            MultiEditView(actions: self, ids: rules.map(\.id), programs: programsForRules, closer: closer)
         }
     }
 

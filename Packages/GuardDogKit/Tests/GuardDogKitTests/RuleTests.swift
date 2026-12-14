@@ -156,6 +156,19 @@ struct RuleMatchingTests {
         #expect(F.rule(.any, action: .deny).sentence == "Deny any process to connect to any server")
         #expect(F.rule(.macOSServices, .localNetwork, direction: .incoming).sentence == "Allow the local network to connect to macOS services")
     }
+
+    @Test("giving rules another process keeps the rest, and a rule about that app already as it is: catches a process connecting for the old app kept, or the signature check lost")
+    func givingProcess() {
+        var rule = F.rule(.program(ProgramMatch(identity: F.safari, via: F.webKit, checksIdentity: false)), .domains(["example.com"]),
+                          action: .deny, ports: .single(443), transport: .tcp)
+        rule.groupID = UUID()
+        let mail = rule.giving(.program(ProgramMatch(identity: F.mail)))
+        #expect(mail.process == .program(ProgramMatch(identity: F.mail, checksIdentity: false)))
+        #expect(mail.id == rule.id && mail.remote == rule.remote && mail.action == .deny && mail.ports == rule.ports && mail.groupID == rule.groupID)
+        #expect(rule.giving(.program(ProgramMatch(identity: F.safari))) == rule)
+        #expect(rule.giving(.anySigned).process == .anySigned)
+        #expect(F.rule(.any).giving(.program(ProgramMatch(identity: F.mail))).process == .program(ProgramMatch(identity: F.mail)))
+    }
 }
 
 /// Which rule decides when several match: the first difference in the precedence order.
