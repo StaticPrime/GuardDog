@@ -430,7 +430,8 @@ final class MapPanelController: NSObject, NSOutlineViewDataSource, NSOutlineView
     private static let localNetwork = NSImage(systemSymbolName: "house", accessibilityDescription: nil)
     private static let internet = NSImage(systemSymbolName: "globe", accessibilityDescription: nil)
 
-    /// An app that's an extension, or whose developer explains its connections; a host a blocklist denies.
+    /// An app that's an extension, or whose developer explains its connections; a host a blocklist denies, and an app
+    /// with hosts a blocklist denies.
     private func badges(for row: MapPanelRow) -> [MapPanelCell.Badge] {
         var badges: [MapPanelCell.Badge] = []
         switch row.kind {
@@ -445,29 +446,44 @@ final class MapPanelController: NSObject, NSOutlineViewDataSource, NSOutlineView
                                                  help: "Its developer explains its connections: the inspector shows what they say.",
                                                  spoken: "Its developer explains its connections", menu: nil))
             }
+            let listed = row.children.compactMap { $0.toggle == .blocklisted ? $0.host : nil }
+            if let badge = blocklistBadge(listed, of: row.children.count, identity: identity) { badges.append(badge) }
         case .macOS:
             break
         case let .host(host):
-            if row.toggle == .blocklisted, !host.verdicts.entries.isEmpty {
-                let entries = host.verdicts.entries
-                let identity = monitor.identity(host.app)
-                let help = entries.count == 1 ? "Denied by the blocklist entry “\(entries[0])”. Click for what to do about it."
-                    : "Denied by the blocklist entries \(entries.map { "“\($0)”" }.joined(separator: ", ")). Click for what to do about them."
-                badges.append(MapPanelCell.Badge(symbol: SidebarSymbols.blocklist, tint: Theme.deniedNS, help: help, spoken: "Denied by a blocklist",
-                                                 word: "Blocklist") {
-                    [weak self] in
-                    guard let self else { return nil }
-                    let menu = NSMenu()
-                    let header = NSMenuItem(title: entries.count == 1 ? "Denied by “\(entries[0])”" : "Denied by \(entries.count) entries", action: nil,
-                                            keyEquivalent: "")
-                    header.isEnabled = false
-                    menu.addItem(header)
-                    app.actions.blocklistItems(entries, identity: identity).forEach(menu.addItem)
-                    return menu
-                })
-            }
+            if row.toggle == .blocklisted, let badge = blocklistBadge([host], identity: monitor.identity(host.app)) { badges.append(badge) }
         }
         return badges
+    }
+
+    /// The Blocklist badge, for the hosts a blocklist denies: a host's own, or an app's for those of its `count` hosts.
+    /// It names the entries, and clicking it gives what can be done about them. Nil when none named an entry.
+    private func blocklistBadge(_ listed: [HostSummary], of count: Int? = nil, identity: ProcessIdentity?) -> MapPanelCell.Badge? {
+        var entries: [String] = []
+        for entry in listed.flatMap(\.verdicts.entries) where !entries.contains(entry) { entries.append(entry) }
+        guard !entries.isEmpty else { return nil }
+        let named = entries.count == 1 ? "the blocklist entry “\(entries[0])”" : "the blocklist entries \(entries.map { "“\($0)”" }.joined(separator: ", "))"
+        let what = entries.count == 1 ? "it" : "them"
+        let help: String, spoken: String
+        if let count {
+            let names = listed.prefix(3).map { DomainName.unicode($0.name) }.joined(separator: ", ") + (listed.count > 3 ? " and \(listed.count - 3) more" : "")
+            let hosts = listed.count == count ? (count == 1 ? "its host" : "all \(count) of its hosts") : "\(listed.count) of its \(count) hosts"
+            help = "Denied by \(named) for \(hosts): \(names). Click for what to do about \(what)."
+            spoken = listed.count == count ? "Denied by a blocklist" : (listed.count == 1 ? "1 host" : "\(listed.count) hosts") + " denied by a blocklist"
+        } else {
+            help = "Denied by \(named). Click for what to do about \(what)."
+            spoken = "Denied by a blocklist"
+        }
+        return MapPanelCell.Badge(symbol: SidebarSymbols.blocklist, tint: Theme.deniedNS, help: help, spoken: spoken, word: "Blocklist") { [weak self] in
+            guard let self else { return nil }
+            let menu = NSMenu()
+            let header = NSMenuItem(title: entries.count == 1 ? "Denied by “\(entries[0])”" : "Denied by \(entries.count) entries", action: nil,
+                                    keyEquivalent: "")
+            header.isEnabled = false
+            menu.addItem(header)
+            app.actions.blocklistItems(entries, identity: identity).forEach(menu.addItem)
+            return menu
+        }
     }
 
     // MARK: Data source and delegate

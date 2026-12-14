@@ -109,6 +109,9 @@ extension SelfTest {
             row(wwwScope)?.toggle == .allowed(review: false) && row(.host(app: safari, host: ads.id))?.toggle == .blocklisted
                 && cell(.host(app: safari, host: ads.id))?.badgeTexts.contains("Denied by a blocklist") == true
         }, "\(String(describing: row(wwwScope)?.toggle)), \(String(describing: row(.host(app: safari, host: ads.id))?.toggle))")
+        check("…and Safari’s row has the Blocklist badge too, saying how many of its hosts a blocklist denies", await waitFor {
+            cell(safariScope)?.badgeTexts.contains { $0.hasSuffix(" denied by a blocklist") } == true
+        }, "\(cell(safariScope)?.badgeTexts ?? [])")
         check("…so Safari shows some of each, drawn so", await waitFor {
             if case let .mixed(allowed, denied, _) = row(safariScope)?.toggle { return allowed > 0 && denied > 0 && cell(safariScope)?.toggle.toggleState == row(safariScope)?.toggle }
             return false
