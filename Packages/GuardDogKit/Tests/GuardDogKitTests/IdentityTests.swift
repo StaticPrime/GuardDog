@@ -58,6 +58,31 @@ struct ProcessIdentityTests {
         #expect(!SampleTraffic.safari.isMacOSComponent, "Safari is in /Applications")
         #expect(!SampleTraffic.guardDog.isMacOSComponent)
     }
+
+    @Test("menus tell apart programs of one name, and leave the rest plain: catches a helper, an ad hoc copy or one project's copy among others shown as its app")
+    func menuTitles() {
+        func program(_ id: String, _ signer: SignerKind, _ path: String, cdhash: String? = nil) -> ProcessIdentity {
+            ProcessIdentity(signingID: id, teamID: signer == .developerID ? "TEAM123456" : nil, signer: signer, path: path, cdhash: cdhash)
+        }
+        let browser = program("com.example.browser", .developerID, "/Applications/Browser.app/Contents/MacOS/Browser")
+        let helper = program("com.example.browser.helper", .developerID,
+                             "/Applications/Browser.app/Contents/Frameworks/Browser Framework.framework/Helpers/Browser Helper (Renderer).app/Contents/MacOS/Browser Helper (Renderer)")
+        let tool = program("tool-runtime", .developerID, "/Applications/Browser.app/Contents/Resources/bin/tool-runtime")
+        let signedCLI = program("com.example.cli", .developerID, "/Users/a/.tools/cli-2.0/bin/cli")
+        let adHocCLI = program("com.example.cli", .adHoc, "/Users/b/.tools/cli-2.0/bin/cli", cdhash: "aa11")
+        let projects = ["api", "web"].map { program("a.out", .adHoc, "/Users/a/Code/infra/\($0)/.cache/providers/aws/bin/provider", cdhash: "bb22") }
+        let builds = ["0123456789ab", "fedcba987654"].map { program("tool", .adHoc, "/Users/a/bin/tool", cdhash: $0) }
+        let titles = ProcessIdentity.menuTitles([browser, helper, tool, signedCLI, adHocCLI] + projects + builds + [SampleTraffic.safari, SampleTraffic.safari])
+        #expect(titles[browser.key] == "Browser")
+        #expect(titles[helper.key] == "Browser — Browser Helper (Renderer)")
+        #expect(titles[tool.key] == "Browser — tool-runtime")
+        #expect(titles[signedCLI.key] == "cli" && titles[adHocCLI.key] == "cli — ad hoc")
+        #expect(projects.map { titles[$0.key] } == ["provider — …/api/…", "provider — …/web/…"])
+        #expect(builds.map { titles[$0.key] } == ["tool — build 01234567", "tool — build fedcba98"])
+        #expect(titles[SampleTraffic.safari.key] == "Safari" && titles.count == 10)
+        #expect(ProcessIdentity.places(["/Applications", "/Users/a/Downloads"]) == ["/Applications", "…/Downloads"])
+        #expect(ProcessIdentity.places(["/a/x/t/m/p", "/b/y/t/m/p", "/a/z/p"]) == ["…/x/t/m/…", "…/y/t/m/…", "…/z/…"])
+    }
 }
 
 /// Who signed a program, from what checking its signature found.

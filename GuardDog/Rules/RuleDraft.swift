@@ -65,6 +65,9 @@ final class RuleDraft {
     let original: Rule?
     /// The programs the menu offers: the ones the Monitor has seen, and the rule's own.
     let programs: [ProcessIdentity]
+    /// What the menu calls each program, by key: its name, told apart from others of the same name
+    /// (`ProcessIdentity.menuTitles`).
+    let programTitles: [String: String]
     /// The processes seen connecting for each program, by its key.
     let vias: [String: [ProcessIdentity]]
 
@@ -118,7 +121,11 @@ final class RuleDraft {
         if case let .program(program) = base.process, !programs.contains(where: { $0.key == program.identity.key }) {
             programs.append(program.identity)
         }
-        self.programs = programs.sorted { $0.displayName.localizedStandardCompare($1.displayName) == .orderedAscending }
+        let titles = ProcessIdentity.menuTitles(programs)
+        programTitles = titles
+        self.programs = programs.sorted {
+            (titles[$0.key] ?? $0.displayName).localizedStandardCompare(titles[$1.key] ?? $1.displayName) == .orderedAscending
+        }
         var vias = vias
         if case let .program(program) = base.process, let via = program.via, !(vias[program.identity.key] ?? []).contains(where: { $0.key == via.key }) {
             vias[program.identity.key, default: []].append(via)

@@ -266,6 +266,92 @@ public struct ProcessIdentity: Codable, Hashable, Sendable {
         return NSString.path(withComponents: Array(components[...index]))
     }
 
+    /// What menus call programs, by key: each one's `displayName`, and where programs share one, what tells them apart.
+    /// That's what varies among them: the helper or tool inside the app it's named after ("Brave Browser — Brave
+    /// Browser Helper", the app itself staying plain), and a signature that proves nothing ("claude — ad hoc"). Copies
+    /// still alike add the folders where they part ways ("…/zeus-cdc/…"), and builds at one path the start of their
+    /// code's hash.
+    public static func menuTitles(_ programs: [ProcessIdentity]) -> [String: String] {
+        var unique: [ProcessIdentity] = []
+        var seen = Set<String>()
+        for program in programs where seen.insert(program.key).inserted { unique.append(program) }
+        var titles: [String: String] = [:]
+        for (name, group) in Dictionary(grouping: unique, by: \.displayName) {
+            guard group.count > 1 else {
+                titles[group[0].key] = name
+                continue
+            }
+            let parts = group.map(\.partName), notes = group.map(\.signatureNote)
+            let showsParts = Set(parts).count > 1, showsNotes = Set(notes).count > 1
+            var details = group.map { _ in [String]() }
+            for index in group.indices {
+                if showsParts, let part = parts[index] { details[index].append(part) }
+                if showsNotes, let note = notes[index] { details[index].append(note) }
+            }
+            // Those still alike: where they are, then which build.
+            for alike in Dictionary(grouping: group.indices, by: { details[$0] }).values where alike.count > 1 {
+                let places = Self.places(alike.map { (group[$0].path as NSString).deletingLastPathComponent })
+                for (index, place) in zip(alike, places) where !place.isEmpty { details[index].append(place) }
+            }
+            for alike in Dictionary(grouping: group.indices, by: { details[$0] }).values where alike.count > 1 {
+                for index in alike { if let hash = group[index].cdhash?.prefix(8), !hash.isEmpty { details[index].append("build " + hash) } }
+            }
+            for (index, program) in group.enumerated() {
+                titles[program.key] = details[index].isEmpty ? name : name + " — " + details[index].joined(separator: ", ")
+            }
+        }
+        return titles
+    }
+
+    /// The part of the app the program is, when it isn't the app's own program: the helper app, extension or XPC
+    /// service it is ("Brave Browser Helper"), or the tool's own name ("copilot-runtime"). Nil outside an app.
+    var partName: String? {
+        guard let appPath else { return nil }
+        let components = (path as NSString).pathComponents
+        let outer = (appPath as NSString).pathComponents.count - 1
+        let bundles = [".app", ".appex", ".xpc", ".systemextension"]
+        if let inner = components.dropLast().lastIndex(where: { part in bundles.contains { part.hasSuffix($0) } }), inner > outer {
+            return (components[inner] as NSString).deletingPathExtension
+        }
+        return (path as NSString).deletingLastPathComponent == appPath + "/Contents/MacOS" ? nil : executableName
+    }
+
+    /// What a signature that proves nothing says, in a word or two; nil for a signature that does.
+    var signatureNote: String? {
+        if isSimulator { return "Simulator" }
+        switch signer {
+        case .apple, .appStore, .developerID: return nil
+        case .development: return "development build"
+        case .adHoc: return "ad hoc"
+        case .unsigned: return "not signed"
+        case .invalid: return "signature broken"
+        case .unchecked: return "not checked"
+        }
+    }
+
+    /// Folders told apart, each by the fewest of its last parts that no other ends with, leaving out the parts at the
+    /// end all of them have ("…/zeus-cdc/…", "…/wt-49ee293/terraform/atc-mssql/…"). One folder for all, nothing.
+    static func places(_ folders: [String]) -> [String] {
+        guard Set(folders).count > 1 else { return folders.map { _ in "" } }
+        let parts = folders.map { ($0 as NSString).pathComponents }
+        let shortest = parts.map(\.count).min() ?? 0
+        var trail = 0
+        while trail < shortest - 1, parts.allSatisfy({ $0[$0.count - 1 - trail] == parts[0][parts[0].count - 1 - trail] }) { trail += 1 }
+        let heads = parts.map { Array($0.dropLast(trail)) }
+        return heads.indices.map { index in
+            let head = heads[index]
+            var count = 1
+            while count < head.count, heads.indices.contains(where: { $0 != index && heads[$0].suffix(count).elementsEqual(head.suffix(count)) }) {
+                count += 1
+            }
+            // All but the root: the whole folder, rather than "…/" for a lone "/".
+            if count == head.count - 1, head.first == "/" { count = head.count }
+            let shown = head.suffix(count)
+            let text = shown.first == "/" ? "/" + shown.dropFirst().joined(separator: "/") : (count < head.count ? "…/" : "") + shown.joined(separator: "/")
+            return text + (trail > 0 ? "/…" : "")
+        }
+    }
+
     /// The kernel and the rare connection the system hands over without saying which program made it.
     public static let unknown = ProcessIdentity(signingID: nil, teamID: nil, signer: .unsigned, path: "", cdhash: nil)
 

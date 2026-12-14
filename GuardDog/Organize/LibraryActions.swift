@@ -137,8 +137,9 @@ extension RuleActions {
             if let rule = rules.first { edit(rule) }
             return
         }
+        let programs = programsForRules
         SheetPresenter.show("Edit \(rules.count) Rules", id: "GuardDogMultiEdit", over: window) { closer in
-            MultiEditView(actions: self, ids: rules.map(\.id), programs: programsForRules, closer: closer)
+            MultiEditView(actions: self, ids: rules.map(\.id), programs: programs.programs, programTitles: programs.titles, closer: closer)
         }
     }
 

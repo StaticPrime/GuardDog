@@ -141,7 +141,7 @@ struct RuleEditorView: View {
                     if !draft.programs.isEmpty {
                         Divider()
                         ForEach(draft.programs, id: \.key) { program in
-                            Text(program.displayName).tag(RuleDraft.ProcessChoice.program(program.key))
+                            Text(draft.programTitles[program.key] ?? program.displayName).tag(RuleDraft.ProcessChoice.program(program.key))
                         }
                     }
                 }

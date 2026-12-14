@@ -458,8 +458,9 @@ struct ProfileEditorView: View {
 struct MultiEditView: View {
     let actions: RuleActions
     let ids: [UUID]
-    /// The apps the rules can be given (`RuleActions.programsForRules`).
+    /// The apps the rules can be given, and what the menu calls each, by key (`RuleActions.programsForRules`).
     let programs: [ProcessIdentity]
+    let programTitles: [String: String]
     let closer: SheetCloser
 
     /// Which of the rules' groups or profiles: as each has it, none, or one.
@@ -499,7 +500,9 @@ struct MultiEditView: View {
                         Text("Any Simulator process").tag(RuleDraft.ProcessChoice?.some(.simulator))
                         if !programs.isEmpty {
                             Divider()
-                            ForEach(programs, id: \.key) { Text($0.displayName).tag(RuleDraft.ProcessChoice?.some(.program($0.key))) }
+                            ForEach(programs, id: \.key) { program in
+                                Text(programTitles[program.key] ?? program.displayName).tag(RuleDraft.ProcessChoice?.some(.program(program.key)))
+                            }
                         }
                     }
                     Picker("Priority", selection: $priority) {
