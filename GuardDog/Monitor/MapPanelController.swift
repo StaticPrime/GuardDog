@@ -6,12 +6,13 @@ import GuardDogKit
 /// allow-or-deny control. macOS's own background programs are listed together under a macOS row, which sums them up and
 /// whose control acts on all of them. Rows are kept by id; twice a second only the rows on screen are drawn again,
 /// unless the rows themselves changed. Several rows can be chosen (⇧-click for the rows between, ⌘-click to add or take
-/// away one): the Monitor shows what they cover together, and with none chosen, everything.
+/// away one): the Monitor shows what they cover together, and with none chosen, everything. While the pointer is over
+/// the list, or a row's menu is open, the rows keep their places (`held(_:under:)`).
 final class MapPanelController: NSObject, NSOutlineViewDataSource, NSOutlineViewDelegate {
     let app: AppModel
     let options: MapPanelOptions
     let outlineView = MapPanelOutlineView()
-    let scrollView = NSScrollView()
+    let scrollView = MapPanelScrollView()
 
     private var monitor: MonitorModel { app.monitor }
     private var state: FilterState { app.state }
@@ -45,6 +46,11 @@ final class MapPanelController: NSObject, NSOutlineViewDataSource, NSOutlineView
     /// they are.
     private var scrollsToChoice = false
     private lazy var menuDelegate = ContextMenuDelegate(owner: self)
+    /// The order the rows were last put in, and whether the last reload kept them where they were instead.
+    private var lastOrder: MapPanelOrder?
+    private var isHolding = false
+    /// A row's context menu is open.
+    private var isMenuOpen = false
 
     init(app: AppModel, options: MapPanelOptions) {
         self.app = app
@@ -85,6 +91,7 @@ final class MapPanelController: NSObject, NSOutlineViewDataSource, NSOutlineView
         outlineView.onUnhide = { [weak self] in
             if self?.isStale == true { self?.reload() }
         }
+        scrollView.onPointerExit = { [weak self] in self?.releaseHold() }
         follow(self, read: { panel in
             _ = panel.state.rules
             _ = panel.state.library
@@ -178,6 +185,14 @@ final class MapPanelController: NSObject, NSOutlineViewDataSource, NSOutlineView
             macOSRow.canDecide = !deciding.isEmpty
             macOSRow.flipAction = macOSRow.toggle.side != .allow && deciding.contains { $0.flipAction == .allow } ? .allow : .deny
         }
+        // The pointer over the list, or a row's menu open: the rows keep their places, so the one about to be clicked
+        // doesn't move from under the pointer as something else gets busy. A new order chosen is taken at once.
+        isHolding = options.order == lastOrder && (isMenuOpen || scrollView.isPointerInside)
+        lastOrder = options.order
+        if isHolding {
+            listed = held(listed, under: "")
+            for row in alive.values where row.children.count > 1 { row.children = held(row.children, under: row.id) }
+        }
         rows = listed
         retired = rowsByID.values.filter { alive[$0.id] == nil }
         rowsByID = alive
@@ -219,6 +234,22 @@ final class MapPanelController: NSObject, NSOutlineViewDataSource, NSOutlineView
         }
         isSyncing = false
         flashNewDenials()
+    }
+
+    /// Rows in the places they had at the last reload, under the row with this id ("" for the apps' level): those that
+    /// were there keep their order, and those that came go after them, in the order chosen, so no row moves while the
+    /// pointer is over the list. (Rows that went still go.)
+    private func held(_ rows: [MapPanelRow], under parent: String) -> [MapPanelRow] {
+        guard let before = levels[parent] else { return rows }
+        var places: [String: Int] = [:]
+        for (index, id) in before.enumerated() { places[id] = index }
+        let kept = rows.compactMap { row in places[row.id].map { (row: row, place: $0) } }.sorted { $0.place < $1.place }.map(\.row)
+        return kept + rows.filter { places[$0.id] == nil }
+    }
+
+    /// The pointer left the list, or the row's menu closed: the rows go to their places, now.
+    private func releaseHold() {
+        if isHolding { reloadIfShown() }
     }
 
     /// macOS's programs its control acts on: those a decision for the whole row covers in Details too
@@ -678,6 +709,18 @@ final class MapPanelController: NSObject, NSOutlineViewDataSource, NSOutlineView
             MainActor.assumeIsolated {
                 guard let owner else { return }
                 owner.fill(menu, clickedRow: owner.outlineView.clickedRow)
+            }
+        }
+
+        /// While it's open, the rows keep their places, as with the pointer over them.
+        func menuWillOpen(_ menu: NSMenu) {
+            MainActor.assumeIsolated { owner?.isMenuOpen = true }
+        }
+
+        func menuDidClose(_ menu: NSMenu) {
+            MainActor.assumeIsolated {
+                owner?.isMenuOpen = false
+                owner?.releaseHold()
             }
         }
     }

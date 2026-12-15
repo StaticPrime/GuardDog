@@ -116,9 +116,13 @@ extension SelfTest {
         func ages() -> String {
             panel.rows.map { "\(MapPanelText.name(of: $0, monitor: monitor)) \(Int(Date().timeIntervalSince($0.lastActivity)))s" }.joined(separator: ", ")
         }
+        // First with the pointer over the list, from before the app is picked (the sample's own traffic may make it busy
+        // at any moment): nothing moves from under it, the open app's hosts included.
+        panel.scrollView.pointerInsideForTest = true
         let quietApps = panel.rows.filter { $0.isApp && quiet($0) && panel.rows.first !== $0 }
         guard let appRow = quietApps.last(where: { $0.children.count > 1 }) ?? quietApps.last,
               let hostRow = appRow.children.last(where: quiet), let host = hostRow.host, let identity = monitor.identity(host.app) else {
+            panel.scrollView.pointerInsideForTest = nil
             check("the sample has a quiet app to get busy, below the top of the list", false, ages())
             return
         }
@@ -131,11 +135,21 @@ extension SelfTest {
                               remote: NetworkEndpoint(address: named ? host.addresses.first ?? "203.0.113.9" : host.name, port: host.ports.first ?? 443),
                               local: nil, remoteHostname: named ? host.name : nil, app: identity, via: nil, pid: 0)
         guard HostKey(facts).id == host.id else {
+            panel.scrollView.pointerInsideForTest = nil
             check("a connection made for one of \(name)’s hosts is listed with it", false, "\(HostKey(facts).id) for \(host.id)")
             return
         }
+        let shownBefore = shown()
         monitor.load([FlowRecord(facts: facts, traffic: FlowTraffic(id: id, received: 2_000, sent: 300, at: now), closed: nil,
                                  verdict: FlowVerdict(.allowed, .rule, rule: nil))])
+        let reloaded = await waitFor { now.timeIntervalSince(appRow.lastActivity) < 1 }
+        let shownHeld = shown()
+        check("With the pointer over the list, an app that just got busy stays where it is, and so does every other row",
+              reloaded && panel.rows.first !== appRow && shownHeld.filter(shownBefore.contains) == shownBefore.filter(shownHeld.contains)
+                && shownHeld == worked(), "\(name): before \(shownBefore), held \(shownHeld)")
+        // Then it leaves.
+        panel.scrollView.pointerInsideForTest = nil
+        panel.scrollView.onPointerExit?()
         check("…an app that just got busy goes to the top, the host it’s busy with first among its hosts", await waitFor {
             panel.rows.first === appRow && appRow.children.first === hostRow
         }, "\(name): \(ages())")

@@ -375,3 +375,41 @@ final class MapPanelOutlineView: ChoosingOutlineView {
         return super.validateUserInterfaceItem(item)
     }
 }
+
+/// The panel's list's scroll view: knows whether the pointer is over the list, so its rows can keep their places while
+/// it is, and says when it leaves.
+final class MapPanelScrollView: NSScrollView {
+    /// The pointer left the list.
+    var onPointerExit: (() -> Void)?
+    #if DEBUG
+    /// For the self-test: the pointer taken to be over the list (or not), wherever it is.
+    var pointerInsideForTest: Bool?
+    #endif
+
+    override init(frame frameRect: NSRect) {
+        super.init(frame: frameRect)
+        addTrackingArea(NSTrackingArea(rect: .zero, options: [.mouseEnteredAndExited, .activeAlways, .inVisibleRect], owner: self, userInfo: nil))
+    }
+
+    required init?(coder: NSCoder) { fatalError("init(coder:) is not supported") }
+
+    override func mouseExited(with event: NSEvent) {
+        super.mouseExited(with: event)
+        onPointerExit?()
+    }
+
+    /// Whether the pointer is over the list, with nothing in front of it there (another window, a menu). Asked as the
+    /// list reloads rather than kept from the tracking area's events, which a window closing or a menu opening can leave
+    /// unsaid.
+    var isPointerInside: Bool {
+        #if DEBUG
+        if let pointerInsideForTest { return pointerInsideForTest }
+        // The self-test and snapshots: not wherever the person's own pointer happens to be.
+        if DebugLaunchOptions.isAutomated { return false }
+        #endif
+        guard let window, window.isVisible, window.occlusionState.contains(.visible), !isHiddenOrHasHiddenAncestor else { return false }
+        let mouse = NSEvent.mouseLocation
+        guard NSWindow.windowNumber(at: mouse, belowWindowWithWindowNumber: 0) == window.windowNumber else { return false }
+        return bounds.contains(convert(window.convertPoint(fromScreen: mouse), from: nil))
+    }
+}
