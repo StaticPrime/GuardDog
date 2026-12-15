@@ -149,12 +149,19 @@ public struct ProcessIdentity: Codable, Hashable, Sendable {
 
     /// Whether the program runs in the Simulator: an app installed there, or part of a simulated device's system.
     public var isSimulator: Bool {
-        // Byte by byte: asked of every connection, and a search that compares characters as Unicode does costs many
-        // times as much.
-        path.utf8.firstRange(of: Self.simulatorFolder.utf8) != nil
+        // Byte by byte, with the C library's search: asked of every connection, and twice for each side of every rule
+        // compared (`key`, `appKey`). A search that compares characters as Unicode does costs many times as much, and
+        // so does the standard library's `utf8.firstRange(of:)`, which isn't specialized and looks up type metadata at
+        // every step (about 6 µs a path against 30 ns: with many rules, enough to keep the Map view's list busy).
+        var path = path
+        return path.withUTF8 { bytes in
+            bytes.count >= Self.simulatorFolder.count && Self.simulatorFolder.withUnsafeBufferPointer { folder in
+                memmem(bytes.baseAddress, bytes.count, folder.baseAddress, folder.count) != nil
+            }
+        }
     }
 
-    private static let simulatorFolder = "/Library/Developer/CoreSimulator/"
+    private static let simulatorFolder = Array("/Library/Developer/CoreSimulator/".utf8)
 
     /// The app people know the program as: the outermost `.app` it sits in, else the program itself.
     public var appPath: String? { Self.outermostApp(forExecutable: path) }

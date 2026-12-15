@@ -29,6 +29,9 @@ final class MapPanelController: NSObject, NSOutlineViewDataSource, NSOutlineView
     private var ranks: [String: TrafficRank] = [:]
     private var isSyncing = false
     private let standings = RuleStandings()
+    /// What allowing each partly allowed app would change (`allowChange(for:)`), by row id, with the hosts it was worked
+    /// out for, and the standings' generation it was worked out in.
+    private var allowChanges: (generation: Int, changes: [String: (hosts: Set<String>, change: RuleChanges)]) = (-1, [:])
     private var lastSample = Date.distantPast
     /// The busiest app's and host's rate in the last few seconds, and data in the time shown: what fills a meter.
     private var scales = (apps: 1.0, hosts: 1.0, appTotals: 1.0, hostTotals: 1.0)
@@ -277,8 +280,23 @@ final class MapPanelController: NSObject, NSOutlineViewDataSource, NSOutlineView
     /// already, and a blocklist or a rule for a host denies the rest, say), so a press always changes what it shows.
     private func flipAction(for row: MapPanelRow) -> RuleAction {
         guard row.canDecide, case .mixed = row.toggle else { return row.toggle.flipAction }
-        guard let change = app.actions.switchChange(row.scope, allow: true), !change.isEmpty else { return .deny }
+        let change = allowChange(for: row)
+        guard !change.isEmpty else { return .deny }
         return standings.allows(change, any: row.children.compactMap(\.host), state: state) ? .allow : .deny
+    }
+
+    /// What allowing an app's row would change (`RuleActions.switchChange`; empty when no rule can be made for it). That
+    /// compares the row's rule with every rule, twice: worked out at every reload for each app that's partly allowed, it
+    /// kept the main thread busy and the list slow to answer. So it's kept until the standings work everything out again
+    /// (the rules changed, or now and then, for rules that ended) or the app's hosts change; the press itself works the
+    /// change out afresh.
+    private func allowChange(for row: MapPanelRow) -> RuleChanges {
+        if allowChanges.generation != standings.generation { allowChanges = (standings.generation, [:]) }
+        let hosts = Set(row.children.map(\.id))
+        if let kept = allowChanges.changes[row.id], kept.hosts == hosts { return kept.change }
+        let change = app.actions.switchChange(row.scope, allow: true) ?? RuleChanges()
+        allowChanges.changes[row.id] = (hosts, change)
+        return change
     }
 
     /// The apps in order, each one's row id and name worked out once, not at every comparison (a name is worked out from

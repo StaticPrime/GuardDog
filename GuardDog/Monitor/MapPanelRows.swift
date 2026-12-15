@@ -467,7 +467,9 @@ final class RuleStandings {
     }
 
     private var kept: [String: Kept] = [:]
-    private var generation = 0
+    /// Goes up whenever everything is worked out again: when the rules change, and now and then. What else is worked
+    /// out from the rules (`MapPanelController`'s allow changes) is kept as long as it stays the same.
+    private(set) var generation = 0
     private var reloads = 0
 
     /// The rules (or what they depend on) changed: everything is worked out again.
