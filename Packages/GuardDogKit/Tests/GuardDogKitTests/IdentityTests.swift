@@ -34,6 +34,29 @@ struct ProcessIdentityTests {
         #expect(ProcessIdentity.unknown.executableName == "Unknown")
     }
 
+    @Test("a file named after its version goes by its signed name: catches a tool listed as 2.1.346")
+    func versionNames() {
+        func tool(_ file: String, _ signingID: String? = "com.example.example-tool", signer: SignerKind = .developerID) -> String {
+            ProcessIdentity(signingID: signingID, teamID: signer == .developerID ? "ABCDE12345" : nil, signer: signer,
+                            path: "/Users/me/.local/share/example-tool/versions/" + file, cdhash: "01").displayName
+        }
+        #expect(tool("2.1.346") == "example-tool")
+        #expect(tool("v2.1.346-beta.1") == "example-tool")
+        #expect(tool("2.1.346", "example") == "example")
+        #expect(tool("example") == "example", "a file with a name of its own keeps it")
+        // A signature that proves nothing can claim any identifier, and one that's a version too says no more.
+        #expect(tool("2.1.346", signer: .adHoc) == "2.1.346")
+        #expect(tool("2.1.346", signer: .invalid) == "2.1.346")
+        #expect(tool("2.1.346", nil) == "2.1.346")
+        #expect(tool("2.1.346", "2.1") == "2.1.346")
+        for version in ["2.1.346", "v20.11.0", "1.4.0-beta.2", "1.0+5", "346"] {
+            #expect(ProcessIdentity.isVersionNumber(version), "\(version)")
+        }
+        for name in ["python3.12", "7zz", "7-zip", "2to3", "v8", "v", "1.2.x", "2.", ""] {
+            #expect(!ProcessIdentity.isVersionNumber(name), "\(name)")
+        }
+    }
+
     @Test("signed programs keep their key through updates; unproven ones are known by path and exact code")
     func keys() {
         var app = ProcessIdentity(signingID: "com.example.app", teamID: "ABCDE12345", signer: .developerID,

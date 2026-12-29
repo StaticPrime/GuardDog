@@ -198,14 +198,39 @@ public struct ProcessIdentity: Codable, Hashable, Sendable {
 
     /// "Safari", or the program's own name when it isn't inside an app ("curl"). A program named the reverse-domain way,
     /// as macOS's helper processes are, is called by the part after its developer's domain ("WebKit Networking" for
-    /// com.apple.WebKit.Networking).
+    /// com.apple.WebKit.Networking). A file named only after its version, as some tools' installers name them
+    /// ("…/example-tool/versions/2.1.346"), says nothing about the program: it goes by its signing identifier ("example-tool"
+    /// for com.example.example-tool) when the signature proves who gave it that.
     public var displayName: String {
         if let appPath {
             let name = (appPath as NSString).lastPathComponent
             return name.hasSuffix(".app") ? String(name.dropLast(4)) : name
         }
         if path.isEmpty, let signingID { return Self.readableName(Self.withoutLinkerHash(signingID)) }
-        return Self.readableName(executableName)
+        let name = executableName
+        if signer.isTrusted, let signingID, !signingID.isEmpty, Self.isVersionNumber(name), !Self.isVersionNumber(signingID) {
+            return Self.readableName(signingID)
+        }
+        return Self.readableName(name)
+    }
+
+    /// Whether a file's name is only a version number ("2.1.346", "v20.11.0", "1.4.0-beta.2", "346"), not a name with
+    /// a number in it ("python3.12", "7zz", "7-zip", "v8").
+    static func isVersionNumber(_ name: String) -> Bool {
+        var rest = name.utf8[...]
+        let hasV = rest.first == UInt8(ascii: "v") || rest.first == UInt8(ascii: "V")
+        if hasV { rest = rest.dropFirst() }
+        var numbers = 0
+        while true {
+            let digits = rest.prefix { (UInt8(ascii: "0")...UInt8(ascii: "9")).contains($0) }
+            guard !digits.isEmpty else { return false }
+            numbers += 1
+            rest = rest[digits.endIndex...]
+            guard rest.first == UInt8(ascii: ".") else { break }
+            rest = rest.dropFirst()
+        }
+        guard let next = rest.first else { return numbers > 1 || !hasV }
+        return numbers > 1 && "-+_".utf8.contains(next)
     }
 
     /// A program known only by the signing identifier macOS passed on with its connection, unchecked; nil without one.
@@ -275,7 +300,7 @@ public struct ProcessIdentity: Codable, Hashable, Sendable {
 
     /// What menus call programs, by key: each one's `displayName`, and where programs share one, what tells them apart.
     /// That's what varies among them: the helper or tool inside the app it's named after ("Brave Browser — Brave
-    /// Browser Helper", the app itself staying plain), and a signature that proves nothing ("claude — ad hoc"). Copies
+    /// Browser Helper", the app itself staying plain), and a signature that proves nothing ("example-tool — ad hoc"). Copies
     /// still alike add the folders where they part ways ("…/zeus-cdc/…"), and builds at one path the start of their
     /// code's hash.
     public static func menuTitles(_ programs: [ProcessIdentity]) -> [String: String] {
